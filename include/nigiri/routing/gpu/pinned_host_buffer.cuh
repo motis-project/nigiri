@@ -1,8 +1,11 @@
 #pragma once
 
 #include <cstddef>
+#include <algorithm>
 
 #include <cuda_runtime_api.h>
+
+#include "nigiri/routing/gpu/cuda_check.cuh"
 
 namespace nigiri::routing::gpu {
 
@@ -26,11 +29,23 @@ struct pinned_host_buffer {
     if (n > cap_) {
       if (ptr_ != nullptr) {
         cudaFreeHost(ptr_);
+        ptr_ = nullptr;  // consistent if the allocation below throws
+        cap_ = 0U;
       }
-      cudaMallocHost(reinterpret_cast<void**>(&ptr_), n * sizeof(T));
+      CUDA_CHECK(
+          cudaMallocHost(reinterpret_cast<void**>(&ptr_), n * sizeof(T)));
       cap_ = n;
     }
     return ptr_;
+  }
+
+  // src -> this staging buffer -> dev, async (the buffer must outlive the copy)
+  template <typename Range>
+  void upload(T* const dev, Range const& src, cudaStream_t const stream) {
+    auto* const p = ensure(src.size());
+    std::copy(begin(src), end(src), p);
+    CUDA_CHECK(cudaMemcpyAsync(dev, p, src.size() * sizeof(T),
+                               cudaMemcpyHostToDevice, stream));
   }
 
   T* ptr_{nullptr};

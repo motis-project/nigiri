@@ -7,8 +7,6 @@
 #include <array>
 #include <iostream>
 #include <limits>
-#include <optional>
-#include <ranges>
 
 // date/date.h (pulled in transitively via nigiri/types.h above) leaks a
 // `#define NOEXCEPT noexcept`. CCCL's concept machinery builds a requirement
@@ -18,32 +16,27 @@
 // concept header. Undo the leak before including any CUDA std header.
 #undef NOEXCEPT
 
-#include "cuda/std/array"
-#include "cuda/std/span"
+#include "nigiri/routing/gpu/cccl.cuh"
 
-#include "thrust/copy.h"
 #include "thrust/device_vector.h"
-#include "thrust/fill.h"
 #include "thrust/host_vector.h"
 
-#include "utl/get_or_create.h"
 #include "utl/helpers/algorithm.h"
 #include "utl/timer.h"
 #include "utl/visit.h"
 
 #include "nigiri/for_each_meta.h"
 #include "nigiri/logging.h"
-#include "nigiri/routing/direct.h"
 #include "nigiri/routing/gpu/cuda_check.cuh"
 #include "nigiri/routing/gpu/device_buffer.cuh"
 #include "nigiri/routing/gpu/device_timetable.cuh"
 #include "nigiri/routing/gpu/launch.cuh"
 #include "nigiri/routing/gpu/pinned_host_buffer.cuh"
 #include "nigiri/routing/gpu/raptor_impl.cuh"
+#include "nigiri/routing/gpu/td_dest_buffers.cuh"
 #include "nigiri/routing/gpu/timetable_impl.cuh"
 #include "nigiri/routing/gpu/types.cuh"
 #include "nigiri/routing/raptor/reconstruct.h"
-#include "nigiri/routing/transfers.h"
 #include "nigiri/rt/rt_timetable.h"
 #include "nigiri/td_footpath.h"
 
@@ -84,12 +77,9 @@ struct gpu_raptor_state::impl {
     tmp_.resize(tt_.n_locations_);
     best_.resize(tt_.n_locations_);
     round_times_.resize(tt_.n_locations_ * (kMaxTransfers + 2));
-    cudaMemsetAsync(thrust::raw_pointer_cast(round_times_.data()), 0xFF,
-                    round_times_.size() * sizeof(std::uint64_t), stream_);
-    cudaMemsetAsync(thrust::raw_pointer_cast(best_.data()), 0xFF,
-                    best_.size() * sizeof(std::uint64_t), stream_);
-    cudaMemsetAsync(thrust::raw_pointer_cast(tmp_.data()), 0xFF,
-                    tmp_.size() * sizeof(std::uint64_t), stream_);
+    async_byte_fill(round_times_, 0xFF, stream_);
+    async_byte_fill(best_, 0xFF, stream_);
+    async_byte_fill(tmp_, 0xFF, stream_);
     auto const n_loc_words = n_bitvec_words(tt_.n_locations_);
     station_mark_.resize(n_loc_words);
     prev_station_mark_.resize(n_loc_words);
@@ -127,51 +117,7 @@ struct gpu_raptor_state::impl {
       hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest) {
     is_intermodal_dest_[dir] = !dist_to_dest.empty();
 
-    // td dest offsets: flatten into sorted (loc, range, data) groups.
-    if (td_dist_to_dest.empty()) {
-      // reset used sizes: the state may have served a flex query before
-      td_dest_locs_dev_[dir].clear();
-      td_dest_ranges_dev_[dir].clear();
-      td_dest_data_dev_[dir].clear();
-    } else {
-      auto locs = std::vector<location_idx_t>{};
-      locs.reserve(td_dist_to_dest.size());
-      for (auto const& [l, _] : td_dist_to_dest) {
-        locs.push_back(l);
-      }
-      utl::sort(locs);  // hash_map order is not deterministic
-      auto ranges = std::vector<std::uint32_t>{0U};
-      auto td_data = std::vector<td_offset>{};
-      for (auto const l : locs) {
-        auto const& v = td_dist_to_dest.at(l);
-        td_data.insert(end(td_data), begin(v), end(v));
-        ranges.push_back(static_cast<std::uint32_t>(td_data.size()));
-      }
-
-      auto* const locs_pin = td_dest_locs_pin_[dir].ensure(locs.size());
-      std::copy(locs.begin(), locs.end(), locs_pin);
-      auto* const ranges_pin = td_dest_ranges_pin_[dir].ensure(ranges.size());
-      std::copy(ranges.begin(), ranges.end(), ranges_pin);
-      auto* const data_pin = td_dest_data_pin_[dir].ensure(td_data.size());
-      std::copy(td_data.begin(), td_data.end(), data_pin);
-      utl::verify(
-          cudaSuccess ==
-                  cudaMemcpyAsync(
-                      td_dest_locs_dev_[dir].ensure(locs.size(), stream_),
-                      locs_pin, locs.size() * sizeof(location_idx_t),
-                      cudaMemcpyHostToDevice, stream_) &&
-              cudaSuccess ==
-                  cudaMemcpyAsync(
-                      td_dest_ranges_dev_[dir].ensure(ranges.size(), stream_),
-                      ranges_pin, ranges.size() * sizeof(std::uint32_t),
-                      cudaMemcpyHostToDevice, stream_) &&
-              cudaSuccess ==
-                  cudaMemcpyAsync(
-                      td_dest_data_dev_[dir].ensure(td_data.size(), stream_),
-                      data_pin, td_data.size() * sizeof(td_offset),
-                      cudaMemcpyHostToDevice, stream_),
-          "could not copy td dest offsets");
-    }
+    td_dest_[dir].upload(td_dist_to_dest, stream_);
 
     // Copy dense list of destination locations.
     {
@@ -181,41 +127,22 @@ struct gpu_raptor_state::impl {
       });
       n_dest_locs_[dir] = static_cast<std::uint32_t>(dest_locs.size());
       if (!dest_locs.empty()) {
-        auto* const pin = dest_locs_pin_[dir].ensure(dest_locs.size());
-        std::copy(dest_locs.begin(), dest_locs.end(), pin);
-        utl::verify(
-            cudaSuccess ==
-                cudaMemcpyAsync(
-                    dest_locs_dev_[dir].ensure(dest_locs.size(), stream_), pin,
-                    dest_locs.size() * sizeof(location_idx_t),
-                    cudaMemcpyHostToDevice, stream_),
-            "could not copy dest locs");
+        dest_locs_pin_[dir].upload(
+            dest_locs_dev_[dir].ensure(dest_locs.size(), stream_), dest_locs,
+            stream_);
       }
     }
 
     // Copy is_dest.
     is_dest_[dir].resize(is_dest.blocks_.size());
-    auto* const is_dest_pin = is_dest_pin_[dir].ensure(is_dest.blocks_.size());
-    std::copy(is_dest.blocks_.begin(), is_dest.blocks_.end(), is_dest_pin);
-    utl::verify(
-        cudaSuccess == cudaMemcpyAsync(
-                           thrust::raw_pointer_cast(is_dest_[dir].data()),
-                           is_dest_pin,
-                           is_dest.blocks_.size() *
-                               sizeof(std::decay_t<decltype(is_dest)>::block_t),
-                           cudaMemcpyHostToDevice, stream_),
-        "could not copy is_dest");
+    is_dest_pin_[dir].upload(thrust::raw_pointer_cast(is_dest_[dir].data()),
+                             is_dest.blocks_, stream_);
 
     // Copy dist_to_dest.
     dist_to_dest_dev_[dir].resize(dist_to_dest.size());
-    auto* const dd_pinned = dist_to_dest_[dir].ensure(dist_to_dest.size());
-    std::copy(dist_to_dest.begin(), dist_to_dest.end(), dd_pinned);
-    utl::verify(cudaSuccess ==
-                    cudaMemcpyAsync(
-                        thrust::raw_pointer_cast(dist_to_dest_dev_[dir].data()),
-                        dd_pinned, dist_to_dest.size() * sizeof(std::uint16_t),
-                        cudaMemcpyHostToDevice, stream_),
-                "could not copy dist to dest");
+    dist_to_dest_[dir].upload(
+        thrust::raw_pointer_cast(dist_to_dest_dev_[dir].data()), dist_to_dest,
+        stream_);
   }
 
   bool is_intermodal_dest_[2];  // per direction: [0]=fwd, [1]=bwd
@@ -244,17 +171,10 @@ struct gpu_raptor_state::impl {
 
   thrust::device_vector<std::uint16_t> dist_to_dest_dev_[2];
 
-  // td egress offsets (q.td_dest_), sparse groups per direction;
-  // used size 0 = no td offsets (device never touched)
-  device_buffer<location_idx_t> td_dest_locs_dev_[2];
+  td_dest_buffers td_dest_[2];  // no locations: no td offsets
   device_buffer<location_idx_t> dest_locs_dev_[2];
   pinned_host_buffer<location_idx_t> dest_locs_pin_[2];
   std::uint32_t n_dest_locs_[2]{0U, 0U};
-  device_buffer<std::uint32_t> td_dest_ranges_dev_[2];
-  device_buffer<td_offset> td_dest_data_dev_[2];
-  pinned_host_buffer<location_idx_t> td_dest_locs_pin_[2];
-  pinned_host_buffer<std::uint32_t> td_dest_ranges_pin_[2];
-  pinned_host_buffer<td_offset> td_dest_data_pin_[2];
 
   pinned_host_buffer<std::uint16_t> dist_to_dest_[2];
   pinned_host_buffer<std::pair<location_idx_t, unixtime_t>> starts_;
@@ -581,7 +501,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
 
   auto const rt_transports_active =
       rt_active && gpu_rtt_->impl_->n_rt_transports_ != 0U;
-  auto const with_td_dest = s.td_dest_locs_dev_[kDirIdx].size() > 0U;
+  auto const with_td_dest = !s.td_dest_[kDirIdx].locs().empty();
   auto const with_td_fps = rt_active && has_profile_td_footpaths(prf_idx_) &&
                            gpu_rtt_->impl_->has_td_fps_[prf_idx_];
   auto r = raptor_impl<SearchDir, WithBounds>{
@@ -601,12 +521,8 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
       .starts_ = starts,
       .is_dest_ = {to_view(s.is_dest_[kDirIdx])},
       .dist_to_end_ = to_view(s.dist_to_dest_dev_[kDirIdx]),
-      .td_dest_locs_ = {s.td_dest_locs_dev_[kDirIdx].data(),
-                        s.td_dest_locs_dev_[kDirIdx].size()},
-      .td_dest_ = {.data_ = {s.td_dest_data_dev_[kDirIdx].data(),
-                             s.td_dest_data_dev_[kDirIdx].size()},
-                   .bucket_starts_ = {s.td_dest_ranges_dev_[kDirIdx].data(),
-                                      s.td_dest_ranges_dev_[kDirIdx].size()}},
+      .td_dest_locs_ = s.td_dest_[kDirIdx].locs(),
+      .td_dest_ = s.td_dest_[kDirIdx].offsets(),
       .round_times_ = {to_mutable_view(s.round_times_), n_locations_},
       .best_ = {to_mutable_view(s.best_), n_locations_},
       .tmp_ = {to_mutable_view(s.tmp_), n_locations_},
@@ -644,6 +560,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   for (auto k = 0U; k != d_worst_time_at_dest.size(); ++k) {
     d_worst_time_at_dest[k] = unix_to_delta(base(), worst_time_at_dest[k]);
   }
+  async_byte_fill(s.done_, 0x00, s.stream_);  // this execute's convergence
   launch(init_arrivals_kernel<SearchDir, WithBounds>, s.stream_, r,
          d_worst_time_at_dest);
   for (auto k = 1U; k != end_k; ++k) {
@@ -733,12 +650,8 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   auto const n_dest = static_cast<std::uint32_t>(dest_list.size());
   auto const total = n_dest * end_k;
 
-  auto* const dest_pin = s.rec_dest_pin_.ensure(dest_list.size());
-  std::copy(dest_list.begin(), dest_list.end(), dest_pin);
   auto* const dest_dev = s.rec_dest_.ensure(dest_list.size(), s.stream_);
-  CUDA_CHECK(cudaMemcpyAsync(dest_dev, dest_pin,
-                             dest_list.size() * sizeof(location_idx_t),
-                             cudaMemcpyHostToDevice, s.stream_));
+  s.rec_dest_pin_.upload(dest_dev, dest_list, s.stream_);
   auto* const rec_out_dev = s.rec_out_.ensure(total, s.stream_);
   auto* const rec_host = s.rec_host_out_.ensure(total);
 
@@ -831,35 +744,22 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
 template <direction SearchDir, bool WithBounds>
 void gpu_raptor<SearchDir, WithBounds>::reset_arrivals() {
   auto& s = *state_.impl_;
-  cudaMemsetAsync(thrust::raw_pointer_cast(s.time_at_dest_.data()), 0xFF,
-                  s.time_at_dest_.size() * sizeof(std::uint64_t), s.stream_);
+  async_byte_fill(s.time_at_dest_, 0xFF, s.stream_);
   s.has_reusable_round_times_ = false;
-  cudaMemsetAsync(thrust::raw_pointer_cast(s.round_touched_.data()), 0x00,
-                  s.round_touched_.size() * sizeof(std::uint32_t), s.stream_);
-  cudaMemsetAsync(thrust::raw_pointer_cast(s.round_times_.data()), 0xFF,
-                  s.round_times_.size() * sizeof(std::uint64_t), s.stream_);
+  async_byte_fill(s.round_touched_, 0x00, s.stream_);
+  async_byte_fill(s.round_times_, 0xFF, s.stream_);
 }
 
 template <direction SearchDir, bool WithBounds>
 void gpu_raptor<SearchDir, WithBounds>::next_start_time() {
   starts_.clear();
   auto& s = *state_.impl_;
-  cudaMemsetAsync(thrust::raw_pointer_cast(s.best_.data()), 0xFF,
-                  s.best_.size() * sizeof(std::uint64_t), s.stream_);
-  cudaMemsetAsync(thrust::raw_pointer_cast(s.tmp_.data()), 0xFF,
-                  s.tmp_.size() * sizeof(std::uint64_t), s.stream_);
-  thrust::fill(thrust::cuda::par.on(state_.impl_->stream_),
-               begin(state_.impl_->prev_station_mark_),
-               end(state_.impl_->prev_station_mark_), 0U);
-  thrust::fill(thrust::cuda::par.on(state_.impl_->stream_),
-               begin(state_.impl_->station_mark_),
-               end(state_.impl_->station_mark_), 0U);
-  thrust::fill(thrust::cuda::par.on(state_.impl_->stream_),
-               begin(state_.impl_->route_mark_), end(state_.impl_->route_mark_),
-               0U);
-  thrust::fill(thrust::cuda::par.on(state_.impl_->stream_),
-               begin(state_.impl_->rt_transport_mark_),
-               end(state_.impl_->rt_transport_mark_), 0U);
+  async_byte_fill(s.best_, 0xFF, s.stream_);
+  async_byte_fill(s.tmp_, 0xFF, s.stream_);
+  async_byte_fill(s.prev_station_mark_, 0x00, s.stream_);
+  async_byte_fill(s.station_mark_, 0x00, s.stream_);
+  async_byte_fill(s.route_mark_, 0x00, s.stream_);
+  async_byte_fill(s.rt_transport_mark_, 0x00, s.stream_);
 }
 
 // First/last mile mumo offset and start footpath legs are added here

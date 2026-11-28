@@ -3,14 +3,12 @@
 // Device-resident (rt) timetable storage, shared by gpu raptor and mcraptor.
 
 #include <array>
-#include <memory>
 #include <ranges>
 #include <vector>
 
 #include "thrust/copy.h"
 #include "thrust/device_vector.h"
 
-#include "utl/helpers/algorithm.h"
 #include "utl/verify.h"
 
 #include "nigiri/routing/gpu/breadcrumb.h"
@@ -26,23 +24,48 @@ constexpr std::uint32_t n_bitvec_words(std::uint32_t const n) {
   return n / 32U + 1U;
 }
 
+// The route flag families (route_flag) of the static or the rt timetable on the
+// device, with their filters device-resident (launch-arg size, see
+// device_transport_filters).
+template <typename Key>
+struct device_flags {
+  using sections_t = vecvec<Key, bool>;
+
+  device_flags(std::array<bitvec, kNumRouteFlags> const& flags,
+               std::array<sections_t, kNumRouteFlags> const& sections) {
+    for (auto i = 0U; i != kNumRouteFlags; ++i) {
+      flags_[i] = to_device(flags[i].blocks_);
+      sections_[i] = device_vecvec<sections_t>{sections[i]};
+    }
+    auto const filter = [&](route_flag const f) {
+      return device_transport_filter<Key>{{to_view(flags_[f])},
+                                          to_view(sections_[f])};
+    };
+    auto const f = device_transport_filters<Key>{
+        .bike_ = filter(kBikesAllowed),
+        .car_ = filter(kCarsAllowed),
+        .wheelchair_ = filter(kWheelchairAccessible),
+        .reservation_not_required_ = filter(kReservationNotRequired)};
+    filters_.resize(1);
+    thrust::copy_n(&f, 1, filters_.begin());
+  }
+
+  device_transport_filters<Key> const* get() const {
+    return thrust::raw_pointer_cast(filters_.data());
+  }
+
+  std::array<thrust::device_vector<std::uint64_t>, kNumRouteFlags> flags_;
+  std::array<device_vecvec<sections_t>, kNumRouteFlags> sections_;
+  thrust::device_vector<device_transport_filters<Key>> filters_;
+};
+
 struct gpu_timetable::impl {
   using t = timetable;
   using fp_t = decltype(t{}.locations_.footpaths_out_[0]);
 
-  static std::vector<std::uint32_t> build_route_stop_offset(
-      timetable const& tt) {
-    auto v = std::vector<std::uint32_t>(tt.n_routes() + 1U);
-    for (auto r = 0U; r < tt.n_routes(); ++r) {
-      v[r + 1U] = v[r] + static_cast<std::uint32_t>(
-                             tt.route_location_seq_[route_idx_t{r}].size());
-    }
-    return v;
-  }
-
-  static std::vector<std::uint32_t> build_route_of_stop(
-      timetable const& tt, std::vector<std::uint32_t> const& off) {
-    auto v = std::vector<std::uint32_t>(off.back());
+  static std::vector<std::uint32_t> build_route_of_stop(timetable const& tt) {
+    auto const& off = tt.route_location_seq_.bucket_starts_;
+    auto v = std::vector<std::uint32_t>(tt.route_location_seq_.data_.size());
     for (auto r = 0U; r < tt.n_routes(); ++r) {
       for (auto s = off[r]; s < off[r + 1U]; ++s) {
         v[s] = r;
@@ -75,40 +98,14 @@ struct gpu_timetable::impl {
         route_traffic_days_{to_device(tt.route_traffic_days_)},
         transport_route_{to_device(tt.transport_route_)},
         bitfields_{to_device(tt.bitfields_)},
-        route_bikes_allowed_{to_device(tt.route_flags_[kBikesAllowed].blocks_)},
-        route_cars_allowed_{to_device(tt.route_flags_[kCarsAllowed].blocks_)},
-        route_wheelchair_accessible_{
-            to_device(tt.route_flags_[kWheelchairAccessible].blocks_)},
-        route_reservation_not_required_{
-            to_device(tt.route_flags_[kReservationNotRequired].blocks_)},
-        route_bike_sections_{tt.route_flags_per_section_[kBikesAllowed]},
-        route_car_sections_{tt.route_flags_per_section_[kCarsAllowed]},
-        route_wheelchair_sections_{
-            tt.route_flags_per_section_[kWheelchairAccessible]},
-        route_reservation_not_required_sections_{
-            tt.route_flags_per_section_[kReservationNotRequired]},
+        flags_{tt.route_flags_, tt.route_flags_per_section_},
         internal_interval_days_{tt.internal_interval_days()} {
-    auto const off = build_route_stop_offset(tt);
-    route_stop_offset_.assign(off.begin(), off.end());
-    auto const ros = build_route_of_stop(tt, off);
+    auto const ros = build_route_of_stop(tt);
     route_of_stop_.assign(ros.begin(), ros.end());
     for (auto p = profile_idx_t{0U}; p != kNProfiles; ++p) {
       footpaths_out_[p] = device_vecvec<fp_t>{tt.locations_.footpaths_out_[p]};
       footpaths_in_[p] = device_vecvec<fp_t>{tt.locations_.footpaths_in_[p]};
     }
-
-    // device-resident (launch-arg size, see device_transport_filters)
-    auto f = device_transport_filters<route_idx_t>{
-        .bike_ = {{to_view(route_bikes_allowed_)},
-                  to_view(route_bike_sections_)},
-        .car_ = {{to_view(route_cars_allowed_)}, to_view(route_car_sections_)},
-        .wheelchair_ = {{to_view(route_wheelchair_accessible_)},
-                        to_view(route_wheelchair_sections_)},
-        .reservation_not_required_ = {
-            {to_view(route_reservation_not_required_)},
-            to_view(route_reservation_not_required_sections_)}};
-    filters_ctx_.resize(1);
-    thrust::copy_n(&f, 1, filters_ctx_.begin());
   }
 
   device_timetable to_device_timetable() const {
@@ -129,8 +126,7 @@ struct gpu_timetable::impl {
         .route_traffic_days_ = to_view(route_traffic_days_),
         .transport_route_ = to_view(transport_route_),
         .bitfields_ = to_view(bitfields_),
-        .filters_ = thrust::raw_pointer_cast(filters_ctx_.data()),
-        .route_stop_offset_ = to_view(route_stop_offset_),
+        .filters_ = flags_.get(),
         .route_of_stop_ = to_view(route_of_stop_),
         .internal_interval_days_ = internal_interval_days_};
     for (auto p = 0U; p != kNProfiles; ++p) {
@@ -161,18 +157,7 @@ struct gpu_timetable::impl {
   thrust::device_vector<bitfield_idx_t> route_traffic_days_;
   thrust::device_vector<route_idx_t> transport_route_;
   thrust::device_vector<bitfield> bitfields_;
-  thrust::device_vector<std::uint64_t> route_bikes_allowed_;
-  thrust::device_vector<std::uint64_t> route_cars_allowed_;
-  thrust::device_vector<std::uint64_t> route_wheelchair_accessible_;
-  thrust::device_vector<std::uint64_t> route_reservation_not_required_;
-  device_vecvec<decltype(t{}.route_flags_per_section_[0])> route_bike_sections_;
-  device_vecvec<decltype(t{}.route_flags_per_section_[0])> route_car_sections_;
-  device_vecvec<decltype(t{}.route_flags_per_section_[0])>
-      route_wheelchair_sections_;
-  device_vecvec<decltype(t{}.route_flags_per_section_[0])>
-      route_reservation_not_required_sections_;
-  thrust::device_vector<device_transport_filters<route_idx_t>> filters_ctx_;
-  thrust::device_vector<std::uint32_t> route_stop_offset_;
+  device_flags<route_idx_t> flags_;
   thrust::device_vector<std::uint32_t> route_of_stop_;
 
   interval<date::sys_days> internal_interval_days_;
@@ -244,20 +229,7 @@ struct gpu_rt_timetable::impl {
         rt_base_{to_device(rtt.rt_location_parents_)},
         transport_traffic_days_{to_device(rtt.transport_traffic_days_)},
         bitfields_{to_device(rtt.bitfields_)},
-        rt_transport_bikes_allowed_{
-            to_device(rtt.rt_transport_flags_[kBikesAllowed].blocks_)},
-        rt_transport_cars_allowed_{
-            to_device(rtt.rt_transport_flags_[kCarsAllowed].blocks_)},
-        rt_transport_wheelchair_accessibility_{
-            to_device(rtt.rt_transport_flags_[kWheelchairAccessible].blocks_)},
-        rt_transport_reservation_not_required_{to_device(
-            rtt.rt_transport_flags_[kReservationNotRequired].blocks_)},
-        rt_bike_sections_{rtt.rt_flags_per_section_[kBikesAllowed]},
-        rt_car_sections_{rtt.rt_flags_per_section_[kCarsAllowed]},
-        rt_wheelchair_sections_{
-            rtt.rt_flags_per_section_[kWheelchairAccessible]},
-        rt_reservation_not_required_sections_{
-            rtt.rt_flags_per_section_[kReservationNotRequired]} {
+        flags_{rtt.rt_transport_flags_, rtt.rt_flags_per_section_} {
     has_rt_virts_ = rtt.n_rt_locations() != 0U;
     if (has_rt_virts_) {
       rt_virt_seq_ =
@@ -269,19 +241,6 @@ struct gpu_rt_timetable::impl {
         bc_transport_space_fits(tt.transport_route_.size(), n_rt_transports_),
         "transport idx space too small: {} static + {} rt",
         tt.transport_route_.size(), n_rt_transports_);
-
-    auto f = device_transport_filters<rt_transport_idx_t>{
-        .bike_ = {{to_view(rt_transport_bikes_allowed_)},
-                  to_view(rt_bike_sections_)},
-        .car_ = {{to_view(rt_transport_cars_allowed_)},
-                 to_view(rt_car_sections_)},
-        .wheelchair_ = {{to_view(rt_transport_wheelchair_accessibility_)},
-                        to_view(rt_wheelchair_sections_)},
-        .reservation_not_required_ = {
-            {to_view(rt_transport_reservation_not_required_)},
-            to_view(rt_reservation_not_required_sections_)}};
-    rt_filters_ctx_.resize(1);
-    thrust::copy_n(&f, 1, rt_filters_ctx_.begin());
 
     auto const pad_to_rt_capacity = [&](bitvec_map<location_idx_t> v) {
       v.resize(tt.n_locations() + kRtLocationCapacity);
@@ -333,7 +292,7 @@ struct gpu_rt_timetable::impl {
         .rt_base_ = to_view(rt_base_),
         .transport_traffic_days_ = to_view(transport_traffic_days_),
         .bitfields_ = to_view(bitfields_),
-        .filters_ = thrust::raw_pointer_cast(rt_filters_ctx_.data()),
+        .filters_ = flags_.get(),
         .td_ = thrust::raw_pointer_cast(td_ctx_.data())};
     return d;
   }
@@ -357,18 +316,7 @@ struct gpu_rt_timetable::impl {
 
   thrust::device_vector<bitfield_idx_t> transport_traffic_days_;
   thrust::device_vector<bitfield> bitfields_;
-  thrust::device_vector<std::uint64_t> rt_transport_bikes_allowed_;
-  thrust::device_vector<std::uint64_t> rt_transport_cars_allowed_;
-  thrust::device_vector<std::uint64_t> rt_transport_wheelchair_accessibility_;
-  thrust::device_vector<std::uint64_t> rt_transport_reservation_not_required_;
-  device_vecvec<decltype(rtt_t{}.rt_flags_per_section_[0])> rt_bike_sections_;
-  device_vecvec<decltype(rtt_t{}.rt_flags_per_section_[0])> rt_car_sections_;
-  device_vecvec<decltype(rtt_t{}.rt_flags_per_section_[0])>
-      rt_wheelchair_sections_;
-  device_vecvec<decltype(rtt_t{}.rt_flags_per_section_[0])>
-      rt_reservation_not_required_sections_;
-  thrust::device_vector<device_transport_filters<rt_transport_idx_t>>
-      rt_filters_ctx_;
+  device_flags<rt_transport_idx_t> flags_;
 
   using td_fp_t = decltype(rtt_t{}.td_footpaths_out_[0]);
   std::array<device_vecvec<td_fp_t>, kNProfiles> td_footpaths_out_;

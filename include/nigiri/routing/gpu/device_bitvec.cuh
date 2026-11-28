@@ -3,13 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 
-// hide date.h's NOEXCEPT from CCCL's token pasting, see device_times.h
-#pragma push_macro("NOEXCEPT")
-#undef NOEXCEPT
-#include "cuda/std/span"
-#pragma pop_macro("NOEXCEPT")
 #include "cuda_runtime.h"
 
+#include "nigiri/routing/gpu/cccl.cuh"
 #include "nigiri/routing/gpu/stride.cuh"
 
 #define BITS_PER_BLOCK (sizeof(block_t) * 8U)

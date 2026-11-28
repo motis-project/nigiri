@@ -277,15 +277,16 @@ TEST(routing, td_footpath) {
   // end, isn't walking: 3 walks of 10 minutes each.
   auto const walked = [&](routing::query q, direction const dir) {
     auto ss = routing::search_state{};
-    auto state = routing::mcraptor_non_transit_state{};
-    auto const r =
-        routing::raptor_search(tt, &rtt, ss, state, std::move(q), dir);
+    auto state = routing::mcraptor_state{};
+    auto const r = routing::raptor_search<routing::non_transit_criteria>(
+        tt, &rtt, ss, state, std::move(q), dir);
     auto const fastest = std::min_element(
         begin(*r.journeys_), end(*r.journeys_),
         [](routing::journey const& a, routing::journey const& b) {
           return a.arrival_time() < b.arrival_time();
         });
-    return fastest == end(*r.journeys_) ? -1 : int{fastest->criteria_cost_};
+    return fastest == end(*r.journeys_) ? -1
+                                        : int{fastest->non_transit_minutes_};
   };
   EXPECT_EQ(30, walked(make_query(), direction::kForward));
 

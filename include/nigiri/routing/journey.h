@@ -85,9 +85,10 @@ struct journey {
   };
 
   bool dominates(journey const& o) const {
-    return tuple_dominates(o) && criteria_cost_ <= o.criteria_cost_ &&
-           criteria_avoided_modes_ <= o.criteria_avoided_modes_ &&
-           criteria_mode_switches_ <= o.criteria_mode_switches_;
+    return tuple_dominates(o) &&
+           non_transit_minutes_ <= o.non_transit_minutes_ &&
+           uses_avoided_mode_ <= o.uses_avoided_mode_ &&
+           mode_switches_ <= o.mode_switches_;
   }
 
   // (start, dest, transfers) only: for counting connections
@@ -133,9 +134,9 @@ struct journey {
   location_idx_t dest_{};
   std::uint8_t transfers_{0U};
   // extra criteria, only set by algorithms optimizing them
-  std::uint16_t criteria_cost_{0U};  // non_transit minutes
-  bool criteria_avoided_modes_{false};  // uses an avoided vehicle class
-  std::uint8_t criteria_mode_switches_{0U};  // vehicle-class switches
+  std::uint16_t non_transit_minutes_{0U};  // walks, each floored to 5 minutes
+  bool uses_avoided_mode_{false};  // rides a query::avoided_claszes_ class
+  std::uint8_t mode_switches_{0U};  // vehicle-class switches
   bool error_{false};
   bool is_reconstructed_{false};
 };

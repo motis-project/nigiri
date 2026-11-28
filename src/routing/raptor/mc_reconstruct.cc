@@ -2,10 +2,9 @@
 
 #include <algorithm>
 
-#include "utl/verify.h"
+#include "utl/visit.h"
 
 #include "nigiri/common/delta_t.h"
-#include "nigiri/for_each_meta.h"
 #include "nigiri/routing/journey.h"
 #include "nigiri/routing/query.h"
 #include "nigiri/routing/raptor/reconstruct.h"
@@ -13,7 +12,6 @@
 #include "nigiri/rt/rt_timetable.h"
 #include "nigiri/rt/run.h"
 #include "nigiri/special_stations.h"
-#include "nigiri/td_footpath.h"
 #include "nigiri/timetable.h"
 
 namespace nigiri::routing {
@@ -115,11 +113,10 @@ void mc_add_legs(timetable const& tt,
 
   // a backward search re-anchors footpaths to the previous trip's arrival
   for (auto z = std::size_t{1U}; z < j.legs_.size(); ++z) {
-    if (std::holds_alternative<footpath>(j.legs_[z].uses_)) {
-      auto const dur = std::get<footpath>(j.legs_[z].uses_).duration();
+    utl::visit(j.legs_[z].uses_, [&](footpath const& fp) {
       j.legs_[z].dep_time_ = j.legs_[z - 1U].arr_time_;
-      j.legs_[z].arr_time_ = j.legs_[z].dep_time_ + dur;
-    }
+      j.legs_[z].arr_time_ = j.legs_[z].dep_time_ + fp.duration();
+    });
   }
 }
 

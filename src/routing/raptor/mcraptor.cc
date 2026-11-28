@@ -83,6 +83,7 @@ void basic_mcraptor<SearchDir, Criteria>::reset_arrivals() {
 template <direction SearchDir, typename Criteria>
 void basic_mcraptor<SearchDir, Criteria>::next_start_time() {
   seeds_.clear();
+  state_.breadcrumbs_.clear();
   state_.prev_station_mark_.zero_out();
   state_.station_mark_.zero_out();
   state_.route_mark_.zero_out();
@@ -108,7 +109,7 @@ void basic_mcraptor<SearchDir, Criteria>::for_each_label(std::uint32_t const l,
 template <direction SearchDir, typename Criteria>
 bool basic_mcraptor<SearchDir, Criteria>::bag_insert(
     std::uint32_t const l,
-    Criteria const& crit,
+    mc_value const& crit,
     std::uint32_t const breadcrumb,
     unsigned const round,
     bool const by_route) {
@@ -121,7 +122,7 @@ bool basic_mcraptor<SearchDir, Criteria>::bag_insert(
   for (auto const& e : bag) {
     if (e.round_ <= round &&
         (separate ? e.by_route_ == by_route : !by_route || e.by_route_) &&
-        e.crit_.template dominates<SearchDir>(crit)) {
+        dominates(e.crit_, crit)) {
       return false;
     }
   }
@@ -130,7 +131,7 @@ bool basic_mcraptor<SearchDir, Criteria>::bag_insert(
     if (bag[i].round_ >= round &&
         (separate ? bag[i].by_route_ == by_route
                   : by_route || !bag[i].by_route_) &&
-        crit.template dominates<SearchDir>(bag[i].crit_)) {
+        dominates(crit, bag[i].crit_)) {
       ++removed;
       continue;
     }
@@ -163,7 +164,7 @@ delta_t basic_mcraptor<SearchDir, Criteria>::transfer_buffer(
 
 template <direction SearchDir, typename Criteria>
 bool basic_mcraptor<SearchDir, Criteria>::merge_round(std::uint32_t const l,
-                                                      Criteria const& crit,
+                                                      mc_value const& crit,
                                                       mc_breadcrumb const& bc,
                                                       unsigned const round,
                                                       bool const by_route) {
@@ -203,7 +204,7 @@ void basic_mcraptor<SearchDir, Criteria>::execute(
     auto const walk =
         seed_walk<SearchDir>(tt_, rtt_, start_, location_idx_t{l}, start_time,
                              static_cast<std::uint16_t>(dir(arr - d_start)));
-    bag_insert(l, Criteria::at_start(arr, walk), state_t::kNoBreadcrumb,
+    bag_insert(l, {arr, Criteria::after_walk(0U, walk)}, state_t::kNoBreadcrumb,
                /*round=*/0U, /*by_route=*/false);
   }
   seeds_.clear();
@@ -266,14 +267,14 @@ bool basic_mcraptor<SearchDir, Criteria>::alight(unsigned const k,
     ++stats_.route_update_prevented_by_lower_bound_;
     return false;
   }
-  auto const ride_crit =
-      Criteria::from_ride(by_transport, ride_clasz, rl.carried_, ctx_);
-  if (dest_dominates(k,
-                     ride_crit.projected_to(clamp(by_transport + dir(lb))))) {
+  auto const ride_crit = mc_value{
+      by_transport, Criteria::after_ride(rl.carried_, ride_clasz, ctx_)};
+  if (dest_dominates(k, ride_crit, lb)) {
     ++stats_.route_update_prevented_by_lower_bound_;
     return false;
   }
-  auto const post_crit = ride_crit.with_transfer(transfer_buffer(l_idx));
+  auto const post_crit =
+      mc_value{clamp(by_transport + transfer_buffer(l_idx)), ride_crit.extras_};
   if (!merge_round(l_idx, post_crit,
                    {.transport_ = transport,
                     .parent_ = rl.parent_,
@@ -366,9 +367,7 @@ bool basic_mcraptor<SearchDir, Criteria>::scan_stops(
     auto const banned = no_transfer(l_idx);
     for_each_label(l_idx, k - 1U, [&](typename state_t::label const& e) {
       // even the optimistic completion is dominated
-      if (!(banned && e.by_route_) &&
-          !dest_dominates(
-              k, e.crit_.projected_to(clamp(e.crit_.arr_ + dir(lb_[l_idx]))))) {
+      if (!(banned && e.by_route_) && !dest_dominates(k, e.crit_, lb_[l_idx])) {
         board_label(e.crit_, e.breadcrumb_, stop_idx, l);
       }
     });
@@ -378,12 +377,11 @@ bool basic_mcraptor<SearchDir, Criteria>::scan_stops(
 
 // pareto over (trip order, carried criteria)
 template <direction SearchDir, typename Criteria>
-void basic_mcraptor<SearchDir, Criteria>::board(
-    std::uint32_t const key,
-    transport const t,
-    stop_idx_t const stop_idx,
-    std::uint32_t const parent,
-    typename Criteria::carried const carried) {
+void basic_mcraptor<SearchDir, Criteria>::board(std::uint32_t const key,
+                                                transport const t,
+                                                stop_idx_t const stop_idx,
+                                                std::uint32_t const parent,
+                                                criteria_bits_t const carried) {
   for (auto& rl : route_bag_) {
     if (rl.key_ == key && rl.carried_ == carried) {
       // same trip and criteria: board closest to the exit
@@ -392,13 +390,13 @@ void basic_mcraptor<SearchDir, Criteria>::board(
       return;
     }
     if (!is_earlier_trip(key, rl.key_) &&
-        Criteria::carried_dominates(rl.carried_, carried)) {
+        Criteria::dominates(rl.carried_, carried)) {
       return;
     }
   }
   std::erase_if(route_bag_, [&](route_label const& rl) {
     return !is_earlier_trip(rl.key_, key) &&
-           Criteria::carried_dominates(carried, rl.carried_);
+           Criteria::dominates(carried, rl.carried_);
   });
   route_bag_.push_back({t, key, stop_idx, parent, carried});
 }
@@ -423,11 +421,11 @@ bool basic_mcraptor<SearchDir, Criteria>::update_route(unsigned const k,
                       time_at_stop(r, rl.t_, stop_idx, kArrEv), rl,
                       tt_.route_clasz_[r], to_idx(rl.t_.t_idx_), rl.t_.day_);
       },
-      [&](Criteria const& crit, std::uint32_t const parent,
+      [&](mc_value const& crit, std::uint32_t const parent,
           stop_idx_t const stop_idx, location_idx_t const l) {
         // skip the lookup if a boarded trip already dominates
         for (auto const& rl : route_bag_) {
-          if (Criteria::carried_dominates(rl.carried_, crit.extras_) &&
+          if (Criteria::dominates(rl.carried_, crit.extras_) &&
               is_better(time_at_stop(r, rl.t_, stop_idx, kDepEv), crit.arr_)) {
             return;
           }
@@ -482,7 +480,7 @@ bool basic_mcraptor<SearchDir, Criteria>::update_rt_transport(
                       rtt_->rt_transport_section_clasz_[rt_t][0], to_idx(rt_t),
                       day_idx_t::invalid());
       },
-      [&](Criteria const& crit, std::uint32_t const parent,
+      [&](mc_value const& crit, std::uint32_t const parent,
           stop_idx_t const stop_idx, location_idx_t) {
         if (is_better_or_eq(crit.arr_,
                             rt_time_at_stop(rt_t, stop_idx, kDepEv))) {
@@ -553,7 +551,7 @@ void basic_mcraptor<SearchDir, Criteria>::update_footpaths(unsigned const k) {
                    [&](typename state_t::label const& e) {
                      if (e.by_route_) {
                        fp_labels_.push_back(e);
-                       fp_labels_.back().crit_ = e.crit_.with_transfer(-buf);
+                       fp_labels_.back().crit_.arr_ = clamp(e.crit_.arr_ - buf);
                      }
                    });
     if (fp_labels_.empty()) {
@@ -563,7 +561,9 @@ void basic_mcraptor<SearchDir, Criteria>::update_footpaths(unsigned const k) {
     auto const relax_egress = [&](typename state_t::label const& te,
                                   std::uint16_t const duration,
                                   std::uint16_t const walk) {
-      auto const end_crit = te.crit_.with_walk(dir(duration), walk);
+      auto const end_crit =
+          mc_value{clamp(te.crit_.arr_ + dir(duration)),
+                   Criteria::after_walk(te.crit_.extras_, walk)};
       if (!is_better(end_crit.arr_, worst_at_dest_)) {
         return;
       }
@@ -580,15 +580,16 @@ void basic_mcraptor<SearchDir, Criteria>::update_footpaths(unsigned const k) {
     auto const relax_fp =
         [&](typename state_t::label const& te, std::uint32_t const target,
             std::uint16_t const duration, std::uint16_t const walk) {
-          auto const fp_crit = te.crit_.with_walk(dir(duration), walk);
+          auto const fp_crit =
+              mc_value{clamp(te.crit_.arr_ + dir(duration)),
+                       Criteria::after_walk(te.crit_.extras_, walk)};
           if (!is_better(fp_crit.arr_, worst_at_dest_)) {
             return;
           }
           auto const lb = lb_[target];
           if (lb == kUnreachable ||
               !is_better(fp_crit.arr_ + dir(lb), worst_at_dest_) ||
-              dest_dominates(
-                  k, fp_crit.projected_to(clamp(fp_crit.arr_ + dir(lb))))) {
+              dest_dominates(k, fp_crit, lb)) {
             ++stats_.fp_update_prevented_by_lower_bound_;
             return;
           }
@@ -754,7 +755,7 @@ void basic_mcraptor<SearchDir, Criteria>::collect_dest_journeys(
                      j.dest_time_ = to_unix(e_crit.arr_);
                      j.dest_ = location_idx_t{i};
                      j.transfers_ = static_cast<std::uint8_t>(k - 1U);
-                     e_crit.apply_to(j);
+                     Criteria::to_journey(e_crit.extras_, j);
                      if (!results.is_dominated(j)) {
                        chain_.clear();
                        for (auto li = static_cast<std::uint32_t>(e.breadcrumb_);
@@ -824,14 +825,14 @@ basic_mcraptor<SearchDir, Criteria>::split(delta_t const x) const {
   template struct basic_mcraptor<direction::kForward, C>; \
   template struct basic_mcraptor<direction::kBackward, C>;
 
-NIGIRI_MC_INSTANTIATE(arr_criteria)
-NIGIRI_MC_INSTANTIATE(arr_non_transit_criteria)
-NIGIRI_MC_INSTANTIATE(arr_avoided_modes_criteria)
-NIGIRI_MC_INSTANTIATE(arr_mode_switches_criteria)
-NIGIRI_MC_INSTANTIATE(arr_non_transit_avoided_modes_criteria)
-NIGIRI_MC_INSTANTIATE(arr_non_transit_mode_switches_criteria)
-NIGIRI_MC_INSTANTIATE(arr_avoided_modes_mode_switches_criteria)
-NIGIRI_MC_INSTANTIATE(arr_non_transit_avoided_modes_mode_switches_criteria)
+NIGIRI_MC_INSTANTIATE(mc_criteria<>)
+NIGIRI_MC_INSTANTIATE(non_transit_criteria)
+NIGIRI_MC_INSTANTIATE(avoided_modes_criteria)
+NIGIRI_MC_INSTANTIATE(mode_switches_criteria)
+NIGIRI_MC_INSTANTIATE(non_transit_avoided_modes_criteria)
+NIGIRI_MC_INSTANTIATE(non_transit_mode_switches_criteria)
+NIGIRI_MC_INSTANTIATE(avoided_modes_mode_switches_criteria)
+NIGIRI_MC_INSTANTIATE(non_transit_avoided_modes_mode_switches_criteria)
 
 #undef NIGIRI_MC_INSTANTIATE
 

@@ -2,11 +2,7 @@
 
 #include <limits>
 
-// hide date.h's NOEXCEPT from CCCL's token pasting, see device_times.h
-#pragma push_macro("NOEXCEPT")
-#undef NOEXCEPT
-#include <cuda/std/span>
-#pragma pop_macro("NOEXCEPT")
+#include "nigiri/routing/gpu/cccl.cuh"
 
 #include "thrust/device_vector.h"
 
@@ -14,6 +10,8 @@
 #include "cista/containers/vecvec.h"
 
 #include "nigiri/common/flat_matrix_view.h"
+
+#include "nigiri/routing/gpu/cuda_check.cuh"
 
 namespace nigiri::routing::gpu {
 
@@ -26,13 +24,22 @@ using device_flat_matrix_view = base_flat_matrix_view<cuda::std::span<T>>;
 // Parenthesised: braces pick CUDA 13's span(initializer_list) for T = bool.
 template <typename T>
 cuda::std::span<T const> to_view(thrust::device_vector<T> const& v) {
-  return cuda::std::span<T const>(thrust::raw_pointer_cast(v.data()),
-                                  v.size());
+  return cuda::std::span<T const>(thrust::raw_pointer_cast(v.data()), v.size());
 }
 
 template <typename T>
 cuda::std::span<T> to_mutable_view(thrust::device_vector<T>& v) {
   return cuda::std::span<T>(thrust::raw_pointer_cast(v.data()), v.size());
+}
+
+// thrust::fill would synchronize the stream
+template <typename V>
+void async_byte_fill(V& v, int const byte, cudaStream_t const stream) {
+  if (!v.empty()) {
+    CUDA_CHECK(cudaMemsetAsync(thrust::raw_pointer_cast(v.data()), byte,
+                               v.size() * sizeof(typename V::value_type),
+                               stream));
+  }
 }
 
 template <typename T>

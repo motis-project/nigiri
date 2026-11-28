@@ -1384,17 +1384,18 @@ std::vector<std::pair<char const*, pareto_set<routing::journey>>> walk_journeys(
   auto const q = station_query(tt, from, to, at(hhmm));
   auto const run = [&](auto& state) {
     auto ss = routing::search_state{};
-    return *routing::raptor_search(tt, &rtt, ss, state, q, direction::kForward)
+    return *routing::raptor_search<routing::non_transit_criteria>(
+                tt, &rtt, ss, state, q, direction::kForward)
                 .journeys_;
   };
   auto res =
       std::vector<std::pair<char const*, pareto_set<routing::journey>>>{};
-  auto cpu = routing::mcraptor_non_transit_state{};
+  auto cpu = routing::mcraptor_state{};
   res.emplace_back("cpu", run(cpu));
 #if defined(NIGIRI_CUDA)
   rtt.gpu_rtt_.ptr_ = routing::gpu::make_gpu_rtt(tt, rtt);
   auto const gtt = routing::gpu::gpu_timetable{tt};
-  auto gpu = routing::gpu::gpu_mcraptor_non_transit_state{gtt};
+  auto gpu = routing::gpu::gpu_mcraptor_state{gtt};
   res.emplace_back("gpu", run(gpu));
 #endif
   return res;
@@ -1418,7 +1419,7 @@ TEST(gtfsrt_transfer_rules, change_at_real_time_location_is_no_walk) {
     EXPECT_EQ(1U, js.size()) << engine;
     for (auto const& j : js) {
       EXPECT_EQ(at("11:20"), j.arrival_time()) << engine;
-      EXPECT_EQ(0U, j.criteria_cost_) << engine;
+      EXPECT_EQ(0U, j.non_transit_minutes_) << engine;
     }
   }
 }

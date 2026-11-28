@@ -31,10 +31,9 @@ struct gpu_mcraptor_limits {
   std::optional<std::uint32_t> breadcrumbs_{};
 };
 
-// scope as mcraptor_supported(); the subtypes only select the criteria
+// scope as mcraptor_supported(); one state serves every criteria set
+// (raptor_search<Criteria>)
 struct gpu_mcraptor_state {
-  using criteria_t = arr_criteria;
-
   explicit gpu_mcraptor_state(gpu_timetable const&,
                               gpu_mcraptor_limits const& = {});
   ~gpu_mcraptor_state();
@@ -42,28 +41,6 @@ struct gpu_mcraptor_state {
   struct impl;
   std::unique_ptr<impl> impl_;
 };
-
-template <typename Criteria>
-struct gpu_mcraptor_crit_state : gpu_mcraptor_state {
-  using criteria_t = Criteria;
-  using gpu_mcraptor_state::gpu_mcraptor_state;
-};
-
-using gpu_mcraptor_non_transit_state =
-    gpu_mcraptor_crit_state<arr_non_transit_criteria>;
-using gpu_mcraptor_avoided_modes_state =
-    gpu_mcraptor_crit_state<arr_avoided_modes_criteria>;
-using gpu_mcraptor_non_transit_avoided_modes_state =
-    gpu_mcraptor_crit_state<arr_non_transit_avoided_modes_criteria>;
-using gpu_mcraptor_mode_switches_state =
-    gpu_mcraptor_crit_state<arr_mode_switches_criteria>;
-using gpu_mcraptor_non_transit_mode_switches_state =
-    gpu_mcraptor_crit_state<arr_non_transit_mode_switches_criteria>;
-using gpu_mcraptor_avoided_modes_mode_switches_state =
-    gpu_mcraptor_crit_state<arr_avoided_modes_mode_switches_criteria>;
-using gpu_mcraptor_non_transit_avoided_modes_mode_switches_state =
-    gpu_mcraptor_crit_state<
-        arr_non_transit_avoided_modes_mode_switches_criteria>;
 
 template <direction SearchDir, typename Criteria>
 struct gpu_mcraptor {
