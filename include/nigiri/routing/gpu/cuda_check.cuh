@@ -1,20 +1,33 @@
 #pragma once
 
+#include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 
 #include <cuda_runtime_api.h>
 
-// Evaluates `code` once and throws on failure: an out-of-memory then fails
-// the one search (as thrust's bad_alloc does) instead of the process. The
-// runtime's last error is reset first, else a non-sticky error (an OOM) is
-// reported again by the next unrelated check.
+namespace nigiri::routing::gpu {
+
+inline void handle_cuda_error(cudaError_t const err,
+                              char const* const file,
+                              int const line) {
+  cudaGetLastError();
+  auto const msg = std::string{"CUDA error: "} + cudaGetErrorString(err) +
+                   " at " + file + ":" + std::to_string(line);
+  if (cudaDeviceSynchronize() != cudaSuccess) {
+    std::fprintf(stderr, "%s (CUDA context lost, aborting)\n", msg.c_str());
+    std::abort();
+  }
+  throw std::runtime_error{msg};
+}
+
+}  // namespace nigiri::routing::gpu
+
 #define CUDA_CHECK(code)                                                     \
   do {                                                                       \
     if (auto const cuda_check_err = (code); cuda_check_err != cudaSuccess) { \
-      cudaGetLastError();                                                    \
-      throw std::runtime_error{std::string{"CUDA error: "} +                 \
-                               cudaGetErrorString(cuda_check_err) + " at " + \
-                               __FILE__ + ":" + std::to_string(__LINE__)};   \
+      ::nigiri::routing::gpu::handle_cuda_error(cuda_check_err, __FILE__,    \
+                                                __LINE__);                   \
     }                                                                        \
   } while (false)
