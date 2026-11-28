@@ -11,8 +11,6 @@ interval<unixtime_t> raptor_search_interval(direction,
                                             timetable const&,
                                             query const&);
 
-// Criteria: the McRAPTOR states' (mcraptor_state, gpu_mcraptor_state)
-// criteria set, none for the others.
 template <typename Criteria = mc_criteria<>, typename AlgoState>
 routing_result raptor_search(
     timetable const&,
