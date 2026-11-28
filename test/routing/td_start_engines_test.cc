@@ -78,7 +78,6 @@ struct fixture {
     q.start_time_ = window;
     q.start_match_mode_ = routing::location_match_mode::kIntermodal;
     q.dest_match_mode_ = routing::location_match_mode::kIntermodal;
-    q.use_start_footpaths_ = false;
     q.destination_ = {
         {b_, duration_t{0}, routing::transport_mode_t::payload_t{0}}};
     q.td_start_ = {{a_, std::move(offsets)}};

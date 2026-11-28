@@ -119,7 +119,6 @@ struct fixture {
         .start_time_ = unixtime_t{sys_days{2024_y / June / 17} + 3h},
         .start_match_mode_ = routing::location_match_mode::kIntermodal,
         .dest_match_mode_ = routing::location_match_mode::kIntermodal,
-        .use_start_footpaths_ = false,
         .start_ = starts,
         .destination_ = {
             {tt_.find(location_id{"D", source_idx_t{0}}).value(), 0min, 0U}}};

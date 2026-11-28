@@ -460,9 +460,6 @@ int main(int argc, char* argv[]) {
        bpo::value<std::string>(&intermodal_dest_str)->default_value("walk"),
        "last-mile transport mode for *-coordinate --modes: "
        "walk | bicycle | car")  //
-      ("use_start_footpaths",
-       bpo::value<bool>(&gs.use_start_footpaths_)->default_value(true),
-       "")  //
       ("max_transfers,t",
        bpo::value<std::uint32_t>(&max_transfers)->default_value(kMaxTransfers),
        "maximum number of transfers during routing")  //
@@ -671,9 +668,6 @@ int main(int argc, char* argv[]) {
                 << "\", expected s2s | s2c | c2s | c2c\n";
       return 1;
     }
-    if (rs.start_match_mode_ == location_match_mode::kIntermodal) {
-      rs.use_start_footpaths_ = false;  // first mile is in the start offsets
-    }
 
     auto& fwd_qs = mode_queries[mode];
     if (fwd_qs.empty()) {
@@ -690,9 +684,6 @@ int main(int argc, char* argv[]) {
       for (auto& sdq : qs) {
         if (dir == direction::kBackward) {
           sdq.q_.flip_dir();
-          sdq.q_.use_start_footpaths_ =
-              gs.use_start_footpaths_ &&
-              sdq.q_.start_match_mode_ != location_match_mode::kIntermodal;
         }
         sdq.q_.extend_interval_earlier_ = dir == direction::kBackward;
         sdq.q_.extend_interval_later_ = dir == direction::kForward;
