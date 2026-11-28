@@ -664,8 +664,11 @@ void gpu_mcraptor<SearchDir, Criteria>::reconstruct(query const& q,
   j.is_reconstructed_ = true;
 }
 
-#define NIGIRI_GPU_MCRAPTOR_INSTANTIATE(C)             \
-  template class gpu_mcraptor<direction::kForward, C>; \
-  template class gpu_mcraptor<direction::kBackward, C>;
+// one per gpu/criteria/<set>.cu, at global scope
+#define NIGIRI_GPU_MCRAPTOR_INSTANTIATE(C)              \
+  namespace nigiri::routing::gpu {                      \
+  template class gpu_mcraptor<direction::kForward, C>;  \
+  template class gpu_mcraptor<direction::kBackward, C>; \
+  }
 
 }  // namespace nigiri::routing::gpu
