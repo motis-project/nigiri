@@ -185,7 +185,6 @@ struct device_timetable {
                      (rt.n_patterns_ == 1U ? 0U : transport_pattern_[t])];
   }
 
-  // route r's first flat (route, stop) index
   __device__ __forceinline__ std::uint32_t route_stop_offset(
       route_idx_t const r) const {
     return route_location_seq_.bucket_starts_[to_idx(r)];
@@ -372,7 +371,6 @@ struct device_timetable {
 
   device_transport_filters<route_idx_t> const* filters_{nullptr};
 
-  // flat (route, stop) indices: the route_location_seq_ index, and back
   cuda::std::span<std::uint32_t const> route_of_stop_;
 
   interval<date::sys_days> internal_interval_days_;

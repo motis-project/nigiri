@@ -824,7 +824,7 @@ struct raptor_impl {
       [[maybe_unused]] unsigned const section_mask) {
     auto const stop_seq = tt_.route_location_seq_[r];
     auto const n = static_cast<unsigned>(stop_seq.size());
-    auto const base_flat = tt_.route_stop_offset(r);
+    auto const route_stop_offset = tt_.route_stop_offset(r);
     auto local_marked = false;
 
     // The 64bit key:
@@ -848,7 +848,7 @@ struct raptor_impl {
       if (i < n) {
         stop_idx = static_cast<stop_idx_t>(kFwd ? i : n - 1U - i);
 
-        auto const et = et_result_[base_flat + stop_idx];
+        auto const et = et_result_[route_stop_offset + stop_idx];
         if (et != kEtInvalid) {
           my_key = (static_cast<std::uint64_t>(et) << 32U) | i;
         }
@@ -964,13 +964,13 @@ struct raptor_impl {
         });
   }
 
-  // et phase 1 (transit_phase.cuh)
+  // et phase 1
   __device__ void et_build_route_list() {
     list_marked_routes(route_mark_, route_list_, route_list_count_,
                        any_marked_);
   }
 
-  // et phase 2 (transit_phase.cuh): the route stops boarding (fwd) / alighting
+  // et phase 2: the route stops boarding (fwd) / alighting
   // (bwd) a round-(k-1) arrival; IsWheelchair: kernel-level (see loop_routes),
   // so can_start constant-folds
   template <bool IsWheelchair>
@@ -978,19 +978,19 @@ struct raptor_impl {
     collect_route_stop_tasks(
         tt_, route_list_.first(*route_list_count_), et_task_count_,
         [&](route_idx_t, auto const& seq, unsigned const s,
-            unsigned const flat) {
-          et_result_[flat] = kEtInvalid;
+            unsigned const route_stop) {
+          et_result_[route_stop] = kEtInvalid;
           if (kFwd ? s + 1U == seq.size() : s == 0U) {
             return false;
           }
           auto const stp = stop{seq[s]};
           auto const l = stp.location_idx();
-          return prev_station_mark_[to_idx(l)] &&
-                 stp.can_start<SearchDir>(IsWheelchair) &&
+          return stp.can_start<SearchDir>(IsWheelchair) &&
+                 prev_station_mark_[l] &&
                  round_times_.get(k - 1, l, 0U) != kInvalid;
         },
-        [&](unsigned const pos, unsigned const flat) {
-          et_task_list_[pos] = flat;
+        [&](unsigned const pos, unsigned const route_stop) {
+          et_task_list_[pos] = route_stop;
         });
   }
 
@@ -1000,16 +1000,16 @@ struct raptor_impl {
     auto const stride = get_global_stride();
     auto const n_tasks = *et_task_count_;
     for (auto i = gid; i < n_tasks; i += stride) {
-      auto const flat = et_task_list_[i];
-      auto const r = route_idx_t{tt_.route_of_stop_[flat]};
+      auto const route_stop = et_task_list_[i];
+      auto const r = route_idx_t{tt_.route_of_stop_[route_stop]};
       auto const stop_idx =
-          static_cast<stop_idx_t>(flat - tt_.route_stop_offset(r));
+          static_cast<stop_idx_t>(route_stop - tt_.route_stop_offset(r));
       auto const stop_seq = tt_.route_location_seq_[r];
       auto const stp = stop{stop_seq[stop_idx]};
       auto const l = stp.location_idx();
       auto const [day, mam] =
           split_day_mam(base_, round_times_.get(k - 1, l, 0U));
-      et_result_[flat] = tt_.pack_et<SearchDir>(
+      et_result_[route_stop] = tt_.pack_et<SearchDir>(
           r, get_earliest_transport(k, r, stop_idx, day, mam), base_);
     }
   }
@@ -1063,7 +1063,7 @@ struct raptor_impl {
   cuda::std::span<location_idx_t const> dest_locs_;
   std::uint32_t n_dest_locs_{0U};
 
-  // earliest transports per flat (route,stop)
+  // earliest transports per route stop
   cuda::std::span<std::uint32_t> et_result_;
   cuda::std::span<std::uint32_t> et_task_list_;
   std::uint32_t* et_task_count_;  // number of tasks this round

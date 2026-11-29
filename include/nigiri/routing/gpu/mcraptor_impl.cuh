@@ -651,11 +651,11 @@ struct mcraptor_impl {
           [&](auto const x) { return __shfl_sync(kAllLanes, x, src); });
     }
 
-    // stop bag f (et_run_lookups' output, never an overflow here) <-> route
-    // bag; the entries are in the task slot
+    // route_stop's stop bag (et_run_lookups' output, never an overflow here)
+    // <-> route bag; the entries are in the task slot
     __device__ __forceinline__ void load(mcraptor_impl const& m,
-                                         std::uint32_t const f) {
-      auto const ref = m.stop_bag_ref_[f];
+                                         std::uint32_t const route_stop) {
+      auto const ref = m.stop_bag_ref_[route_stop];
       size_ = ref.size_;
       auto const base = ref.slot_ * kPrefixK;
       for (auto i = 0U; i != K; ++i) {
@@ -667,9 +667,9 @@ struct mcraptor_impl {
       }
     }
     __device__ __forceinline__ void store(mcraptor_impl const& m,
-                                          std::uint32_t const f,
+                                          std::uint32_t const route_stop,
                                           std::uint32_t const slot) const {
-      m.stop_bag_ref_[f] = {.slot_ = slot, .size_ = size_};
+      m.stop_bag_ref_[route_stop] = {.slot_ = slot, .size_ = size_};
       for (auto i = 0U; i != size_; ++i) {
         m.stop_bag_trips_[slot * kPrefixK + i] = trips_[i];
         m.stop_bag_parents_[slot * kPrefixK + i] = parents_[i];
@@ -777,30 +777,31 @@ struct mcraptor_impl {
                        any_marked_);
   }
 
-  // et phase 2: the boardable stops of the marked routes into et_task_list_,
-  // the other stop bags emptied; the last stop never boards
+  // et phase 2: the boardable stops of this round's routes (route_list_) into
+  // et_task_list_ (the last stop never boards). Resets every stop bag of these
+  // routes, the route scans read them all: et_run_lookups fills the tasks'
+  // bags, a task without a slot is marked kOverflow.
   template <bool IsWheelchair>
   __device__ void et_collect_tasks() {
     collect_route_stop_tasks(
         tt_, route_list_.first(*route_list_count_), et_task_count_,
         [&](route_idx_t, auto const& seq, unsigned const s,
-            unsigned const flat) {
-          stop_bag_ref_[flat] = {};
+            unsigned const route_stop) {
+          stop_bag_ref_[route_stop] = {};
           if (kFwd ? s + 1U == seq.size() : s == 0U) {
             return false;
           }
           auto const stp = stop{seq[s]};
           auto const l = stp.location_idx();
-          return prev_station_mark_[l] &&
-                 stp.can_start<SearchDir>(IsWheelchair) &&
-                 lb_[l] != kUnreachable && bag_n_slots_[l] != 0U;
+          return stp.can_start<SearchDir>(IsWheelchair) &&
+                 prev_station_mark_[l] && lb_[l] != kUnreachable;
         },
-        [&](unsigned const pos, unsigned const flat) {
+        [&](unsigned const pos, unsigned const route_stop) {
           if (pos < et_task_list_.size()) {
-            et_task_list_[pos] = flat;
+            et_task_list_[pos] = route_stop;
           } else {  // no slot: the sequential scan looks this stop up itself
-            stop_bag_ref_[flat] = {.slot_ = 0U,
-                                   .size_ = stop_bag_ref::kOverflow};
+            stop_bag_ref_[route_stop] = {.slot_ = 0U,
+                                         .size_ = stop_bag_ref::kOverflow};
           }
         });
   }
@@ -813,15 +814,16 @@ struct mcraptor_impl {
         umin(n_tasks, static_cast<unsigned>(et_task_list_.size()));
     for (auto i = get_global_thread_id(); i < n_slots;
          i += get_global_stride()) {
-      auto const f = et_task_list_[i];
-      auto const r = route_idx_t{tt_.route_of_stop_[f]};
+      auto const route_stop = et_task_list_[i];
+      auto const r = route_idx_t{tt_.route_of_stop_[route_stop]};
       auto const stop_idx =
-          static_cast<stop_idx_t>(f - tt_.route_stop_offset(r));
+          static_cast<stop_idx_t>(route_stop - tt_.route_stop_offset(r));
       auto bag = route_bag<kPrefixK>{};
       if (board(k, r, stop_idx, bag)) {
-        bag.store(*this, f, i);
+        bag.store(*this, route_stop, i);
       } else {
-        stop_bag_ref_[f] = {.slot_ = 0U, .size_ = stop_bag_ref::kOverflow};
+        stop_bag_ref_[route_stop] = {.slot_ = 0U,
+                                     .size_ = stop_bag_ref::kOverflow};
       }
     }
   }
@@ -900,7 +902,7 @@ struct mcraptor_impl {
                                   route_idx_t const r,
                                   auto&& killed_at) {
     auto const n = static_cast<unsigned>(tt_.route_location_seq_[r].size());
-    auto const base_flat = tt_.route_stop_offset(r);
+    auto const route_stop_offset = tt_.route_stop_offset(r);
     auto bag = route_bag<kMcRouteBagCap>{};
     auto any = false;
     for (auto p = 0U; p != n; ++p) {
@@ -911,9 +913,9 @@ struct mcraptor_impl {
       if (p + 1U == n) {
         break;  // the last stop never boards
       }
-      auto const f = base_flat + (kFwd ? p : n - 1U - p);
+      auto const route_stop = route_stop_offset + (kFwd ? p : n - 1U - p);
       auto ok = true;
-      if (auto const ref = stop_bag_ref_[f]; ref.overflow()) {
+      if (auto const ref = stop_bag_ref_[route_stop]; ref.overflow()) {
         ok = board(k, r, static_cast<stop_idx_t>(kFwd ? p : n - 1U - p), bag);
       } else {
         for (auto i = 0U; i != ref.size_; ++i) {
@@ -950,19 +952,19 @@ struct mcraptor_impl {
         continue;
       }
       auto const n = static_cast<unsigned>(tt_.route_location_seq_[r].size());
-      auto const base_flat = tt_.route_stop_offset(r);
+      auto const route_stop_offset = tt_.route_stop_offset(r);
       auto const killed_at = [&](unsigned const p) {
         return section_mask != 0U && tt_.filters_->section_killed(
                                          section_mask, r, section_into(n, p));
       };
       // the stop bags of et_run_lookups
       auto const board_at = [&](unsigned const p, auto& bag) {
-        auto const f = base_flat + (kFwd ? p : n - 1U - p);
-        if (auto const ref = stop_bag_ref_[f];
+        auto const route_stop = route_stop_offset + (kFwd ? p : n - 1U - p);
+        if (auto const ref = stop_bag_ref_[route_stop];
             ref.overflow() || ref.size_ > bag.kCapacity) {
           return false;
         }
-        bag.load(*this, f);
+        bag.load(*this, route_stop);
         return true;
       };
       auto const alight_at = [&](unsigned const p, auto const& bag) {
@@ -1332,7 +1334,7 @@ struct mcraptor_impl {
         atomicOr(&station_mark_.blocks_[w], bits);
       }
       auto const l = location_idx_t{w * kWarpSize + lane};
-      auto const mine = ((bits >> lane) & 1U) != 0U && bag_n_slots_[l] != 0U;
+      auto const mine = ((bits >> lane) & 1U) != 0U;
       auto const hub = mine && !has_td_fps(l, kFwd) && has_static_fps(l) &&
                        static_fps(l).size() > kWarpFpThreshold;
       if (mine && !hub) {

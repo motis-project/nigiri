@@ -55,8 +55,7 @@ __device__ void mark_from_locations(
   }
 }
 
-// et phase 1: the marked routes into routes (count: their number). Also resets
-// any_marked for the route scans: nothing reads it in this kernel.
+// et phase 1: transform sparse route mark bitset into list of marked routes
 __device__ inline void list_marked_routes(
     device_bitvec<std::uint32_t> const& route_mark,
     cuda::std::span<std::uint32_t> const routes,
@@ -78,9 +77,9 @@ __device__ inline void list_marked_routes(
 }
 
 // et phase 2: a warp per listed route, a lane per stop. is_task(r, seq, s,
-// flat) decides (and resets the stop's result), task(pos, flat) takes the
-// pos-th task (pos counts on, past the task list's end): warp-aggregated, one
-// atomicAdd on count per warp and chunk.
+// route_stop) decides (and resets the stop's result), task(pos, route_stop)
+// takes the pos-th task (pos counts on, past the task list's end):
+// warp-aggregated, one atomicAdd on count per warp and chunk.
 template <typename IsTask, typename Task>
 __device__ void collect_route_stop_tasks(
     device_timetable const& tt,
@@ -93,27 +92,28 @@ __device__ void collect_route_stop_tasks(
   for (auto idx = get_global_thread_id() / kWarpSize; idx < routes.size();
        idx += n_warps) {
     auto const r = route_idx_t{routes[idx]};
-    auto const base_flat = tt.route_stop_offset(r);
+    auto const route_stop_offset = tt.route_stop_offset(r);
     auto const seq = tt.route_location_seq_[r];
     auto const n = static_cast<unsigned>(seq.size());
     for (auto chunk = 0U; chunk < n; chunk += kWarpSize) {
       auto const s = chunk + lane;
-      auto const flat = base_flat + s;
-      auto const is = s < n && is_task(r, seq, s, flat);
-      auto const ballot = __ballot_sync(kAllLanes, is);
-      if (ballot == 0U) {
+      auto const route_stop = route_stop_offset + s;
+      auto const has_task = s < n && is_task(r, seq, s, route_stop);
+      auto const task_lanes = __ballot_sync(kAllLanes, has_task);
+      if (task_lanes == 0U) {
         continue;
       }
-      auto const leader = static_cast<int>(__ffs(static_cast<int>(ballot))) - 1;
+      auto const leader =
+          static_cast<int>(__ffs(static_cast<int>(task_lanes))) - 1;
       auto base_pos = 0U;
       if (lane == static_cast<unsigned>(leader)) {
-        base_pos = atomicAdd(count, static_cast<unsigned>(__popc(ballot)));
+        base_pos = atomicAdd(count, static_cast<unsigned>(__popc(task_lanes)));
       }
       base_pos = __shfl_sync(kAllLanes, base_pos, leader);
-      if (is) {
-        task(base_pos +
-                 static_cast<unsigned>(__popc(ballot & ((1U << lane) - 1U))),
-             flat);
+      if (has_task) {
+        task(base_pos + static_cast<unsigned>(
+                            __popc(task_lanes & ((1U << lane) - 1U))),
+             route_stop);
       }
     }
   }
