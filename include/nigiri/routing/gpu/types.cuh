@@ -84,8 +84,19 @@ struct d_vecmap_view {
   __forceinline__ __device__ V const& operator[](K const k) const {
     return data_[to_idx(k)];
   }
+  __forceinline__ __device__ bool empty() const { return data_.empty(); }
 
   cuda::std::span<V const> data_;
+};
+
+// per-key device state the kernels write (marks, sizes, locks)
+template <typename K, typename V>
+struct d_mutable_vecmap_view {
+  __forceinline__ __device__ V& operator[](K const k) const {
+    return data_[to_idx(k)];
+  }
+
+  cuda::std::span<V> data_;
 };
 
 }  // namespace nigiri::routing::gpu

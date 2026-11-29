@@ -308,7 +308,7 @@ __global__ void mc_reconstruct_kernel(location_idx_t const* const dest_list,
     return;
   }
   auto const dest = dest_list[tid / kMcMaxBagSlots];
-  auto const raw = r.bag_slots(to_idx(dest))[tid % kMcMaxBagSlots];
+  auto const raw = r.bag_slots(dest)[tid % kMcMaxBagSlots];
   auto const lab = mc_label::of(raw);
   if (raw == kMcEmptySlot || lab.round_ == 0U ||
       lab.breadcrumb_ == kMcDemoted) {
@@ -402,11 +402,11 @@ mcraptor_impl<SearchDir, Criteria> make_impl(
       .lb_ = to_view(s.lb_dev_[dir_idx]),
       .bags_ = to_mutable_view(s.bags_),
       .bag_pool_ = to_mutable_view(s.bag_pool_),
-      .bag_chain_head_ = to_mutable_view(s.bag_chain_head_),
+      .bag_chain_head_ = {to_mutable_view(s.bag_chain_head_)},
       .bag_chain_next_ = to_mutable_view(s.bag_chain_next_),
       .bag_pool_count_ = ptr(s.counters_) + 2U,
-      .bag_n_slots_ = to_mutable_view(s.bag_n_slots_),
-      .bag_locks_ = to_mutable_view(s.bag_locks_),
+      .bag_n_slots_ = {to_mutable_view(s.bag_n_slots_)},
+      .bag_locks_ = {to_mutable_view(s.bag_locks_)},
       .dest_bag_ = to_mutable_view(s.dest_bag_[dir_idx]),
       .dest_lock_ = ptr(s.dest_lock_[dir_idx]),
       .dest_best_key_ = to_mutable_view(s.dest_best_key_[dir_idx]),
