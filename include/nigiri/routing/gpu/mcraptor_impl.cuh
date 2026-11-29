@@ -142,11 +142,6 @@ struct mcraptor_impl {
   }
 
   // ---- criteria (mc_criteria.h), as the CPU's labels -----------------------
-  __device__ __forceinline__ criteria_bits_t
-  crit_after_ride(criteria_bits_t const carried, clasz const cl) const {
-    return Criteria::after_ride(carried, cl, ctx_);
-  }
-
   // the extras field-wise (mc_criteria), never as integers
   __device__ __forceinline__ static bool dominates(
       std::uint32_t const a_key,
@@ -520,7 +515,7 @@ struct mcraptor_impl {
         ride_key + l_lb >= worst_key) {
       return false;
     }
-    auto const ride_extras = crit_after_ride(carried, cl);
+    auto const ride_extras = Criteria::after_ride(carried, cl, ctx_);
     if (dest_dominates(k, ride_key + l_lb, ride_extras)) {
       return false;
     }

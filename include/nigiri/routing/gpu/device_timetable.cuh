@@ -83,14 +83,10 @@ struct device_rt_timetable {
                                   rt_transport_idx_t const rt_t,
                                   stop_idx_t const stop_idx,
                                   event_type const ev_type) const {
-    return to_delta(base, base_day_idx_, event_time(rt_t, stop_idx, ev_type));
-  }
-
-  __device__ delta_t event_time(rt_transport_idx_t const rt_t,
-                                stop_idx_t const stop_idx,
-                                event_type const ev_type) const {
     auto const ev_idx = stop_idx * 2 - (ev_type == event_type::kArr ? 1 : 0);
-    return rt_transport_stop_times_[rt_t][static_cast<unsigned>(ev_idx)];
+    return to_delta(
+        base, base_day_idx_,
+        rt_transport_stop_times_[rt_t][static_cast<unsigned>(ev_idx)]);
   }
 
   std::uint32_t n_rt_transports_{0U};

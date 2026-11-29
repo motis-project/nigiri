@@ -137,7 +137,7 @@ bool basic_mcraptor<SearchDir, Criteria>::bag_insert(
     }
     bag[i - removed] = bag[i];
   }
-  layer.set_size(l, static_cast<std::uint32_t>(bag.size() - removed));
+  layer.bags_[l].size_ = static_cast<std::uint16_t>(bag.size() - removed);
   layer.push_back(l, {.crit_ = crit,
                       .breadcrumb_ = breadcrumb,
                       .by_route_ = by_route,
