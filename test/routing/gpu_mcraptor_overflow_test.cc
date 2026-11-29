@@ -119,7 +119,6 @@ struct fixture {
         .start_time_ = unixtime_t{sys_days{2024_y / June / 17} + 3h},
         .start_match_mode_ = routing::location_match_mode::kIntermodal,
         .dest_match_mode_ = routing::location_match_mode::kIntermodal,
-        .use_start_footpaths_ = false,
         .start_ = starts,
         .destination_ = {
             {tt_.find(location_id{"D", source_idx_t{0}}).value(), 0min, 0U}}};
@@ -138,21 +137,22 @@ std::vector<criteria_t> run(timetable const& tt,
                             State& state) {
   auto ss = routing::search_state{};
   auto v = std::vector<criteria_t>{};
-  for (auto const& j :
-       *routing::raptor_search(tt, nullptr, ss, state, q, direction::kForward)
-            .journeys_) {
-    v.emplace_back(j.start_time_, j.dest_time_, j.transfers_, j.criteria_cost_);
+  for (auto const& j : *routing::raptor_search<routing::non_transit_criteria>(
+                            tt, nullptr, ss, state, q, direction::kForward)
+                            .journeys_) {
+    v.emplace_back(j.start_time_, j.dest_time_, j.transfers_,
+                   j.non_transit_minutes_);
   }
   std::sort(begin(v), end(v));
   return v;
 }
 
 std::vector<criteria_t> run_cpu(timetable const& tt, routing::query const& q) {
-  auto state = routing::mcraptor_non_transit_state{};
+  auto state = routing::mcraptor_state{};
   return run(tt, q, state);
 }
 
-using gpu_state = routing::gpu::gpu_mcraptor_non_transit_state;
+using gpu_state = routing::gpu::gpu_mcraptor_state;
 
 }  // namespace
 

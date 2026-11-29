@@ -186,7 +186,6 @@ std::vector<unixtime_t> direct_arrivals(
     std::string_view const to) {
   auto q = station_query(tt, od.first, od.second, at(from));
   q.slow_direct_ = true;
-  q.use_start_footpaths_ = true;
   auto res = pareto_set<routing::journey>{};
   routing::enrich_with_slow_direct<direction::kForward>(
       tt, &rtt, q, interval{at(from), at(to)}, res);
@@ -1176,7 +1175,6 @@ TEST(gtfsrt_transfer_rules, start_offset_of_real_time_location_honours_rule) {
 
   auto q = station_query(tt, "Z", "B", at("10:32"));
   q.start_match_mode_ = routing::location_match_mode::kExact;
-  q.use_start_footpaths_ = true;
   auto const res = raptor_search(tt, &rtt, std::move(q), direction::kForward);
   ASSERT_EQ(1U, res.size());
   EXPECT_EQ(gl_from_f(), begin(res)->dest_time_);
@@ -1198,7 +1196,6 @@ TEST(gtfsrt_transfer_rules, start_walk_to_real_time_virtual_location) {
   ASSERT_EQ(1U, rtt.n_rt_locations()) << "precondition";
 
   auto q = test::exact_query(tt, "S1", "Z", interval{at("10:00"), at("10:15")});
-  q.use_start_footpaths_ = true;
   auto const res = raptor_search(tt, &rtt, std::move(q), direction::kForward);
   ASSERT_EQ(1U, res.size());
   auto const& j = *begin(res);
@@ -1234,7 +1231,6 @@ TEST(gtfsrt_transfer_rules, start_walk_to_real_time_virtual_location_of_via) {
 
   auto q = station_query(tt, "Z", "B", interval{at("10:00"), at("10:35")});
   q.start_match_mode_ = routing::location_match_mode::kExact;
-  q.use_start_footpaths_ = true;
   q.via_stops_ = {{lidx(tt, "S4"), 10_minutes}};
   auto const res = raptor_search(tt, &rtt, std::move(q), direction::kForward);
   ASSERT_EQ(1U, res.size());
@@ -1386,7 +1382,8 @@ std::vector<std::pair<char const*, pareto_set<routing::journey>>> walk_journeys(
   auto const q = station_query(tt, from, to, at(hhmm));
   auto const run = [&](auto& state) {
     auto ss = routing::search_state{};
-    return *routing::raptor_search(tt, &rtt, ss, state, q, direction::kForward)
+    return *routing::raptor_search<routing::non_transit_criteria>(
+                tt, &rtt, ss, state, q, direction::kForward)
                 .journeys_;
   };
   auto res =
@@ -1395,19 +1392,19 @@ std::vector<std::pair<char const*, pareto_set<routing::journey>>> walk_journeys(
   qi.start_time_ = interval{at(hhmm), at(hhmm) + 10_minutes};
   auto const bmrapp = [&](auto& algo_state) {
     auto ss = routing::search_state{};
-    auto ms = routing::mcraptor_non_transit_state{};
-    return *routing::bmrap_profile_search(tt, &rtt, ss, algo_state, ms, qi,
-                                          direction::kForward)
+    auto ms = routing::mcraptor_state{};
+    return *routing::bmrap_profile_search<routing::non_transit_criteria>(
+                tt, &rtt, ss, algo_state, ms, qi, direction::kForward)
                 .journeys_;
   };
-  auto cpu = routing::mcraptor_non_transit_state{};
+  auto cpu = routing::mcraptor_state{};
   res.emplace_back("cpu", run(cpu));
   auto cpu_bmrapp = routing::raptor_state{};
   res.emplace_back("bmrapp", bmrapp(cpu_bmrapp));
 #if defined(NIGIRI_CUDA)
   rtt.gpu_rtt_.ptr_ = routing::gpu::make_gpu_rtt(tt, rtt);
   auto const gtt = routing::gpu::gpu_timetable{tt};
-  auto gpu = routing::gpu::gpu_mcraptor_non_transit_state{gtt};
+  auto gpu = routing::gpu::gpu_mcraptor_state{gtt};
   res.emplace_back("gpu", run(gpu));
   auto gpu_bmrapp = routing::gpu::gpu_raptor_state{gtt};
   res.emplace_back("gpu bmrapp", bmrapp(gpu_bmrapp));
@@ -1433,7 +1430,7 @@ TEST(gtfsrt_transfer_rules, change_at_real_time_location_is_no_walk) {
     EXPECT_EQ(1U, js.size()) << engine;
     for (auto const& j : js) {
       EXPECT_EQ(at("11:20"), j.arrival_time()) << engine;
-      EXPECT_EQ(0U, j.criteria_cost_) << engine;
+      EXPECT_EQ(0U, j.non_transit_minutes_) << engine;
     }
   }
 }
@@ -1483,7 +1480,6 @@ std::optional<unixtime_t> arrival(timetable const& tt,
       .start_ = {{resolve(tt, rtt, trip_id)[stop].get_stop().location_idx(),
                   0_minutes, 0U}},
       .destination_ = {{lidx(tt, to), 0_minutes, 0U}}};
-  q.use_start_footpaths_ = true;
   return arrival(raptor_search(tt, &rtt, std::move(q), direction::kForward));
 }
 

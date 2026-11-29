@@ -302,9 +302,9 @@ struct search {
 
       utl::sort(state_.results_, [](journey const& a, journey const& b) {
         return std::tie(a.start_time_, a.transfers_, a.dest_time_,
-                        a.criteria_cost_,
-                        a) < std::tie(b.start_time_, b.transfers_, b.dest_time_,
-                                      b.criteria_cost_, b);
+                        a.non_transit_minutes_, a) <  //
+               std::tie(b.start_time_, b.transfers_, b.dest_time_,
+                        b.non_transit_minutes_, b);
       });
     }
 
@@ -358,7 +358,7 @@ private:
     state_.starts_.reserve(500'000);
     get_starts(SearchDir, tt_, rtt_, start_interval, q_.start_, q_.td_start_,
                q_.via_stops_, q_.max_start_offset_, q_.start_match_mode_,
-               q_.use_start_footpaths_, state_.starts_, add_ontrip, q_.prf_idx_,
+               state_.starts_, add_ontrip, q_.prf_idx_,
                q_.transfer_time_settings_);
     std::sort(
         begin(state_.starts_), end(state_.starts_),

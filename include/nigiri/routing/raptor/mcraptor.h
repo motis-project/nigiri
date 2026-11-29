@@ -1,12 +1,9 @@
 #pragma once
 
-#include <cassert>
 #include <algorithm>
 #include <array>
 #include <limits>
-#include <optional>
 #include <span>
-#include <tuple>
 #include <vector>
 
 #include "cista/containers/bitvec.h"
@@ -14,11 +11,13 @@
 #include "date/date.h"
 
 #include "utl/helpers/algorithm.h"
+#include "utl/verify.h"
 
 #include "nigiri/common/delta_t.h"
 #include "nigiri/routing/clasz_mask.h"
 #include "nigiri/routing/journey.h"
 #include "nigiri/routing/limits.h"
+#include "nigiri/routing/mc_breadcrumb.h"
 #include "nigiri/routing/mc_criteria.h"
 #include "nigiri/routing/pareto_set.h"
 #include "nigiri/routing/query.h"
@@ -29,11 +28,6 @@
 #include "nigiri/rt/rt_timetable.h"
 #include "nigiri/td_footpath.h"
 #include "nigiri/types.h"
-
-namespace nigiri {
-struct timetable;
-struct rt_timetable;
-}  // namespace nigiri
 
 namespace nigiri::routing {
 
@@ -79,76 +73,24 @@ std::uint16_t seed_walk(timetable const& tt,
   return elapsed;
 }
 
-template <direction SearchDir>
-constexpr bool arr_no_worse(delta_t const a, delta_t const b) {
-  return SearchDir == direction::kForward ? a <= b : a >= b;
-}
-
-// The arrival and the criteria Dims (mc_criteria.h), packed as on the GPU.
-template <typename... Dims>
-struct arr_with {
-  using extras_t = mc_extras<Dims...>;
-  using carried = std::uint16_t;  // what survives a boarding: the extras
-
-  static bool carried_dominates(carried const a, carried const b) {
-    return extras_t::dominates(a, b);
-  }
-  template <direction SearchDir>
-  bool dominates(arr_with const& o) const {
-    return arr_no_worse<SearchDir>(arr_, o.arr_) &&
-           extras_t::dominates(extras_, o.extras_);
-  }
-  template <direction SearchDir>
-  bool completed_dominates(arr_with const& o) const {
-    return arr_no_worse<SearchDir>(arr_, o.arr_) &&
-           extras_t::completed_dominates(extras_, o.extras_);
-  }
-  static arr_with from_ride(delta_t const arr,
-                            clasz const c,
-                            carried const prev,
-                            mc_context const& ctx) {
-    return {arr, static_cast<carried>(extras_t::after_ride(prev, c, ctx))};
-  }
-  static arr_with at_start(delta_t const arr, std::uint16_t const ingress) {
-    return {arr, static_cast<carried>(extras_t::at_start(ingress))};
-  }
-  arr_with with_transfer(int const dt) const {
-    return {clamp(arr_ + dt), extras_};
-  }
-  arr_with with_walk(int const dt, std::uint16_t const duration) const {
-    return {clamp(arr_ + dt),
-            static_cast<carried>(extras_t::after_walk(extras_, duration))};
-  }
-  // the criteria only grow, so they are their own lower bound
-  arr_with projected_to(delta_t const arr) const { return {arr, extras_}; }
-  void apply_to(journey& j) const { extras_t::to_journey(extras_, j); }
-  bool operator==(arr_with const&) const = default;
+// A label's time (arrival; backward: departure) and criteria bits.
+struct mc_value {
+  mc_value() = default;
+  mc_value(delta_t const arr, criteria_bits_t const extras)
+      : arr_{arr}, extras_{static_cast<std::uint16_t>(extras)} {}
 
   delta_t arr_;
-  carried extras_{0U};
+  std::uint16_t extras_{0U};  // criteria_bits_t, as labels store it
 };
 
-using arr_criteria = arr_with<>;
-using arr_non_transit_criteria = arr_with<non_transit_dim>;
-using arr_avoided_modes_criteria = arr_with<avoided_modes_dim>;
-using arr_mode_switches_criteria = arr_with<mode_switches_dim>;
-using arr_non_transit_avoided_modes_criteria =
-    arr_with<non_transit_dim, avoided_modes_dim>;
-using arr_non_transit_mode_switches_criteria =
-    arr_with<non_transit_dim, mode_switches_dim>;
-using arr_avoided_modes_mode_switches_criteria =
-    arr_with<avoided_modes_dim, mode_switches_dim>;
-using arr_non_transit_avoided_modes_mode_switches_criteria =
-    arr_with<non_transit_dim, avoided_modes_dim, mode_switches_dim>;
-
-template <typename Criteria>
-struct basic_mcraptor_state {
+// one state serves every criteria set (raptor_search<Criteria>)
+struct mcraptor_state {
   static constexpr auto const kNoBreadcrumb = (std::uint32_t{1U} << 31U) - 1U;
 
   // round_ is an implicit Pareto dimension; dep_ tags the start time (the
   // bags outlive next_start_time())
   struct label {
-    Criteria crit_;
+    mc_value crit_;
     std::uint32_t breadcrumb_ : 31;  // kNoBreadcrumb: a start label
     std::uint32_t by_route_ : 1;  // transit arrival: gets footpaths relaxed
     std::uint8_t round_;
@@ -208,7 +150,8 @@ struct basic_mcraptor_state {
     // outgrown spans are only reclaimed by clear()
     void grow(small_bag& b) {
       auto const new_cap = std::uint32_t{b.cap_} * 2U;
-      assert(new_cap <= std::numeric_limits<std::uint16_t>::max());
+      utl::verify(new_cap <= std::numeric_limits<std::uint16_t>::max(),
+                  "mcraptor: more than {} labels at one stop", b.cap_);
       auto const new_off = arena_size_;
       arena_size_ += new_cap;
       if (arena_size_ > arena_.size()) {
@@ -237,16 +180,16 @@ struct basic_mcraptor_state {
     std::uint32_t arena_size_{0U};
   };
 
-  basic_mcraptor_state() = default;
-  basic_mcraptor_state(basic_mcraptor_state const&) = delete;
-  basic_mcraptor_state& operator=(basic_mcraptor_state const&) = delete;
-  basic_mcraptor_state(basic_mcraptor_state&&) = default;
-  basic_mcraptor_state& operator=(basic_mcraptor_state&&) = default;
-  ~basic_mcraptor_state() = default;
+  mcraptor_state() = default;
+  mcraptor_state(mcraptor_state const&) = delete;
+  mcraptor_state& operator=(mcraptor_state const&) = delete;
+  mcraptor_state(mcraptor_state&&) = default;
+  mcraptor_state& operator=(mcraptor_state&&) = default;
+  ~mcraptor_state() = default;
 
-  basic_mcraptor_state& resize(unsigned const n_locations,
-                               unsigned const n_routes,
-                               unsigned const n_rt_transports) {
+  mcraptor_state& resize(unsigned const n_locations,
+                         unsigned const n_routes,
+                         unsigned const n_rt_transports) {
     bag_.resize(n_locations);
     station_mark_.resize(n_locations);
     prev_station_mark_.resize(n_locations);
@@ -276,7 +219,7 @@ struct basic_mcraptor_state {
 // reset_arrivals() clears them.
 template <direction SearchDir, typename Criteria>
 struct basic_mcraptor {
-  using state_t = basic_mcraptor_state<Criteria>;
+  using state_t = mcraptor_state;
   using algo_state_t = state_t;
   using algo_stats_t = raptor_stats;
 
@@ -346,6 +289,15 @@ private:
   static bool is_better_or_eq(auto a, auto b) { return kFwd ? a <= b : a >= b; }
   static auto get_best(auto a, auto b) { return is_better(a, b) ? a : b; }
   static auto dir(auto a) { return (kFwd ? 1 : -1) * a; }
+  // as the GPU's: the time, then the criteria field-wise
+  static bool dominates(mc_value const& a, mc_value const& b) {
+    return is_better_or_eq(a.arr_, b.arr_) &&
+           Criteria::dominates(a.extras_, b.extras_);
+  }
+  static bool finished_dominates(mc_value const& a, mc_value const& b) {
+    return is_better_or_eq(a.arr_, b.arr_) &&
+           Criteria::finished_dominates(a.extras_, b.extras_);
+  }
 
   // route-scan label; key_ orders the trips (trip_order_key, rt: a single trip)
   struct route_label {
@@ -353,7 +305,7 @@ private:
     std::uint32_t key_;
     stop_idx_t board_;
     std::uint32_t parent_;
-    typename Criteria::carried carried_;
+    criteria_bits_t carried_;  // the boarding label's extras_ (not its time)
   };
 
   date::sys_days base() const;
@@ -374,7 +326,7 @@ private:
              transport,
              stop_idx_t,
              std::uint32_t parent,
-             typename Criteria::carried);
+             criteria_bits_t carried);
   void update_footpaths(unsigned k);
   void collect_dest_journeys(unsigned k,
                              unixtime_t start_time,
@@ -402,12 +354,12 @@ private:
   template <typename Fn>
   void for_each_label(std::uint32_t l, unsigned round, Fn&&) const;
   bool bag_insert(std::uint32_t l,
-                  Criteria const&,
+                  mc_value const&,
                   std::uint32_t flagged_breadcrumb,
                   unsigned round,
                   bool by_route);
   bool merge_round(std::uint32_t l,
-                   Criteria const&,
+                   mc_value const&,
                    mc_breadcrumb const&,
                    unsigned round,
                    bool by_route);
@@ -425,7 +377,7 @@ private:
   bool guide_feasible(std::uint32_t l,
                       unsigned k,
                       delta_t t,
-                      std::uint32_t extras) const;
+                      criteria_bits_t criteria) const;
 
   // t worse than tau_dep^<-(l, trips left)? The bound is post-transfer:
   // footpath arrivals pay no buffer and pass it as `slack`.
@@ -454,32 +406,32 @@ private:
   // destination frontier over (round, criteria), across start times
   struct dest_entry {
     unsigned k_;
-    Criteria crit_;
+    mc_value crit_;
   };
 
-  // Strict: a tie survives, so the bags keep every label that can complete to
-  // one of the results (what guided searches join against).
-  bool dest_dominates(unsigned const k, Criteria const& projected) const {
-    for (auto const& e : dest_bag_) {
-      if (e.k_ <= k &&
-          e.crit_.template completed_dominates<SearchDir>(projected) &&
-          !(k <= e.k_ &&
-            projected.template completed_dominates<SearchDir>(e.crit_))) {
-        return true;
-      }
-    }
-    return false;
+  // with the lower bound lb to the destination (the criteria only grow, so
+  // they are their own lower bound). Strict: a tie survives, so the bags keep
+  // every label that can complete to one of the results (what guided searches
+  // join against).
+  bool dest_dominates(unsigned const k,
+                      mc_value const& crit,
+                      std::uint16_t const lb) const {
+    auto const projected = mc_value{clamp(crit.arr_ + dir(lb)), crit.extras_};
+    return utl::any_of(dest_bag_, [&](dest_entry const& e) {
+      return e.k_ <= k && finished_dominates(e.crit_, projected) &&
+             !(k <= e.k_ && finished_dominates(projected, e.crit_));
+    });
   }
 
-  void dest_bag_add(unsigned const k, Criteria const& crit) {
+  void dest_bag_add(unsigned const k, mc_value const& crit) {
     auto removed = std::size_t{0U};
     for (auto i = std::size_t{0U}; i != dest_bag_.size(); ++i) {
       if (dest_bag_[i].k_ <= k &&
-          dest_bag_[i].crit_.template completed_dominates<SearchDir>(crit)) {
+          finished_dominates(dest_bag_[i].crit_, crit)) {
         return;
       }
       if (k <= dest_bag_[i].k_ &&
-          crit.template completed_dominates<SearchDir>(dest_bag_[i].crit_)) {
+          finished_dominates(crit, dest_bag_[i].crit_)) {
         ++removed;
         continue;
       }
@@ -528,22 +480,5 @@ private:
   std::vector<typename state_t::label> fp_labels_;
   std::vector<mc_breadcrumb> chain_;
 };
-
-using mcraptor_state = basic_mcraptor_state<arr_criteria>;
-
-using mcraptor_non_transit_state =
-    basic_mcraptor_state<arr_non_transit_criteria>;
-using mcraptor_avoided_modes_state =
-    basic_mcraptor_state<arr_avoided_modes_criteria>;
-using mcraptor_non_transit_avoided_modes_state =
-    basic_mcraptor_state<arr_non_transit_avoided_modes_criteria>;
-using mcraptor_mode_switches_state =
-    basic_mcraptor_state<arr_mode_switches_criteria>;
-using mcraptor_non_transit_mode_switches_state =
-    basic_mcraptor_state<arr_non_transit_mode_switches_criteria>;
-using mcraptor_avoided_modes_mode_switches_state =
-    basic_mcraptor_state<arr_avoided_modes_mode_switches_criteria>;
-using mcraptor_non_transit_avoided_modes_mode_switches_state =
-    basic_mcraptor_state<arr_non_transit_avoided_modes_mode_switches_criteria>;
 
 }  // namespace nigiri::routing

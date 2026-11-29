@@ -2,12 +2,7 @@
 
 #include <cinttypes>
 
-// hide date.h's NOEXCEPT from CCCL's token pasting, see device_times.h
-#pragma push_macro("NOEXCEPT")
-#undef NOEXCEPT
-#include <cuda/std/array>
-#include <cuda/std/span>
-#pragma pop_macro("NOEXCEPT")
+#include "nigiri/routing/gpu/cccl.cuh"
 
 #include "nigiri/common/delta_t.h"
 #include "nigiri/routing/limits.h"
@@ -72,8 +67,24 @@ struct device_transport_filters {
   device_transport_filter<Key> reservation_not_required_;
 };
 
+// A search's times: minutes relative to its base day, as CPU raptor.
+__device__ __forceinline__ delta_t to_delta(day_idx_t const base,
+                                            day_idx_t const day,
+                                            int const mam) {
+  return clamp((static_cast<int>(day.v_) - static_cast<int>(base.v_)) * 1440 +
+               mam);
+}
+
 struct device_rt_timetable {
   using rtt = rt_timetable;
+
+  // stored absolute on the rt base day: no traffic day
+  __device__ delta_t time_at_stop(day_idx_t const base,
+                                  rt_transport_idx_t const rt_t,
+                                  stop_idx_t const stop_idx,
+                                  event_type const ev_type) const {
+    return to_delta(base, base_day_idx_, event_time(rt_t, stop_idx, ev_type));
+  }
 
   __device__ delta_t event_time(rt_transport_idx_t const rt_t,
                                 stop_idx_t const stop_idx,
@@ -137,12 +148,14 @@ struct device_rt_timetable {
 using route_times = timetable::route_times;
 
 // A trip of a route in 32 bits, [rel_day:6 | t_offset:26]: the traffic day
-// relative to a search's day_lo, the transport relative to the route's first.
+// relative to kEtDaysBefore days before the search's base day, the transport
+// relative to the route's first.
 // Ordered as unsigned in scan order: backward stores kEtReverseBase - x, so a
 // min() still yields the best trip (the later one).
 inline constexpr auto kEtInvalid = ~std::uint32_t{0};
 inline constexpr auto kEtRelDayShift = 26U;
 inline constexpr auto kEtReverseBase = kEtInvalid - 1U;
+inline constexpr auto kEtDaysBefore = 28;
 
 struct device_timetable {
   using t = timetable;
@@ -172,8 +185,42 @@ struct device_timetable {
                      (rt.n_patterns_ == 1U ? 0U : transport_pattern_[t])];
   }
 
-  __device__ interval<date::sys_days> internal_interval_days() const {
-    return internal_interval_days_;
+  __device__ __forceinline__ std::uint32_t route_stop_offset(
+      route_idx_t const r) const {
+    return route_location_seq_.bucket_starts_[to_idx(r)];
+  }
+
+  __device__ delta_t time_at_stop(day_idx_t const base,
+                                  route_idx_t const r,
+                                  transport const t,
+                                  stop_idx_t const stop_idx,
+                                  event_type const ev_type) const {
+    return to_delta(base, t.day_,
+                    event_mam(r, t.t_idx_, stop_idx, ev_type).count());
+  }
+
+  __device__ date::sys_days to_sys_days(day_idx_t const day) const {
+    return internal_interval_days_.from_ +
+           static_cast<int>(day.v_) * date::days{1};
+  }
+
+  __device__ unixtime_t to_unix(day_idx_t const base, delta_t const t) const {
+    return delta_to_unix(to_sys_days(base), t);
+  }
+
+  // a virt's (incl. rt virt's) stop, as rt::base()
+  __device__ __forceinline__ location_idx_t
+  base_of(device_rt_timetable const& rtt, location_idx_t const l) const {
+    auto const i = to_idx(l);
+    return i < n_static_locations_
+               ? base_[l]
+               : rtt.rt_base_[rt_location_idx_t{i - n_static_locations_}];
+  }
+
+  __device__ __forceinline__ int transfer_time(device_rt_timetable const& rtt,
+                                               location_idx_t const l) const {
+    auto const s = to_idx(l) < n_static_locations_ ? l : base_of(rtt, l);
+    return static_cast<int>(transfer_time_[s].count());
   }
 
   __device__ __forceinline__ bool is_route_active(route_idx_t const r,
@@ -267,12 +314,13 @@ struct device_timetable {
   template <direction SearchDir>
   __device__ __forceinline__ std::uint32_t pack_et(route_idx_t const r,
                                                    transport const t,
-                                                   int const day_lo) const {
+                                                   day_idx_t const base) const {
     if (!t.is_valid()) {
       return kEtInvalid;
     }
     auto const rel_day =
-        static_cast<std::uint32_t>(static_cast<int>(t.day_.v_) - day_lo);
+        static_cast<std::uint32_t>(static_cast<int>(t.day_.v_) -
+                                   static_cast<int>(base.v_) + kEtDaysBefore);
     auto const t_offset =
         to_idx(t.t_idx_) - to_idx(route_times_[r].transports_.from_);
     auto const x = (rel_day << kEtRelDayShift) | t_offset;
@@ -282,14 +330,15 @@ struct device_timetable {
   template <direction SearchDir>
   __device__ __forceinline__ transport unpack_et(route_idx_t const r,
                                                  std::uint32_t const p,
-                                                 int const day_lo) const {
+                                                 day_idx_t const base) const {
     auto const x = SearchDir == direction::kForward ? p : kEtReverseBase - p;
     auto const rel_day = x >> kEtRelDayShift;
     auto const t_offset = x & ((1U << kEtRelDayShift) - 1U);
     return transport{
         transport_idx_t{to_idx(route_times_[r].transports_.from_) + t_offset},
         day_idx_t{static_cast<day_idx_t::value_t>(static_cast<int>(rel_day) +
-                                                  day_lo)}};
+                                                  static_cast<int>(base.v_) -
+                                                  kEtDaysBefore)}};
   }
 
   std::uint32_t n_locations_;
@@ -322,10 +371,6 @@ struct device_timetable {
 
   device_transport_filters<route_idx_t> const* filters_{nullptr};
 
-  // Flat (route, stop) index space for the load-balanced compute_et
-  // - route_stop_offset_[r] is route r's flat base.
-  // - route_of_stop_[flat] maps a flat index back to a route.
-  cuda::std::span<std::uint32_t const> route_stop_offset_;
   cuda::std::span<std::uint32_t const> route_of_stop_;
 
   interval<date::sys_days> internal_interval_days_;

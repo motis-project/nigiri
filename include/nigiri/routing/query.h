@@ -116,7 +116,6 @@ struct query {
       nigiri::routing::location_match_mode::kExact};
   location_match_mode dest_match_mode_{
       nigiri::routing::location_match_mode::kExact};
-  bool use_start_footpaths_{false};
   std::vector<offset> start_{}, destination_{};
   td_offsets_t td_start_{}, td_dest_{};
   duration_t max_start_offset_{kMaxTravelTime};
@@ -128,8 +127,6 @@ struct query {
   std::optional<interval<unixtime_t>> max_interval_{};
   profile_idx_t prf_idx_{0};
   clasz_mask_t allowed_claszes_{all_clasz_allowed()};
-  // McRAPTOR's avoided-modes criterion (avoided_modes_dim): prefer journeys
-  // without these classes
   clasz_mask_t avoided_claszes_{to_mask(clasz::kAir)};
   bool require_bike_transport_{false};
   bool require_car_transport_{false};

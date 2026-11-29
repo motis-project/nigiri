@@ -3,13 +3,11 @@
 #include <cstddef>
 #include <cstdint>
 
-// hide date.h's NOEXCEPT from CCCL's token pasting, see device_times.h
-#pragma push_macro("NOEXCEPT")
-#undef NOEXCEPT
-#include "cuda/std/span"
-#pragma pop_macro("NOEXCEPT")
 #include "cuda_runtime.h"
 
+#include "cista/strong.h"
+
+#include "nigiri/routing/gpu/cccl.cuh"
 #include "nigiri/routing/gpu/stride.cuh"
 
 #define BITS_PER_BLOCK (sizeof(block_t) * 8U)
@@ -39,8 +37,9 @@ template <typename Block = std::uint64_t>
 struct device_bitvec {
   using block_t = Block;
 
-  __device__ void mark(block_t const i) {
-    atomicOr(&blocks_[i / BITS_PER_BLOCK], block_t{1U} << (i % BITS_PER_BLOCK));
+  __device__ void mark(auto const i) {
+    auto const x = static_cast<block_t>(cista::to_idx(i));
+    atomicOr(&blocks_[x / BITS_PER_BLOCK], block_t{1U} << (x % BITS_PER_BLOCK));
   }
 
   __device__ void swap_reset(device_bitvec& o) {
@@ -60,10 +59,10 @@ struct device_bitvec {
     }
   }
 
-  __device__ bool test(block_t const i) const { return (*this)[i]; }
+  __device__ bool test(auto const i) const { return (*this)[i]; }
 
-  __device__ bool operator[](block_t const i) const {
-    return test_bit(blocks_.data(), i);
+  __device__ bool operator[](auto const i) const {
+    return test_bit(blocks_.data(), static_cast<block_t>(cista::to_idx(i)));
   }
 
   __device__ std::size_t size() const {

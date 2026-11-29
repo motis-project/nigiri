@@ -285,8 +285,8 @@ std::vector<std::string> rows(pareto_set<journey> const& js) {
   for (auto const& j : js) {
     v.push_back(fmt::format("{} {} t{} c{} f{} s{}", hhmm(j.departure_time()),
                             hhmm(j.arrival_time()), j.transfers_,
-                            j.criteria_cost_, j.criteria_avoided_modes_ ? 1 : 0,
-                            j.criteria_mode_switches_));
+                            j.non_transit_minutes_,
+                            j.uses_avoided_mode_ ? 1 : 0, j.mode_switches_));
   }
   std::sort(begin(v), end(v));
   return v;
@@ -370,7 +370,7 @@ void expect_bmrapp(query const& q,
 
   auto ss = search_state{};
   auto as = raptor_state{};
-  auto ms = basic_mcraptor_state<Criteria>{};
+  auto ms = mcraptor_state{};
   check(*bmrap_profile_search<Criteria>(test_tt(), rtt, ss, as, ms, q, dir)
              .journeys_,
         "bmrapp");
@@ -387,30 +387,22 @@ void expect_bmrapp(query const& q,
 #endif
 }
 
-template <typename State>
-struct criteria_of;
-template <typename Criteria>
-struct criteria_of<basic_mcraptor_state<Criteria>> {
-  using type = Criteria;
-};
-
 // mcraptor's result, and BMRAPP's with the same criteria (CPU, and GPU)
-template <typename State>
+template <typename Criteria>
 void expect_rows(scenario const& s,
                  std::vector<std::string> const& expected,
                  dirs_t const dirs = {direction::kForward,
                                       direction::kBackward},
                  rt_timetable const* rtt = nullptr) {
-  using criteria_t = typename criteria_of<State>::type;
   for (auto const dir : dirs) {
     auto const tag = dir == direction::kForward ? "forward" : "backward";
     auto ss = search_state{};
-    auto state = State{};
-    auto const r =
-        routing::raptor_search(test_tt(), rtt, ss, state, s.make(dir), dir);
+    auto state = mcraptor_state{};
+    auto const r = routing::raptor_search<Criteria>(test_tt(), rtt, ss, state,
+                                                    s.make(dir), dir);
     EXPECT_EQ(expected, rows(*r.journeys_)) << tag;
 
-    expect_bmrapp<criteria_t>(s.make(dir), dir, rtt, expected, tag);
+    expect_bmrapp<Criteria>(s.make(dir), dir, rtt, expected, tag);
   }
 }
 
@@ -426,7 +418,7 @@ void expect_engines(scenario const& s,
     EXPECT_EQ(expected,
               rows(test::raptor_search(test_tt(), rtt, s.make(dir), dir)))
         << tag;
-    expect_bmrapp<arr_criteria>(s.make(dir), dir, rtt, expected, tag);
+    expect_bmrapp<mc_criteria<>>(s.make(dir), dir, rtt, expected, tag);
   }
 }
 
@@ -447,8 +439,8 @@ TEST(mcraptor_criteria, non_transit_trades_walking_for_arrival) {
   auto const s =
       between("W0", "W9", {at(9, 30), at(10, 30)}, {at(10, 45), at(11, 30)});
   expect_engines(s, {"10:00 11:00 t1 c0 f0 s0"});
-  expect_rows<mcraptor_state>(s, {"10:00 11:00 t1 c0 f0 s0"});
-  expect_rows<mcraptor_non_transit_state>(
+  expect_rows<mc_criteria<>>(s, {"10:00 11:00 t1 c0 f0 s0"});
+  expect_rows<non_transit_criteria>(
       s, {"10:00 11:00 t1 c10 f0 s0", "10:00 11:10 t1 c0 f0 s0"});
 }
 
@@ -457,7 +449,7 @@ TEST(mcraptor_criteria, avoided_modes_keeps_best_without_avoided_class) {
   auto const s =
       between("F0", "F9", {at(9, 30), at(10, 30)}, {at(10, 15), at(11, 45)});
   expect_engines(s, {"10:00 10:30 t0 c0 f0 s0"});
-  expect_rows<mcraptor_avoided_modes_state>(
+  expect_rows<avoided_modes_criteria>(
       s, {"10:00 10:30 t0 c0 f1 s0", "10:00 11:30 t0 c0 f0 s0"});
 }
 
@@ -470,9 +462,8 @@ TEST(mcraptor_criteria, avoided_modes_avoids_each_mask) {
         between("M0", "M9", {at(9, 30), at(10, 30)}, {at(10, 15), at(11, 45)});
     s.avoided_ = avoided;
     expect_engines(s, {"10:00 10:30 t0 c0 f0 s0"});
-    expect_rows<mcraptor_avoided_modes_state>(s, expected);
-    expect_rows<mcraptor_non_transit_avoided_modes_mode_switches_state>(
-        s, expected);
+    expect_rows<avoided_modes_criteria>(s, expected);
+    expect_rows<non_transit_avoided_modes_mode_switches_criteria>(s, expected);
   };
   check(to_mask(clasz::kAir),
         {"10:00 10:30 t0 c0 f1 s0", "10:00 10:50 t0 c0 f0 s0"});
@@ -493,9 +484,9 @@ TEST(mcraptor_criteria, ride_has_the_route_class) {
     expect_engines(s, {flight_plain}, both, rtt);
     auto expected = std::vector<std::string>{flight, "10:00 11:30 t0 c0 f0 s0"};
     std::sort(begin(expected), end(expected));  // as rows()
-    expect_rows<mcraptor_avoided_modes_state>(s, expected, both, rtt);
-    expect_rows<mcraptor_non_transit_avoided_modes_mode_switches_state>(
-        s, expected, both, rtt);
+    expect_rows<avoided_modes_criteria>(s, expected, both, rtt);
+    expect_rows<non_transit_avoided_modes_mode_switches_criteria>(s, expected,
+                                                                  both, rtt);
   };
   check(nullptr, "10:00 10:30 t0 c0 f0 s0", "10:00 10:30 t0 c0 f1 s0");
 
@@ -529,7 +520,7 @@ TEST(mcraptor_criteria, mode_switches_trades_switch_for_arrival) {
   auto const s =
       between("S0", "S9", {at(9, 30), at(10, 30)}, {at(10, 45), at(11, 30)});
   expect_engines(s, {"10:00 11:00 t1 c0 f0 s0"});
-  expect_rows<mcraptor_mode_switches_state>(
+  expect_rows<mode_switches_criteria>(
       s, {"10:00 11:00 t1 c0 f0 s1", "10:00 11:10 t1 c0 f0 s0"});
 }
 
@@ -538,7 +529,7 @@ TEST(mcraptor_criteria, mode_switches_trades_switch_for_arrival) {
 TEST(mcraptor_criteria, mode_switches_keeps_later_label_of_other_group) {
   auto const s =
       between("G0", "G9", {at(9, 30), at(10, 30)}, {at(10, 45), at(11, 30)});
-  expect_rows<mcraptor_mode_switches_state>(s, {"10:00 11:00 t1 c0 f0 s0"});
+  expect_rows<mode_switches_criteria>(s, {"10:00 11:00 t1 c0 f0 s0"});
   expect_engines(s, {"10:00 11:00 t1 c0 f0 s0"});
 }
 
@@ -549,7 +540,7 @@ TEST(mcraptor_criteria, mode_switches_keeps_later_label_of_other_group) {
 TEST(mcraptor_criteria, mode_switches_keeps_equal_label_of_other_group) {
   auto const s =
       between("H0", "H9", {at(9, 30), at(10, 30)}, {at(10, 45), at(11, 30)});
-  expect_rows<mcraptor_mode_switches_state>(s, {"10:00 11:00 t2 c0 f0 s1"});
+  expect_rows<mode_switches_criteria>(s, {"10:00 11:00 t2 c0 f0 s1"});
   expect_engines(s, {"10:00 11:00 t2 c0 f0 s0"});
 }
 
@@ -561,15 +552,14 @@ TEST(mcraptor_criteria, criteria_sets_combine) {
   auto const flight_plain = "10:00 10:30 t0 c0 f0 s0";
   auto const flight = "10:00 10:30 t0 c0 f1 s0";
   expect_engines(s, {flight_plain});
-  expect_rows<mcraptor_non_transit_state>(s, {flight_plain});
-  expect_rows<mcraptor_mode_switches_state>(s, {flight_plain});
-  expect_rows<mcraptor_avoided_modes_state>(
-      s, {flight, "10:00 11:00 t1 c0 f0 s0"});
-  expect_rows<mcraptor_non_transit_avoided_modes_state>(
+  expect_rows<non_transit_criteria>(s, {flight_plain});
+  expect_rows<mode_switches_criteria>(s, {flight_plain});
+  expect_rows<avoided_modes_criteria>(s, {flight, "10:00 11:00 t1 c0 f0 s0"});
+  expect_rows<non_transit_avoided_modes_criteria>(
       s, {flight, "10:00 11:00 t1 c10 f0 s0", "10:00 11:10 t1 c0 f0 s0"});
-  expect_rows<mcraptor_avoided_modes_mode_switches_state>(
+  expect_rows<avoided_modes_mode_switches_criteria>(
       s, {flight, "10:00 11:00 t1 c0 f0 s0"});
-  expect_rows<mcraptor_non_transit_avoided_modes_mode_switches_state>(
+  expect_rows<non_transit_avoided_modes_mode_switches_criteria>(
       s, {flight, "10:00 11:00 t1 c10 f0 s0", "10:00 11:10 t1 c0 f0 s1",
           "10:00 11:20 t1 c0 f0 s0"});
 }
@@ -582,9 +572,8 @@ TEST(mcraptor_criteria, later_departure_dominates_across_the_range) {
   auto const expected = std::vector<std::string>{"09:00 10:30 t0 c0 f0 s0",
                                                  "10:30 11:10 t0 c0 f0 s0"};
   expect_engines(s, expected);
-  expect_rows<mcraptor_non_transit_state>(s, expected);
-  expect_rows<mcraptor_non_transit_avoided_modes_mode_switches_state>(s,
-                                                                      expected);
+  expect_rows<non_transit_criteria>(s, expected);
+  expect_rows<non_transit_avoided_modes_mode_switches_criteria>(s, expected);
 }
 
 // K0 -> K9 leaves at 10:00 and arrives at 11:00 with one transfer, by a 10
@@ -597,9 +586,10 @@ TEST(mcraptor_criteria, ties_count_once_for_the_interval_extension) {
   q.min_connection_count_ = 1U;
   q.extend_interval_later_ = true;
   auto ss = search_state{};
-  auto state = mcraptor_non_transit_avoided_modes_mode_switches_state{};
-  auto const r = routing::raptor_search(test_tt(), nullptr, ss, state,
-                                        std::move(q), direction::kForward);
+  auto state = mcraptor_state{};
+  auto const r =
+      routing::raptor_search<non_transit_avoided_modes_mode_switches_criteria>(
+          test_tt(), nullptr, ss, state, std::move(q), direction::kForward);
   EXPECT_EQ((std::vector<std::string>{"10:00 11:00 t1 c0 f0 s1",
                                       "10:00 11:00 t1 c10 f0 s0"}),
             rows(*r.journeys_));
@@ -617,7 +607,7 @@ TEST(mcraptor_criteria, start_offset_counts_as_walking) {
   auto const expected = std::vector<std::string>{"09:50 10:30 t0 c0 f0 s0",
                                                  "10:00 11:00 t0 c0 f0 s0"};
   expect_engines(s, expected);
-  expect_rows<mcraptor_non_transit_state>(
+  expect_rows<non_transit_criteria>(
       s, {"09:50 10:30 t0 c10 f0 s0", "10:00 11:00 t0 c0 f0 s0"});
 }
 
@@ -631,7 +621,7 @@ TEST(mcraptor_criteria, destination_offset_counts_as_walking) {
       .intermodal_ = true,
   };
   expect_engines(s, {"10:00 10:30 t0 c0 f0 s0"});
-  expect_rows<mcraptor_non_transit_state>(
+  expect_rows<non_transit_criteria>(
       s, {"10:00 10:30 t0 c10 f0 s0", "10:00 11:00 t0 c0 f0 s0"});
 }
 
@@ -691,7 +681,7 @@ TEST(td_offset_engines, start_counts_as_walking) {
       .intermodal_ = true,
   };
   expect_engines(s, {"09:50 10:30 t0 c0 f0 s0", "10:00 11:00 t0 c0 f0 s0"});
-  expect_rows<mcraptor_non_transit_state>(
+  expect_rows<non_transit_criteria>(
       s, {"09:50 10:30 t0 c10 f0 s0", "10:00 11:00 t0 c0 f0 s0"});
 }
 
@@ -706,7 +696,7 @@ TEST(td_offset_engines, destination_counts_as_walking) {
       .intermodal_ = true,
   };
   expect_engines(s, {"10:00 10:30 t0 c0 f0 s0"});
-  expect_rows<mcraptor_non_transit_state>(
+  expect_rows<non_transit_criteria>(
       s, {"10:00 10:30 t0 c10 f0 s0", "10:00 11:00 t0 c0 f0 s0"});
 }
 
@@ -720,7 +710,7 @@ TEST(td_offset_engines, waiting_after_the_start_walk_is_not_walking) {
       .intermodal_ = true,
   };
   expect_engines(s, {"09:40 10:30 t0 c0 f0 s0"});
-  expect_rows<mcraptor_non_transit_state>(s, {"09:40 10:30 t0 c5 f0 s0"});
+  expect_rows<non_transit_criteria>(s, {"09:40 10:30 t0 c5 f0 s0"});
 }
 
 // Arrive at 10:20, wait 30 minutes, walk 5 minutes at 10:50.
@@ -733,7 +723,7 @@ TEST(td_offset_engines, waiting_before_the_destination_walk_is_not_walking) {
       .intermodal_ = true,
   };
   expect_engines(s, {"10:00 10:55 t0 c0 f0 s0"});
-  expect_rows<mcraptor_non_transit_state>(s, {"10:00 10:55 t0 c5 f0 s0"});
+  expect_rows<non_transit_criteria>(s, {"10:00 10:55 t0 c5 f0 s0"});
 }
 
 // O1 arrives 10:20 + 10 minute walk. O2 arrives 11:00, waits, walks 5 minutes
@@ -748,7 +738,7 @@ TEST(td_offset_engines, waiting_keeps_a_shorter_walk_alive) {
       .intermodal_ = true,
   };
   expect_engines(s, {"10:00 10:30 t0 c0 f0 s0"});
-  expect_rows<mcraptor_non_transit_state>(
+  expect_rows<non_transit_criteria>(
       s, {"10:00 10:30 t0 c10 f0 s0", "10:00 11:15 t0 c5 f0 s0"});
 }
 
@@ -770,8 +760,8 @@ TEST(td_offset_engines, backward_window_selects_by_arrival) {
   auto narrow = all;
   narrow.arrs_ = {at(12, 15), at(12, 45)};
   expect_engines(narrow, {"10:30 12:30 t0 c0 f0 s0"}, {direction::kBackward});
-  expect_rows<mcraptor_non_transit_state>(narrow, {"10:30 12:30 t0 c60 f0 s0"},
-                                          {direction::kBackward});
+  expect_rows<non_transit_criteria>(narrow, {"10:30 12:30 t0 c60 f0 s0"},
+                                    {direction::kBackward});
 }
 
 // The egress is open for walks at 11:50 only: the 10:00 and the 10:30 trip wait
@@ -785,7 +775,7 @@ TEST(td_offset_engines, trips_wait_for_a_late_egress) {
       .intermodal_ = true,
   };
   expect_engines(s, {"10:30 11:55 t0 c0 f0 s0"});
-  expect_rows<mcraptor_non_transit_state>(s, {"10:30 11:55 t0 c5 f0 s0"});
+  expect_rows<non_transit_criteria>(s, {"10:30 11:55 t0 c5 f0 s0"});
 }
 
 // The access is open for walks at 10:10 only, in time for the 10:30 and the
@@ -799,7 +789,7 @@ TEST(td_offset_engines, later_trips_after_an_early_access) {
       .intermodal_ = true,
   };
   expect_engines(s, {"10:10 11:30 t0 c0 f0 s0"});
-  expect_rows<mcraptor_non_transit_state>(s, {"10:10 11:30 t0 c5 f0 s0"});
+  expect_rows<non_transit_criteria>(s, {"10:10 11:30 t0 c5 f0 s0"});
 }
 
 // Fixed start time, 5 minutes before there is anything to walk to in time: the
@@ -816,12 +806,12 @@ TEST(td_offset_engines, fixed_departure_time) {
       std::vector<std::string>{"09:50 11:00 t0 c0 f0 s0"},
       rows(test::raptor_search(test_tt(), nullptr, q, direction::kForward)));
   auto ss = search_state{};
-  auto state = mcraptor_non_transit_state{};
+  auto state = mcraptor_state{};
   EXPECT_EQ(std::vector<std::string>{"09:50 11:00 t0 c5 f0 s0"},
-            rows(*routing::raptor_search(test_tt(), nullptr, ss, state, q,
-                                         direction::kForward)
+            rows(*routing::raptor_search<non_transit_criteria>(
+                      test_tt(), nullptr, ss, state, q, direction::kForward)
                       .journeys_));
-  expect_bmrapp<arr_non_transit_criteria>(q, direction::kForward, nullptr,
+  expect_bmrapp<non_transit_criteria>(q, direction::kForward, nullptr,
                                           {"09:50 11:00 t0 c5 f0 s0"}, "fixed");
 }
 
@@ -839,12 +829,12 @@ TEST(td_offset_engines, fixed_departure_waits_for_the_start_walk) {
       std::vector<std::string>{"09:30 10:30 t0 c0 f0 s0"},
       rows(test::raptor_search(test_tt(), nullptr, q, direction::kForward)));
   auto ss = search_state{};
-  auto state = mcraptor_non_transit_state{};
+  auto state = mcraptor_state{};
   EXPECT_EQ(std::vector<std::string>{"09:30 10:30 t0 c5 f0 s0"},
-            rows(*routing::raptor_search(test_tt(), nullptr, ss, state, q,
-                                         direction::kForward)
+            rows(*routing::raptor_search<non_transit_criteria>(
+                      test_tt(), nullptr, ss, state, q, direction::kForward)
                       .journeys_));
-  expect_bmrapp<arr_non_transit_criteria>(q, direction::kForward, nullptr,
+  expect_bmrapp<non_transit_criteria>(q, direction::kForward, nullptr,
                                           {"09:30 10:30 t0 c5 f0 s0"}, "fixed");
 }
 
@@ -861,11 +851,11 @@ TEST(td_offset_engines, fixed_arrival_time) {
       std::vector<std::string>{"11:00 12:10 t0 c0 f0 s0"},
       rows(test::raptor_search(test_tt(), nullptr, q, direction::kBackward)));
   auto ss = search_state{};
-  auto state = mcraptor_non_transit_state{};
+  auto state = mcraptor_state{};
   EXPECT_EQ(std::vector<std::string>{"11:00 12:10 t0 c5 f0 s0"},
-            rows(*routing::raptor_search(test_tt(), nullptr, ss, state, q,
-                                         direction::kBackward)
+            rows(*routing::raptor_search<non_transit_criteria>(
+                      test_tt(), nullptr, ss, state, q, direction::kBackward)
                       .journeys_));
-  expect_bmrapp<arr_non_transit_criteria>(q, direction::kBackward, nullptr,
+  expect_bmrapp<non_transit_criteria>(q, direction::kBackward, nullptr,
                                           {"11:00 12:10 t0 c5 f0 s0"}, "fixed");
 }

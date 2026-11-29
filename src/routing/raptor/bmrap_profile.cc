@@ -57,7 +57,7 @@ struct scalar_algo {
 template <direction SearchDir, typename Criteria, bool GpuMc>
 struct mc_algo {
   using type = basic_mcraptor<SearchDir, Criteria>;
-  using state = basic_mcraptor_state<Criteria>;
+  using state = mcraptor_state;
 };
 
 #if defined(NIGIRI_CUDA)
@@ -105,9 +105,9 @@ std::uint8_t trips(journey const& j) {
 }
 
 bool same_criteria(journey const& a, journey const& b) {
-  return a.transfers_ == b.transfers_ && a.criteria_cost_ == b.criteria_cost_ &&
-         a.criteria_avoided_modes_ == b.criteria_avoided_modes_ &&
-         a.criteria_mode_switches_ == b.criteria_mode_switches_;
+  return a.transfers_ == b.transfers_ && a.non_transit_minutes_ == b.non_transit_minutes_ &&
+         a.uses_avoided_mode_ == b.uses_avoided_mode_ &&
+         a.mode_switches_ == b.mode_switches_;
 }
 
 // The engines keep references to all of these.
@@ -151,13 +151,12 @@ void seed(Algo& algo,
           rt_timetable const* rtt,
           query const& q,
           direction const dir,
-          bool const use_start_footpaths,
           unixtime_t const t,
           std::vector<start>& starts) {
   starts.clear();
   get_starts(dir, tt, rtt, t, q.start_, q.td_start_, q.via_stops_,
-             q.max_start_offset_, q.start_match_mode_, use_start_footpaths,
-             starts, false, q.prf_idx_, q.transfer_time_settings_);
+             q.max_start_offset_, q.start_match_mode_, starts, false,
+             q.prf_idx_, q.transfer_time_settings_);
   algo.next_start_time();
   for (auto const& s : starts) {
     algo.add_start(s.stop_, s.time_at_stop_);
@@ -231,7 +230,7 @@ void close_anchor_profile(timetable const& tt,
   auto starts = std::vector<start>{};
   auto front = pareto_set<journey>{};
   ping.reset_arrivals();
-  seed(ping, tt, rtt, q, SearchDir, q.use_start_footpaths_, t, starts);
+  seed(ping, tt, rtt, q, SearchDir, t, starts);
   ping.execute(t, q.max_transfers_, all_rounds(worst_at_dest<SearchDir>(q, t)),
                front);
 
@@ -239,8 +238,7 @@ void close_anchor_profile(timetable const& tt,
   pong.reset_arrivals();
   for_each_arrival_group<SearchDir>(front, [&](unixtime_t const arr, auto,
                                                std::uint8_t const max_tr) {
-    seed(pong, tt, rtt, qf, flip(SearchDir),
-         qf.start_match_mode_ != location_match_mode::kIntermodal, arr, starts);
+    seed(pong, tt, rtt, qf, flip(SearchDir), arr, starts);
     pong.execute(arr, max_tr, all_rounds(t - kDir), tight);
   });
   for (auto const& j : tight) {
@@ -357,8 +355,7 @@ bmrap_bounds compute_bounds(timetable const& tt,
   for (auto const& [t, b] : reduced) {
     // staggered: slot i = "i trips remaining" for every run
     r.set_start_round(static_cast<unsigned>(budget - b));
-    seed(r, tt, rtt, qf, kPruneDir,
-         qf.start_match_mode_ != location_match_mode::kIntermodal, t, starts);
+    seed(r, tt, rtt, qf, kPruneDir, t, starts);
     r.execute(t, static_cast<std::uint8_t>(b - 1U), all_rounds(horizon),
               results);
   }
@@ -485,11 +482,10 @@ routing_result bmrap_profile(
 
   auto starts = std::vector<start>{};
   auto const seed_fwd = [&](auto& algo, unixtime_t const t) {
-    seed(algo, tt, rtt, q, SearchDir, q.use_start_footpaths_, t, starts);
+    seed(algo, tt, rtt, q, SearchDir, t, starts);
   };
   auto const seed_bwd = [&](auto& algo, unixtime_t const t) {
-    seed(algo, tt, rtt, qf, flip(SearchDir),
-         qf.start_match_mode_ != location_match_mode::kIntermodal, t, starts);
+    seed(algo, tt, rtt, qf, flip(SearchDir), t, starts);
   };
   auto const run_ping = [&](unixtime_t const t) {
     auto results = pareto_set<journey>{};
@@ -928,9 +924,9 @@ routing_result bmrap_profile(
   enrich_with_slow_direct<SearchDir>(tt, rtt, q, scanned, s_state.results_);
   utl::sort(s_state.results_, [](journey const& a, journey const& b) {
     return std::tuple{a.start_time_, a.transfers_, a.dest_time_,
-                      a.criteria_cost_} < std::tuple{b.start_time_,
+                      a.non_transit_minutes_} < std::tuple{b.start_time_,
                                                      b.transfers_, b.dest_time_,
-                                                     b.criteria_cost_};
+                                                     b.non_transit_minutes_};
   });
 
   auto const ms = [](auto const d) {
@@ -987,7 +983,7 @@ routing_result bmrap_profile_search(
     rt_timetable const* rtt,
     search_state& s_state,
     AlgoState& algo_state,
-    basic_mcraptor_state<Criteria>& mc_state,
+    mcraptor_state& mc_state,
     query q,
     direction const search_dir,
     std::optional<std::chrono::seconds> const timeout,
@@ -995,8 +991,8 @@ routing_result bmrap_profile_search(
   // A fixed start time has no profile to restrict (and no window to scan):
   // the mcraptor Pareto set of that departure.
   if (std::holds_alternative<unixtime_t>(q.start_time_)) {
-    return raptor_search(tt, rtt, s_state, mc_state, std::move(q), search_dir,
-                         timeout);
+    return raptor_search<Criteria>(tt, rtt, s_state, mc_state, std::move(q),
+                                   search_dir, timeout);
   }
   // Rt as in raptor_search: the CPU raptor sizes its state by it
   auto const run = [&]<bool GpuMc>(auto& mc) {
@@ -1027,32 +1023,32 @@ routing_result bmrap_profile_search(
 #define NIGIRI_BMRAPP_INSTANTIATE(C, S)                         \
   template routing_result bmrap_profile_search<C>(              \
       timetable const&, rt_timetable const*, search_state&, S&, \
-      basic_mcraptor_state<C>&, query, direction,               \
+      mcraptor_state&, query, direction,                        \
       std::optional<std::chrono::seconds>, bool);
 
-NIGIRI_BMRAPP_INSTANTIATE(arr_criteria, raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(arr_non_transit_criteria, raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(arr_avoided_modes_criteria, raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(arr_mode_switches_criteria, raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(arr_non_transit_avoided_modes_criteria, raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(arr_non_transit_mode_switches_criteria, raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(arr_avoided_modes_mode_switches_criteria,
+NIGIRI_BMRAPP_INSTANTIATE(mc_criteria<>, raptor_state)
+NIGIRI_BMRAPP_INSTANTIATE(non_transit_criteria, raptor_state)
+NIGIRI_BMRAPP_INSTANTIATE(avoided_modes_criteria, raptor_state)
+NIGIRI_BMRAPP_INSTANTIATE(mode_switches_criteria, raptor_state)
+NIGIRI_BMRAPP_INSTANTIATE(non_transit_avoided_modes_criteria, raptor_state)
+NIGIRI_BMRAPP_INSTANTIATE(non_transit_mode_switches_criteria, raptor_state)
+NIGIRI_BMRAPP_INSTANTIATE(avoided_modes_mode_switches_criteria,
                           raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(arr_non_transit_avoided_modes_mode_switches_criteria,
+NIGIRI_BMRAPP_INSTANTIATE(non_transit_avoided_modes_mode_switches_criteria,
                           raptor_state)
 
 #if defined(NIGIRI_CUDA)
-NIGIRI_BMRAPP_INSTANTIATE(arr_criteria, gpu::gpu_raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(arr_non_transit_criteria, gpu::gpu_raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(arr_avoided_modes_criteria, gpu::gpu_raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(arr_mode_switches_criteria, gpu::gpu_raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(arr_non_transit_avoided_modes_criteria,
+NIGIRI_BMRAPP_INSTANTIATE(mc_criteria<>, gpu::gpu_raptor_state)
+NIGIRI_BMRAPP_INSTANTIATE(non_transit_criteria, gpu::gpu_raptor_state)
+NIGIRI_BMRAPP_INSTANTIATE(avoided_modes_criteria, gpu::gpu_raptor_state)
+NIGIRI_BMRAPP_INSTANTIATE(mode_switches_criteria, gpu::gpu_raptor_state)
+NIGIRI_BMRAPP_INSTANTIATE(non_transit_avoided_modes_criteria,
                           gpu::gpu_raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(arr_non_transit_mode_switches_criteria,
+NIGIRI_BMRAPP_INSTANTIATE(non_transit_mode_switches_criteria,
                           gpu::gpu_raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(arr_avoided_modes_mode_switches_criteria,
+NIGIRI_BMRAPP_INSTANTIATE(avoided_modes_mode_switches_criteria,
                           gpu::gpu_raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(arr_non_transit_avoided_modes_mode_switches_criteria,
+NIGIRI_BMRAPP_INSTANTIATE(non_transit_avoided_modes_mode_switches_criteria,
                           gpu::gpu_raptor_state)
 #endif
 

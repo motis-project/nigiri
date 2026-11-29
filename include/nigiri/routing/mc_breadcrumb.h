@@ -1,0 +1,24 @@
+#pragma once
+
+#include <cstdint>
+
+#include "nigiri/common/delta_t.h"
+#include "nigiri/types.h"
+
+namespace nigiri::routing {
+
+// McRAPTOR's (CPU and GPU) transit leg behind an arrival: the trip
+// (transport_idx_t on traffic day day_, or rt_transport_idx_t if day_ is
+// invalid), its board and alight stops, the arrival at the label's stop and
+// the boarded label's breadcrumb (each engine has its own "start" sentinel).
+struct mc_breadcrumb {
+  std::uint32_t transport_;
+  std::uint32_t parent_;
+  day_idx_t day_;
+  stop_idx_t board_;
+  stop_idx_t alight_;
+  delta_t arr_;
+};
+static_assert(sizeof(mc_breadcrumb) == 16U);
+
+}  // namespace nigiri::routing

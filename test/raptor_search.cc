@@ -2,14 +2,16 @@
 
 #include <algorithm>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 #include "gtest/gtest.h"
 
-#include "utl/overloaded.h"
+#include "utl/visit.h"
 
 #include "nigiri/common/parse_time.h"
 #include "nigiri/routing/limits.h"
@@ -85,15 +87,18 @@ std::vector<criteria_tuple_t> criteria_tuples(
     pareto_set<routing::journey> const& js) {
   auto v = std::vector<criteria_tuple_t>{};
   for (auto const& j : js) {
-    v.emplace_back(j.start_time_, j.dest_time_, j.transfers_, j.criteria_cost_,
-                   j.criteria_avoided_modes_, j.criteria_mode_switches_);
+    v.emplace_back(j.start_time_, j.dest_time_, j.transfers_,
+                   j.non_transit_minutes_, j.uses_avoided_mode_,
+                   j.mode_switches_);
   }
   std::sort(begin(v), end(v));
   return v;
 }
 #endif
 
-template <typename State, typename... StateArgs>
+template <typename State,
+          typename Criteria = routing::mc_criteria<>,
+          typename... StateArgs>
 pareto_set<routing::journey> run_search(timetable const& tt,
                                         rt_timetable const* rtt,
                                         routing::query const& q,
@@ -101,15 +106,14 @@ pareto_set<routing::journey> run_search(timetable const& tt,
                                         StateArgs&&... state_args) {
   auto search_state = routing::search_state{};
   auto state = State{std::forward<StateArgs>(state_args)...};
-  return *routing::raptor_search(tt, rtt, search_state, state, q, search_dir)
+  return *routing::raptor_search<Criteria>(tt, rtt, search_state, state, q,
+                                           search_dir)
               .journeys_;
 }
 
-struct mc_crits {
-  bool non_transit_{false};
-  bool avoided_modes_{false};
-  bool mode_switches_{false};
-};
+using routing::mc_crits;
+using msd = routing::mode_switches_dim;
+using ntd = routing::non_transit_dim;
 
 // The legs of a McRAPTOR journey reproduce the criteria it was optimized for:
 // each walk (offset, footpath between stops - not the same-stop transfer)
@@ -145,60 +149,55 @@ void expect_legs_match_criteria(timetable const& tt,
   for (auto const& j : js) {
     auto units = 0U;
     auto avoided = false;
-    auto group = kNoModeGroup;
+    auto group = msd::kNoGroup;
     auto switches = 0U;
     auto rides = 0U;
     for (auto const& l : j.legs_) {
-      std::visit(
-          utl::overloaded{
-              [&](offset const& o) {
-                units = non_transit_add(
-                    units, static_cast<std::uint32_t>(o.duration().count()));
-              },
-              [&](footpath const&) {
-                // the leg spans the walk as adjusted by the transfer time
-                // settings (its footpath holds the raw duration)
-                if (l.from_ != l.to_) {
-                  units = non_transit_add(
-                      units, static_cast<std::uint32_t>(
-                                 (l.arr_time_ - l.dep_time_).count()));
-                }
-              },
-              [&](journey::run_enter_exit const& ree) {
-                ++rides;
-                auto const cl =
-                    ree.r_.is_rt()
-                        ? rtt->rt_transport_section_clasz_[ree.r_.rt_][0]
-                        : tt.route_clasz_
-                              [tt.transport_route_[ree.r_.t_.t_idx_]];
-                avoided = avoided || is_allowed(avoided_claszes, cl);
-                auto const g = mode_group(cl);
-                switches = std::min(
-                    switches + (group != kNoModeGroup && group != g ? 1U : 0U),
-                    kMaxModeSwitches);
-                group = g;
-              }},
-          l.uses_);
+      utl::visit(
+          l.uses_,
+          [&](offset const& o) {
+            units = ntd::add(units,
+                             static_cast<std::uint32_t>(o.duration().count()));
+          },
+          [&](footpath const&) {
+            // the leg spans the walk as adjusted by the transfer time
+            // settings (its footpath holds the raw duration)
+            if (l.from_ != l.to_) {
+              units = ntd::add(units, static_cast<std::uint32_t>(
+                                          (l.arr_time_ - l.dep_time_).count()));
+            }
+          },
+          [&](journey::run_enter_exit const& ree) {
+            ++rides;
+            auto const cl =
+                ree.r_.is_rt()
+                    ? rtt->rt_transport_section_clasz_[ree.r_.rt_][0]
+                    : tt.route_clasz_[tt.transport_route_[ree.r_.t_.t_idx_]];
+            avoided = avoided || is_allowed(avoided_claszes, cl);
+            auto const g = msd::group(cl);
+            switches = std::min(
+                switches + (group != msd::kNoGroup && group != g ? 1U : 0U),
+                msd::kMaxSwitches);
+            group = g;
+          });
     }
     auto ss = std::stringstream{};
     ss << config << ": " << j.departure_time() << " -> " << j.arrival_time();
     EXPECT_EQ(rides == 0U ? 0U : rides - 1U, unsigned{j.transfers_})
         << ss.str();
     if (!rule_sets_walk(j)) {
-      EXPECT_EQ(c.non_transit_ ? units * kNonTransitBin : 0U,
-                unsigned{j.criteria_cost_})
+      EXPECT_EQ(c.non_transit_ ? units * ntd::kBin : 0U,
+                unsigned{j.non_transit_minutes_})
           << ss.str();
     }
-    EXPECT_EQ(c.avoided_modes_ && avoided, j.criteria_avoided_modes_)
-        << ss.str();
-    EXPECT_EQ(c.mode_switches_ ? switches : 0U,
-              unsigned{j.criteria_mode_switches_})
+    EXPECT_EQ(c.avoided_modes_ && avoided, j.uses_avoided_mode_) << ss.str();
+    EXPECT_EQ(c.mode_switches_ ? switches : 0U, unsigned{j.mode_switches_})
         << ss.str();
   }
 }
 
 // extra criteria keep every raptor journey (or a variant of it)
-template <typename State>
+template <typename Criteria>
 pareto_set<routing::journey> expect_superset(timetable const& tt,
                                              rt_timetable const* rtt,
                                              routing::query const& q,
@@ -206,7 +205,8 @@ pareto_set<routing::journey> expect_superset(timetable const& tt,
                                              std::vector<tuple_t> const& base,
                                              mc_crits const crits,
                                              std::string_view const config) {
-  auto mc = run_search<State>(tt, rtt, q, search_dir);
+  auto mc =
+      run_search<routing::mcraptor_state, Criteria>(tt, rtt, q, search_dir);
   expect_legs_match_criteria(tt, rtt, mc, q.avoided_claszes_, crits, config);
   auto const mc_tuples = journey_tuples(mc);
   for (auto const& t : base) {
@@ -219,7 +219,7 @@ pareto_set<routing::journey> expect_superset(timetable const& tt,
 #if defined(NIGIRI_CUDA)
 // Compared on values, not legs: racing device inserts may pick other trips of
 // equal value.
-template <typename GpuState>
+template <typename Criteria>
 void expect_gpu_equal(timetable const& tt,
                       rt_timetable const* rtt,
                       routing::query const& q,
@@ -228,7 +228,8 @@ void expect_gpu_equal(timetable const& tt,
                       pareto_set<routing::journey> const& cpu,
                       mc_crits const crits,
                       std::string_view const config) {
-  auto const gpu = run_search<GpuState>(tt, rtt, q, search_dir, gpu_tt);
+  auto const gpu = run_search<routing::gpu::gpu_mcraptor_state, Criteria>(
+      tt, rtt, q, search_dir, gpu_tt);
   EXPECT_EQ(criteria_tuples(cpu), criteria_tuples(gpu))
       << "gpu mcraptor (" << config << ")";
   expect_legs_match_criteria(tt, rtt, gpu, q.avoided_claszes_, crits,
@@ -256,15 +257,41 @@ static range_result search_range(timetable const& tt,
   auto const delivered = result.interval_;
   expect_no_virts(tt, rtt, results);
   auto const base_tuples = journey_tuples(results);
-
   auto const mc = routing::mcraptor_supported(q, rtt);
-  auto mc_non_transit = pareto_set<routing::journey>{};
-  auto mc_avoided_modes = pareto_set<routing::journey>{};
-  auto mc_non_transit_avoided_modes = pareto_set<routing::journey>{};
-  auto mc_mode_switches = pareto_set<routing::journey>{};
-  auto mc_non_transit_mode_switches = pareto_set<routing::journey>{};
-  auto mc_avoided_modes_mode_switches = pareto_set<routing::journey>{};
-  auto mc_all = pareto_set<routing::journey>{};
+
+#if defined(NIGIRI_CUDA)
+  // no gpu_available() gate: a CUDA build without a device should fail
+  auto gpu_tt = std::optional<routing::gpu::gpu_timetable>{};
+  if (routing::gpu::is_gpu_supported(q)) {  // rtt: uploaded below
+    gpu_tt.emplace(tt);
+    if (rtt != nullptr) {
+      // Re-upload every call: tests mutate rtt between searches.
+      const_cast<rt_timetable&>(*rtt).gpu_rtt_.ptr_ =
+          routing::gpu::make_gpu_rtt(tt, *rtt);
+    }
+    auto const gpu_results = run_search<routing::gpu::gpu_raptor_state>(
+        tt, rtt, q, search_dir, *gpu_tt);
+    expect_no_virts(tt, rtt, gpu_results);
+
+    EXPECT_EQ(print_results(tt, rtt, results),
+              print_results(tt, rtt, gpu_results));
+
+    if (mc) {
+      auto const gpu_plain = run_search<routing::gpu::gpu_mcraptor_state>(
+          tt, rtt, q, search_dir, *gpu_tt);
+      EXPECT_EQ(base_tuples, journey_tuples(gpu_plain)) << "gpu mcraptor";
+      expect_legs_match_criteria(tt, rtt, gpu_plain, q.avoided_claszes_, {},
+                                 "gpu mcraptor");
+    }
+  }
+#else
+  [[maybe_unused]] static auto const warn_no_cuda_once = [&] {
+    std::cerr << "\n[raptor_search] WARNING: built without NIGIRI_CUDA - the "
+                 "GPU comparison checks are SKIPPED for this run.\n\n";
+    return true;
+  }();
+#endif
+
   if (mc) {
     // without extra criteria, mcraptor is raptor - down to the legs (as
     // found: mcraptor does not run optimize_footpaths)
@@ -287,99 +314,29 @@ static range_result search_range(timetable const& tt,
     expect_legs_match_criteria(tt, rtt, mc_plain, q.avoided_claszes_, {},
                                "mcraptor");
 
-    using namespace routing;
-    auto const& b = base_tuples;
-    mc_non_transit = expect_superset<mcraptor_non_transit_state>(
-        tt, rtt, q, search_dir, b, {.non_transit_ = true}, "non_transit");
-    mc_avoided_modes = expect_superset<mcraptor_avoided_modes_state>(
-        tt, rtt, q, search_dir, b, {.avoided_modes_ = true}, "avoided_modes");
-    mc_non_transit_avoided_modes =
-        expect_superset<mcraptor_non_transit_avoided_modes_state>(
-            tt, rtt, q, search_dir, b,
-            {.non_transit_ = true, .avoided_modes_ = true},
-            "non_transit + avoided_modes");
-    mc_mode_switches = expect_superset<mcraptor_mode_switches_state>(
-        tt, rtt, q, search_dir, b, {.mode_switches_ = true}, "mode_switches");
-    mc_non_transit_mode_switches =
-        expect_superset<mcraptor_non_transit_mode_switches_state>(
-            tt, rtt, q, search_dir, b,
-            {.non_transit_ = true, .mode_switches_ = true},
-            "non_transit + mode_switches");
-    mc_avoided_modes_mode_switches =
-        expect_superset<mcraptor_avoided_modes_mode_switches_state>(
-            tt, rtt, q, search_dir, b,
-            {.avoided_modes_ = true, .mode_switches_ = true},
-            "avoided_modes + mode_switches");
-    mc_all =
-        expect_superset<mcraptor_non_transit_avoided_modes_mode_switches_state>(
-            tt, rtt, q, search_dir, b,
-            {.non_transit_ = true,
-             .avoided_modes_ = true,
-             .mode_switches_ = true},
-            "non_transit + avoided_modes + mode_switches");
-  }
-
+    // every set of extra criteria: the CPU, then the GPU on its values
+    for (auto i = 1U; i != 8U; ++i) {
+      auto const c = mc_crits{.non_transit_ = (i & 1U) != 0U,
+                              .avoided_modes_ = (i & 2U) != 0U,
+                              .mode_switches_ = (i & 4U) != 0U};
+      auto const name =
+          fmt::format("non_transit={} avoided_modes={} mode_switches={}",
+                      c.non_transit_, c.avoided_modes_, c.mode_switches_);
+      routing::with_criteria(c, [&]<typename Criteria>(Criteria) {
+        [[maybe_unused]] auto const cpu = expect_superset<Criteria>(
+            tt, rtt, q, search_dir, base_tuples, c, name);
 #if defined(NIGIRI_CUDA)
-  // no gpu_available() gate: a CUDA build without a device should fail
-  if (routing::gpu::is_gpu_supported(q)) {  // rtt: uploaded below
-    auto gpu_timetable = routing::gpu::gpu_timetable{tt};
-    if (rtt != nullptr) {
-      // Re-upload every call: tests mutate rtt between searches.
-      const_cast<rt_timetable&>(*rtt).gpu_rtt_.ptr_ =
-          routing::gpu::make_gpu_rtt(tt, *rtt);
-    }
-    auto const gpu_results = run_search<routing::gpu::gpu_raptor_state>(
-        tt, rtt, q, search_dir, gpu_timetable);
-    expect_no_virts(tt, rtt, gpu_results);
-
-    EXPECT_EQ(print_results(tt, rtt, results),
-              print_results(tt, rtt, gpu_results));
-
-    if (mc) {
-      auto const gpu_plain = run_search<routing::gpu::gpu_mcraptor_state>(
-          tt, rtt, q, search_dir, gpu_timetable);
-      EXPECT_EQ(base_tuples, journey_tuples(gpu_plain)) << "gpu mcraptor";
-      expect_legs_match_criteria(tt, rtt, gpu_plain, q.avoided_claszes_, {},
-                                 "gpu mcraptor");
-      using namespace routing::gpu;
-      auto const& g = gpu_timetable;
-      expect_gpu_equal<gpu_mcraptor_non_transit_state>(
-          tt, rtt, q, search_dir, g, mc_non_transit, {.non_transit_ = true},
-          "non_transit");
-      expect_gpu_equal<gpu_mcraptor_avoided_modes_state>(
-          tt, rtt, q, search_dir, g, mc_avoided_modes, {.avoided_modes_ = true},
-          "avoided_modes");
-      expect_gpu_equal<gpu_mcraptor_non_transit_avoided_modes_state>(
-          tt, rtt, q, search_dir, g, mc_non_transit_avoided_modes,
-          {.non_transit_ = true, .avoided_modes_ = true},
-          "non_transit + avoided_modes");
-      expect_gpu_equal<gpu_mcraptor_mode_switches_state>(
-          tt, rtt, q, search_dir, g, mc_mode_switches, {.mode_switches_ = true},
-          "mode_switches");
-      expect_gpu_equal<gpu_mcraptor_non_transit_mode_switches_state>(
-          tt, rtt, q, search_dir, g, mc_non_transit_mode_switches,
-          {.non_transit_ = true, .mode_switches_ = true},
-          "non_transit + mode_switches");
-      expect_gpu_equal<gpu_mcraptor_avoided_modes_mode_switches_state>(
-          tt, rtt, q, search_dir, g, mc_avoided_modes_mode_switches,
-          {.avoided_modes_ = true, .mode_switches_ = true},
-          "avoided_modes + mode_switches");
-      expect_gpu_equal<
-          gpu_mcraptor_non_transit_avoided_modes_mode_switches_state>(
-          tt, rtt, q, search_dir, g, mc_all,
-          {.non_transit_ = true,
-           .avoided_modes_ = true,
-           .mode_switches_ = true},
-          "non_transit + avoided_modes + mode_switches");
+        // the plain one runs above
+        if constexpr (!std::is_same_v<Criteria, routing::mc_criteria<>>) {
+          if (gpu_tt.has_value()) {
+            expect_gpu_equal<Criteria>(tt, rtt, q, search_dir, *gpu_tt, cpu, c,
+                                       name);
+          }
+        }
+#endif
+      });
     }
   }
-#else
-  [[maybe_unused]] static auto const warn_no_cuda_once = [&] {
-    std::cerr << "\n[raptor_search] WARNING: built without NIGIRI_CUDA - the "
-                 "GPU comparison checks are SKIPPED for this run.\n\n";
-    return true;
-  }();
-#endif
 
   return {std::move(results), delivered};
 }

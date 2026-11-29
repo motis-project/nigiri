@@ -245,11 +245,14 @@ TEST(routing, wheelchair_accessible_trips) {
           dep_arr(
               *routing::raptor_search(tt, rtt, ss, plain, q, dir).journeys_))
           << to << " mcraptor " << (dir == direction::kForward ? "fwd" : "bwd");
-      auto all =
-          routing::mcraptor_non_transit_avoided_modes_mode_switches_state{};
+      // the same state serves every criteria set
       EXPECT_EQ(
           expected,
-          dep_arr(*routing::raptor_search(tt, rtt, ss, all, q, dir).journeys_))
+          dep_arr(
+              *routing::raptor_search<
+                   routing::non_transit_avoided_modes_mode_switches_criteria>(
+                   tt, rtt, ss, plain, q, dir)
+                   .journeys_))
           << to << " mcraptor all criteria "
           << (dir == direction::kForward ? "fwd" : "bwd");
     }

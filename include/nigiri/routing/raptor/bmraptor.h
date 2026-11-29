@@ -10,8 +10,7 @@
 
 namespace nigiri::routing {
 
-template <typename Criteria>
-struct basic_mcraptor_state;
+struct mcraptor_state;
 
 // Restricted Pareto sets (Delling, Dibbelt, Pajor, ALENEX'19) as a profile
 // search, see bmrap_profile.cc. AlgoState: the 2-criteria state (raptor_state
@@ -24,7 +23,7 @@ routing_result bmrap_profile_search(
     rt_timetable const*,
     search_state&,
     AlgoState&,
-    basic_mcraptor_state<Criteria>& mc_state,
+    mcraptor_state& mc_state,
     query,
     direction search_dir,
     std::optional<std::chrono::seconds> timeout = std::nullopt,

@@ -79,7 +79,6 @@ struct fixture {
     q.start_time_ = window;
     q.start_match_mode_ = routing::location_match_mode::kIntermodal;
     q.dest_match_mode_ = routing::location_match_mode::kIntermodal;
-    q.use_start_footpaths_ = false;
     q.destination_ = {
         {b_, duration_t{0}, routing::transport_mode_t::payload_t{0}}};
     q.td_start_ = {{a_, std::move(offsets)}};
@@ -111,9 +110,9 @@ std::vector<tuple_t> pong(fixture const& f, routing::query q) {
 std::vector<tuple_t> bmrapp(fixture const& f, routing::query q) {
   auto ss = routing::search_state{};
   auto as = routing::raptor_state{};
-  auto ms = routing::basic_mcraptor_state<routing::arr_criteria>{};
+  auto ms = routing::mcraptor_state{};
   return tuples(
-      *routing::bmrap_profile_search<routing::arr_criteria>(
+      *routing::bmrap_profile_search<routing::mc_criteria<>>(
            f.tt_, nullptr, ss, as, ms, std::move(q), direction::kForward)
            .journeys_);
 }
