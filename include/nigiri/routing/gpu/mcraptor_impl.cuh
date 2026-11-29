@@ -155,11 +155,6 @@ struct mcraptor_impl {
   }
 
   // ---- criteria (mc_criteria.h), as the CPU's labels -----------------------
-  __device__ __forceinline__ criteria_bits_t
-  crit_after_ride(criteria_bits_t const carried, clasz const cl) const {
-    return Criteria::after_ride(carried, cl, ctx_);
-  }
-
   // the extras field-wise (mc_criteria), never as integers
   __device__ __forceinline__ static bool dominates(
       std::uint32_t const a_key,
@@ -324,11 +319,14 @@ struct mcraptor_impl {
     });
   }
 
-  // f() under a spin lock, fenced (acquire / release). f runs inside the loop:
-  // pre-Volta, lanes spinning after it would starve a holder of their warp.
+  // f() under a spin lock, fenced (acquire / release). Pre-Volta (no
+  // independent thread scheduling), a lane spinning past a holder of its own
+  // warp would starve it: there, the retry loop is warp-uniform (a vote), so
+  // each round's holders run f and release before the warp retries.
   template <typename Fn>
   __device__ static bool locked(std::uint32_t* const lock, Fn&& f) {
     auto l = cuda::atomic_ref<std::uint32_t, cuda::thread_scope_device>{*lock};
+#if __CUDA_ARCH__ >= 700
     while (true) {
       if (auto expected = 0U; l.compare_exchange_strong(
               expected, 1U, cuda::std::memory_order_acquire)) {
@@ -336,10 +334,23 @@ struct mcraptor_impl {
         l.store(0U, cuda::std::memory_order_release);
         return r;
       }
-#if __CUDA_ARCH__ >= 700
       __nanosleep(32);  // back off from a contended lock
-#endif
     }
+#else
+    auto const active = __activemask();
+    auto r = false;
+    auto done = false;
+    while (__any_sync(active, !done)) {
+      if (auto expected = 0U;
+          !done && l.compare_exchange_strong(expected, 1U,
+                                             cuda::std::memory_order_acquire)) {
+        r = f();
+        l.store(0U, cuda::std::memory_order_release);
+        done = true;
+      }
+    }
+    return r;
+#endif
   }
 
   // kMcNoBreadcrumb on arena overflow (insert dropped, canary set)
@@ -545,7 +556,7 @@ struct mcraptor_impl {
         ride_key + l_lb >= worst_key) {
       return false;
     }
-    auto const ride_extras = crit_after_ride(carried, cl);
+    auto const ride_extras = Criteria::after_ride(carried, cl, ctx_);
     if (dest_dominates(k, ride_key + l_lb, ride_extras) ||
         bound_prunes(k, l, by_transport) ||
         !guide_feasible(l, k, by_transport, ride_extras)) {

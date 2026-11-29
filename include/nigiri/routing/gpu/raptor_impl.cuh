@@ -237,8 +237,8 @@ struct raptor_impl {
         auto const [arr_day, _] = split_day_mam(base_, arr_at_cur);
         auto found_day = false;
         for (auto off = 0; off != kRecMaxDayShift; ++off) {
-          auto const cand =
-              as_int(arr_day) - event_mam_full / 1440 - (kFwd ? off : -off);
+          auto const cand = static_cast<int>(arr_day.v_) -
+                            event_mam_full / 1440 - (kFwd ? off : -off);
           if (cand < 0) {
             continue;
           }
@@ -1047,10 +1047,6 @@ struct raptor_impl {
     }
   }
 
-  __device__ __forceinline__ int as_int(day_idx_t const d) const {
-    return static_cast<int>(d.v_);
-  }
-
   // --- BM-RAPTOR (see bmrap_bounds.h) ---
   // empty: not bound-pruned
   cuda::std::span<delta_t const> bm_bounds_{};
@@ -1061,7 +1057,6 @@ struct raptor_impl {
   // relaxed target pruning, see update_time_at_dest()
   delta_t relax_origin_{0};
   bool relax_on_{false};
-
   std::uint32_t* any_marked_;
   std::uint32_t* done_;
   device_timetable tt_;

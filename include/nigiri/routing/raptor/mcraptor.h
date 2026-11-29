@@ -135,10 +135,6 @@ struct mcraptor_state {
 
     bool empty(std::uint32_t const l) const { return bags_[l].size_ == 0U; }
 
-    void set_size(std::uint32_t const l, std::uint32_t const n) {
-      bags_[l].size_ = static_cast<std::uint16_t>(n);
-    }
-
     void push_back(std::uint32_t const l, label const& x) {
       auto& b = bags_[l];
       if (b.size_ == b.cap_) {
