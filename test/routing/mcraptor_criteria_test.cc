@@ -812,7 +812,7 @@ TEST(td_offset_engines, fixed_departure_time) {
                       test_tt(), nullptr, ss, state, q, direction::kForward)
                       .journeys_));
   expect_bmrapp<non_transit_criteria>(q, direction::kForward, nullptr,
-                                          {"09:50 11:00 t0 c5 f0 s0"}, "fixed");
+                                      {"09:50 11:00 t0 c5 f0 s0"}, "fixed");
 }
 
 // Fixed start time 09:30, the walk to O1 opens at 09:40 for 5 minutes: the
@@ -835,7 +835,7 @@ TEST(td_offset_engines, fixed_departure_waits_for_the_start_walk) {
                       test_tt(), nullptr, ss, state, q, direction::kForward)
                       .journeys_));
   expect_bmrapp<non_transit_criteria>(q, direction::kForward, nullptr,
-                                          {"09:30 10:30 t0 c5 f0 s0"}, "fixed");
+                                      {"09:30 10:30 t0 c5 f0 s0"}, "fixed");
 }
 
 // mirrored: the 11:00 trip arrives at 12:00, 5 minute walk, arrive by 12:10
@@ -857,5 +857,5 @@ TEST(td_offset_engines, fixed_arrival_time) {
                       test_tt(), nullptr, ss, state, q, direction::kBackward)
                       .journeys_));
   expect_bmrapp<non_transit_criteria>(q, direction::kBackward, nullptr,
-                                          {"11:00 12:10 t0 c5 f0 s0"}, "fixed");
+                                      {"11:00 12:10 t0 c5 f0 s0"}, "fixed");
 }

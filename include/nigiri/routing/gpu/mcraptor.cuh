@@ -773,9 +773,8 @@ void gpu_mcraptor<SearchDir, Criteria>::set_guide(
   auto* const pin = s.guide_targets_pin_.ensure(targets.size());
   for (auto i = 0U; i != targets.size(); ++i) {
     auto const& j = *targets[i];
-    pin[i] = {
-        .trips_ = static_cast<std::uint8_t>(j.transfers_ + 1U),
-        .criteria_ = static_cast<std::uint16_t>(Criteria::of_journey(j))};
+    pin[i] = {.trips_ = static_cast<std::uint8_t>(j.transfers_ + 1U),
+              .criteria_ = static_cast<std::uint16_t>(Criteria::of_journey(j))};
   }
   CUDA_CHECK(cudaMemcpyAsync(thrust::raw_pointer_cast(s.guide_targets_.data()),
                              pin, targets.size() * sizeof(mc_guide_target),

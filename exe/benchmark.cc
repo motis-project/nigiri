@@ -214,8 +214,10 @@ std::vector<std::string> leg_problems(timetable const& tt,
               avoided |= is_allowed(q.avoided_claszes_, c);
               auto const g = routing::mode_switches_dim::group(c);
               switches = std::min(
-                  switches +
-                      (group != routing::mode_switches_dim::kNoGroup && group != g ? 1U : 0U),
+                  switches + (group != routing::mode_switches_dim::kNoGroup &&
+                                      group != g
+                                  ? 1U
+                                  : 0U),
                   routing::mode_switches_dim::kMaxSwitches);
               group = g;
               ++n_rides;
@@ -256,13 +258,12 @@ std::vector<std::string> leg_problems(timetable const& tt,
     fail("transfers {} with {} rides", j.transfers_, n_rides);
   }
   if (mc) {
-    if ((!rule_walk && j.non_transit_minutes_ != units * routing::non_transit_dim::kBin) ||
-        j.uses_avoided_mode_ != avoided ||
-        j.mode_switches_ != switches) {
+    if ((!rule_walk &&
+         j.non_transit_minutes_ != units * routing::non_transit_dim::kBin) ||
+        j.uses_avoided_mode_ != avoided || j.mode_switches_ != switches) {
       fail("criteria {}/{}/{} recomputed from the legs {}/{}/{}",
-           j.non_transit_minutes_, j.uses_avoided_mode_,
-           j.mode_switches_, units * routing::non_transit_dim::kBin, avoided,
-           switches);
+           j.non_transit_minutes_, j.uses_avoided_mode_, j.mode_switches_,
+           units * routing::non_transit_dim::kBin, avoided, switches);
     }
   }
   return problems;
@@ -285,11 +286,10 @@ std::vector<routing::anchor> anchors_of(pareto_set<journey> const& res) {
 }
 
 template <direction SearchDir>
-routing::routing_result restricted_range_search(
-    timetable const& tt,
-    search_state& ss,
-    routing::mcraptor_state& state,
-    routing::query q) {
+routing::routing_result restricted_range_search(timetable const& tt,
+                                                search_state& ss,
+                                                routing::mcraptor_state& state,
+                                                routing::query q) {
   auto r = routing::raptor_search<bmrapp_criteria_t>(tt, nullptr, ss, state,
                                                      std::move(q), SearchDir);
   auto& res = ss.results_;
@@ -317,12 +317,9 @@ restricted_diff compare_restricted(result_set const& bm,
     return fwd ? a < b : a > b;
   };
   auto const criteria = [](journey const& j) {
-    return std::tuple{j.start_time_,
-                      j.dest_time_,
-                      j.transfers_,
-                      j.non_transit_minutes_,
-                      j.uses_avoided_mode_,
-                      j.mode_switches_};
+    return std::tuple{j.start_time_,        j.dest_time_,
+                      j.transfers_,         j.non_transit_minutes_,
+                      j.uses_avoided_mode_, j.mode_switches_};
   };
   auto d = restricted_diff{};
   for (auto i = 0U; i != bm.res_.size(); ++i) {
@@ -336,7 +333,8 @@ restricted_diff compare_restricted(result_set const& bm,
       return window.contains(j.start_time_) &&
              j.travel_time() < kCheckedMaxTravelTime &&
              utl::any_of(
-                 anchors, [&](routing::anchor const& y) {
+                 anchors,
+                 [&](routing::anchor const& y) {
                    return !is_better(y.anchored_, j.start_time_) &&
                           y.trips_ <= j.transfers_ + 1U &&
                           !is_better(edge, y.found_);
@@ -1171,73 +1169,67 @@ int main(int argc, char* argv[]) {
         auto const label = mode + "-" + dir_str + "-" + algo;
 
         // pong only exists for the plain raptor state
-        auto const run_cpu_cell =
-            [&]<typename RS, typename Criteria = routing::mc_criteria<>>() {
-              return run_cell<cpu_ws_t<RS>>(
-                  qs, label + "-cpu", threads_v,
-                  [&](cpu_ws_t<RS>& w, routing::query q) {
-                    if constexpr (std::is_same_v<RS, routing::raptor_state>) {
-                      return use_bmrap
-                                 ? routing::bmrap_profile_search<
-                                       bmrapp_criteria_t>(tt, nullptr, w.ss_,
-                                                          w.rs_, w.mc_,
-                                                          std::move(q), dir)
-                             : use_pong
-                                 ? routing::pong_search(tt, nullptr, w.ss_,
-                                                        w.rs_, std::move(q),
-                                                        dir)
-                                 : routing::raptor_search(tt, nullptr, w.ss_,
-                                                          w.rs_, std::move(q),
-                                                          dir);
-                    } else {
-                      utl::verify(!use_pong, "pong only supports raptor_state");
-                      if constexpr (std::is_same_v<Criteria,
-                                                   bmrapp_criteria_t>) {
-                        if (use_restricted) {
-                          return dir == direction::kForward
-                                     ? restricted_range_search<
-                                           direction::kForward>(
-                                           tt, w.ss_, w.rs_, std::move(q))
-                                     : restricted_range_search<
-                                           direction::kBackward>(
-                                           tt, w.ss_, w.rs_, std::move(q));
-                        }
-                      }
-                      return routing::raptor_search<Criteria>(
-                          tt, nullptr, w.ss_, w.rs_, std::move(q), dir);
+        auto const run_cpu_cell = [&]<typename RS,
+                                      typename Criteria =
+                                          routing::mc_criteria<>>() {
+          return run_cell<cpu_ws_t<RS>>(
+              qs, label + "-cpu", threads_v,
+              [&](cpu_ws_t<RS>& w, routing::query q) {
+                if constexpr (std::is_same_v<RS, routing::raptor_state>) {
+                  return use_bmrap
+                             ? routing::bmrap_profile_search<bmrapp_criteria_t>(
+                                   tt, nullptr, w.ss_, w.rs_, w.mc_,
+                                   std::move(q), dir)
+                         : use_pong
+                             ? routing::pong_search(tt, nullptr, w.ss_, w.rs_,
+                                                    std::move(q), dir)
+                             : routing::raptor_search(tt, nullptr, w.ss_, w.rs_,
+                                                      std::move(q), dir);
+                } else {
+                  utl::verify(!use_pong, "pong only supports raptor_state");
+                  if constexpr (std::is_same_v<Criteria, bmrapp_criteria_t>) {
+                    if (use_restricted) {
+                      return dir == direction::kForward
+                                 ? restricted_range_search<direction::kForward>(
+                                       tt, w.ss_, w.rs_, std::move(q))
+                                 : restricted_range_search<
+                                       direction::kBackward>(tt, w.ss_, w.rs_,
+                                                             std::move(q));
                     }
-                  });
-            };
+                  }
+                  return routing::raptor_search<Criteria>(
+                      tt, nullptr, w.ss_, w.rs_, std::move(q), dir);
+                }
+              });
+        };
 #if defined(NIGIRI_CUDA)
-        auto const run_gpu_cell =
-            [&]<typename RS, typename Criteria = routing::mc_criteria<>>(
-                std::string const& engine = "gpu", bool const gpu_mc = true) {
-              return run_cell<gpu_ws_t<RS>>(
-                  qs, label + "-" + engine, gpu_states_v,
-                  [&](gpu_ws_t<RS>& w, routing::query q) {
-                    if constexpr (std::is_same_v<
-                                      RS, routing::gpu::gpu_raptor_state>) {
-                      return use_bmrap
-                                 ? routing::bmrap_profile_search<
-                                       bmrapp_criteria_t>(
-                                       tt, nullptr, w.ss_, *w.rs_, w.mc_,
-                                       std::move(q), dir, std::nullopt, gpu_mc)
-                             : use_pong
-                                 ? routing::pong_search(tt, nullptr, w.ss_,
-                                                        *w.rs_, std::move(q),
-                                                        dir)
-                                 : routing::raptor_search(tt, nullptr, w.ss_,
-                                                          *w.rs_, std::move(q),
-                                                          dir);
-                    } else {
-                      utl::verify(!use_pong,
-                                  "pong only supports gpu_raptor_state");
-                      return routing::raptor_search<Criteria>(
-                          tt, nullptr, w.ss_, *w.rs_, std::move(q), dir);
-                    }
-                  },
-                  *gpu_tt);
-            };
+        auto const run_gpu_cell = [&]<typename RS, typename Criteria =
+                                                       routing::mc_criteria<>>(
+                                      std::string const& engine = "gpu",
+                                      bool const gpu_mc = true) {
+          return run_cell<gpu_ws_t<RS>>(
+              qs, label + "-" + engine, gpu_states_v,
+              [&](gpu_ws_t<RS>& w, routing::query q) {
+                if constexpr (std::is_same_v<RS,
+                                             routing::gpu::gpu_raptor_state>) {
+                  return use_bmrap
+                             ? routing::bmrap_profile_search<bmrapp_criteria_t>(
+                                   tt, nullptr, w.ss_, *w.rs_, w.mc_,
+                                   std::move(q), dir, std::nullopt, gpu_mc)
+                         : use_pong
+                             ? routing::pong_search(tt, nullptr, w.ss_, *w.rs_,
+                                                    std::move(q), dir)
+                             : routing::raptor_search(tt, nullptr, w.ss_,
+                                                      *w.rs_, std::move(q),
+                                                      dir);
+                } else {
+                  utl::verify(!use_pong, "pong only supports gpu_raptor_state");
+                  return routing::raptor_search<Criteria>(
+                      tt, nullptr, w.ss_, *w.rs_, std::move(q), dir);
+                }
+              },
+              *gpu_tt);
+        };
 #endif
 
         try {

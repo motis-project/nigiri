@@ -105,7 +105,8 @@ std::uint8_t trips(journey const& j) {
 }
 
 bool same_criteria(journey const& a, journey const& b) {
-  return a.transfers_ == b.transfers_ && a.non_transit_minutes_ == b.non_transit_minutes_ &&
+  return a.transfers_ == b.transfers_ &&
+         a.non_transit_minutes_ == b.non_transit_minutes_ &&
          a.uses_avoided_mode_ == b.uses_avoided_mode_ &&
          a.mode_switches_ == b.mode_switches_;
 }
@@ -236,11 +237,11 @@ void close_anchor_profile(timetable const& tt,
 
   auto tight = pareto_set<journey>{};
   pong.reset_arrivals();
-  for_each_arrival_group<SearchDir>(front, [&](unixtime_t const arr, auto,
-                                               std::uint8_t const max_tr) {
-    seed(pong, tt, rtt, qf, flip(SearchDir), arr, starts);
-    pong.execute(arr, max_tr, all_rounds(t - kDir), tight);
-  });
+  for_each_arrival_group<SearchDir>(
+      front, [&](unixtime_t const arr, auto, std::uint8_t const max_tr) {
+        seed(pong, tt, rtt, qf, flip(SearchDir), arr, starts);
+        pong.execute(arr, max_tr, all_rounds(t - kDir), tight);
+      });
   for (auto const& j : tight) {
     add_anchor<SearchDir>(anchors, {j.dest_time_, j.start_time_, trips(j)});
   }
@@ -924,9 +925,9 @@ routing_result bmrap_profile(
   enrich_with_slow_direct<SearchDir>(tt, rtt, q, scanned, s_state.results_);
   utl::sort(s_state.results_, [](journey const& a, journey const& b) {
     return std::tuple{a.start_time_, a.transfers_, a.dest_time_,
-                      a.non_transit_minutes_} < std::tuple{b.start_time_,
-                                                     b.transfers_, b.dest_time_,
-                                                     b.non_transit_minutes_};
+                      a.non_transit_minutes_} <
+           std::tuple{b.start_time_, b.transfers_, b.dest_time_,
+                      b.non_transit_minutes_};
   });
 
   auto const ms = [](auto const d) {
@@ -1020,11 +1021,11 @@ routing_result bmrap_profile_search(
   return run.template operator()<false>(mc_state);
 }
 
-#define NIGIRI_BMRAPP_INSTANTIATE(C, S)                         \
-  template routing_result bmrap_profile_search<C>(              \
-      timetable const&, rt_timetable const*, search_state&, S&, \
-      mcraptor_state&, query, direction,                        \
-      std::optional<std::chrono::seconds>, bool);
+#define NIGIRI_BMRAPP_INSTANTIATE(C, S)                                       \
+  template routing_result bmrap_profile_search<C>(                            \
+      timetable const&, rt_timetable const*, search_state&, S&,               \
+      mcraptor_state&, query, direction, std::optional<std::chrono::seconds>, \
+      bool);
 
 NIGIRI_BMRAPP_INSTANTIATE(mc_criteria<>, raptor_state)
 NIGIRI_BMRAPP_INSTANTIATE(non_transit_criteria, raptor_state)
@@ -1032,8 +1033,7 @@ NIGIRI_BMRAPP_INSTANTIATE(avoided_modes_criteria, raptor_state)
 NIGIRI_BMRAPP_INSTANTIATE(mode_switches_criteria, raptor_state)
 NIGIRI_BMRAPP_INSTANTIATE(non_transit_avoided_modes_criteria, raptor_state)
 NIGIRI_BMRAPP_INSTANTIATE(non_transit_mode_switches_criteria, raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(avoided_modes_mode_switches_criteria,
-                          raptor_state)
+NIGIRI_BMRAPP_INSTANTIATE(avoided_modes_mode_switches_criteria, raptor_state)
 NIGIRI_BMRAPP_INSTANTIATE(non_transit_avoided_modes_mode_switches_criteria,
                           raptor_state)
 

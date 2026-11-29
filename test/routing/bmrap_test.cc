@@ -366,13 +366,12 @@ TEST(bmrap, contains_bicriteria_journeys) {
 // if a dimension's dominance folds the wrong way.
 TEST(bmrap, more_dimensions_never_lose_journeys) {
   auto const f = fixture{};
-  auto const walk = bmrapp<routing::non_transit_criteria>(
-                        f, f.make_query(), direction::kForward)
+  auto const walk = bmrapp<routing::non_transit_criteria>(f, f.make_query(),
+                                                          direction::kForward)
                         .js_;
-  auto const walk_clasz =
-      bmrapp<routing::non_transit_mode_switches_criteria>(
-          f, f.make_query(), direction::kForward)
-          .js_;
+  auto const walk_clasz = bmrapp<routing::non_transit_mode_switches_criteria>(
+                              f, f.make_query(), direction::kForward)
+                              .js_;
   ASSERT_FALSE(walk.empty());
   expect_subset(walk_clasz, walk,
                 "adding the clasz dimension dropped a journey");
@@ -553,7 +552,8 @@ TEST(bmrap, extends_against_the_search_direction) {
 TEST(bmrap, opposed_extension_is_a_superset_of_pong) {
   auto const f = fixture{};
   for (auto const& c : opposed_cases()) {
-    auto const r = bmrapp<routing::mc_criteria<>>(f, extend_query(f, c), c.dir_);
+    auto const r =
+        bmrapp<routing::mc_criteria<>>(f, extend_query(f, c), c.dir_);
     ASSERT_FALSE(r.js_.empty()) << c.name_ << ": no result to compare";
 
     // the window the fallback settled on, requested the normal way round: the
@@ -628,8 +628,7 @@ TEST(bmrap, extension_cases_equal_restricted_mcraptor) {
   auto const f = fixture{};
   for (auto const& c : all_extend_cases()) {
     expect_extension_equals_restricted_mcraptor<routing::mc_criteria<>>(f, c);
-    expect_extension_equals_restricted_mcraptor<
-        routing::non_transit_criteria>(
+    expect_extension_equals_restricted_mcraptor<routing::non_transit_criteria>(
         f, c);
   }
 }
@@ -1059,11 +1058,9 @@ TEST(bmrap, realization_takes_earliest_connections) {
 
     auto ss = routing::search_state{};
     auto as = routing::raptor_state{};
-    auto ms =
-        routing::mcraptor_state{};
-    auto const r =
-        routing::bmrap_profile_search<routing::non_transit_criteria>(
-            tt, nullptr, ss, as, ms, q, dir);
+    auto ms = routing::mcraptor_state{};
+    auto const r = routing::bmrap_profile_search<routing::non_transit_criteria>(
+        tt, nullptr, ss, as, ms, q, dir);
     auto const j = std::find_if(begin(*r.journeys_), end(*r.journeys_),
                                 [&](routing::journey const& x) {
                                   return x.departure_time() == day + 8h &&
@@ -1196,9 +1193,8 @@ TEST(bmrap, anchors_are_realized_unlike_pong) {
   auto ss = routing::search_state{};
   auto as = routing::raptor_state{};
   auto ms = routing::mcraptor_state{};
-  auto const r =
-      routing::bmrap_profile_search<routing::non_transit_criteria>(
-          tt, nullptr, ss, as, ms, q, direction::kForward);
+  auto const r = routing::bmrap_profile_search<routing::non_transit_criteria>(
+      tt, nullptr, ss, as, ms, q, direction::kForward);
   EXPECT_EQ(std::pair(loc("B"), unixtime_t{day + 8h + 40min}),
             transfer(*r.journeys_))
       << "BMRAPP: the earliest arrival at E, via B";
@@ -1555,12 +1551,12 @@ TEST(bmrap, gpu_mc_matches_cpu_mc) {
   EXPECT_EQ(
       bmrapp_gpu<routing::mc_criteria<>>(f, q, direction::kForward, false).js_,
       bmrapp_gpu<routing::mc_criteria<>>(f, q, direction::kForward, true).js_);
-  EXPECT_EQ(bmrapp_gpu<routing::non_transit_criteria>(
-                f, q, direction::kForward, false)
-                .js_,
-            bmrapp_gpu<routing::non_transit_criteria>(
-                f, q, direction::kForward, true)
-                .js_);
+  EXPECT_EQ(
+      bmrapp_gpu<routing::non_transit_criteria>(f, q, direction::kForward,
+                                                false)
+          .js_,
+      bmrapp_gpu<routing::non_transit_criteria>(f, q, direction::kForward, true)
+          .js_);
 }
 
 // The four (arriveBy x extension side) cases on the device, the mc phases on
@@ -1572,9 +1568,9 @@ TEST(bmrap, gpu_extension_cases_match_cpu) {
     auto const q = extend_query(f, c);
     auto const cpu = bmrapp<routing::non_transit_criteria>(f, q, c.dir_);
     for (auto const gpu_mc : {false, true}) {
-      EXPECT_EQ(cpu.js_, bmrapp_gpu<routing::non_transit_criteria>(
-                             f, q, c.dir_, gpu_mc)
-                             .js_)
+      EXPECT_EQ(
+          cpu.js_,
+          bmrapp_gpu<routing::non_transit_criteria>(f, q, c.dir_, gpu_mc).js_)
           << c.name_ << ", gpu_mc=" << gpu_mc;
     }
   }
@@ -1755,8 +1751,8 @@ TEST(bmrap, adjusted_transfer_times) {
                          std::string const& what) {
       q.transfer_time_settings_ = t.tts_;
       auto const tag = fmt::format("{}, {}", t.name_, what);
-      expect_tts_consistent<routing::mc_criteria<>>(
-          fx, q, dir, as_default, tag);
+      expect_tts_consistent<routing::mc_criteria<>>(fx, q, dir, as_default,
+                                                    tag);
       expect_tts_consistent<routing::non_transit_mode_switches_criteria>(
           fx, q, dir, as_default, tag + ", composed");
     };

@@ -275,7 +275,6 @@ auto with_criteria(mc_crits const c, Fn&& fn) {
   }
 }
 
-
 // ---- guided searches (BMRAPP) ----------------------------------------------
 // take_guide() copies a search's labels per stop; a guided search of the other
 // direction (set_guide()) then keeps only the labels that join one of them into
