@@ -92,7 +92,7 @@ struct gpu_mc_journey {
 inline constexpr auto kMcDestCap = 64U;  // dest frontier entries
 inline constexpr auto kMcPrefixK = 4U;  // route-bag entries per lane
 // the same for the routes overflowing it (their own kernel, see loop_routes)
-inline constexpr auto kMcOverflowK = 8U;
+inline constexpr auto kMcOverflowK = 12U;
 inline constexpr auto kMcRouteBagCap = 64U;  // sequential / rt route bag
 // A route stop's stop bag: its entries live in the slot of the round's et
 // task, not per route stop. {} = empty, overflow = more than kMcPrefixK
