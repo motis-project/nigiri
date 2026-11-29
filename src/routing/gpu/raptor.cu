@@ -107,7 +107,7 @@ struct gpu_raptor_state::impl {
   // the only per-query sizing: the rt timetable may be absent or may have
   // grown (rt updates) since the last query on this state
   void resize_rt(unsigned const n_rt_transports) {
-    rt_transport_mark_.resize(n_bitvec_words(n_rt_transports));
+    rt_transport_mark_.ensure(n_bitvec_words(n_rt_transports), stream_);
   }
 
   void upload_query(
@@ -134,15 +134,14 @@ struct gpu_raptor_state::impl {
     }
 
     // Copy is_dest.
-    is_dest_[dir].resize(is_dest.blocks_.size());
-    is_dest_pin_[dir].upload(thrust::raw_pointer_cast(is_dest_[dir].data()),
-                             is_dest.blocks_, stream_);
+    is_dest_pin_[dir].upload(
+        is_dest_[dir].ensure(is_dest.blocks_.size(), stream_), is_dest.blocks_,
+        stream_);
 
     // Copy dist_to_dest.
-    dist_to_dest_dev_[dir].resize(dist_to_dest.size());
     dist_to_dest_[dir].upload(
-        thrust::raw_pointer_cast(dist_to_dest_dev_[dir].data()), dist_to_dest,
-        stream_);
+        dist_to_dest_dev_[dir].ensure(dist_to_dest.size(), stream_),
+        dist_to_dest, stream_);
   }
 
   bool is_intermodal_dest_[2];  // per direction: [0]=fwd, [1]=bwd
@@ -159,17 +158,17 @@ struct gpu_raptor_state::impl {
   thrust::device_vector<std::uint32_t> station_mark_;
   thrust::device_vector<std::uint32_t> prev_station_mark_;
   thrust::device_vector<std::uint32_t> route_mark_;
-  thrust::device_vector<std::uint32_t> rt_transport_mark_;
+  device_buffer<std::uint32_t> rt_transport_mark_;  // zeroed by next_start_time
   thrust::device_vector<std::uint32_t> round_touched_;
   std::uint32_t round_touched_stride_{0U};
   bool has_reusable_round_times_{false};
 
   // per-direction query data: [0]=fwd, [1]=bwd (ping/pong interleave on the
   // shared state, each direction uploads its slot once in the ctor)
-  thrust::device_vector<std::uint64_t> is_dest_[2];
+  device_buffer<std::uint64_t> is_dest_[2];
   pinned_host_buffer<std::uint64_t> is_dest_pin_[2];
 
-  thrust::device_vector<std::uint16_t> dist_to_dest_dev_[2];
+  device_buffer<std::uint16_t> dist_to_dest_dev_[2];
 
   td_dest_buffers td_dest_[2];  // no locations: no td offsets
   device_buffer<location_idx_t> dest_locs_dev_[2];
@@ -178,7 +177,7 @@ struct gpu_raptor_state::impl {
 
   pinned_host_buffer<std::uint16_t> dist_to_dest_[2];
   pinned_host_buffer<std::pair<location_idx_t, unixtime_t>> starts_;
-  thrust::device_vector<std::pair<location_idx_t, unixtime_t>> starts_dev_;
+  device_buffer<std::pair<location_idx_t, unixtime_t>> starts_dev_;
 
   // reusable reconstruction buffers
   pinned_host_buffer<location_idx_t> rec_dest_pin_;
@@ -483,16 +482,11 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   std::memset(starts_pinned, 0,  // otherwise initcheck flags
               starts_.size() * sizeof(std::pair<location_idx_t, unixtime_t>));
   std::copy(starts_.begin(), starts_.end(), starts_pinned);
-  if (s.starts_dev_.size() < starts_.size()) {
-    s.starts_dev_.resize(starts_.size());
-  }
-  cudaMemcpyAsync(
-      thrust::raw_pointer_cast(s.starts_dev_.data()), starts_pinned,
+  CUDA_CHECK(cudaMemcpyAsync(
+      s.starts_dev_.ensure(starts_.size(), s.stream_), starts_pinned,
       starts_.size() * sizeof(std::pair<location_idx_t, unixtime_t>),
-      cudaMemcpyHostToDevice, s.stream_);
-  auto const starts =
-      cuda::std::span<std::pair<location_idx_t, unixtime_t> const>{
-          thrust::raw_pointer_cast(s.starts_dev_.data()), starts_.size()};
+      cudaMemcpyHostToDevice, s.stream_));
+  auto const starts = to_view(s.starts_dev_);
 
   cudaStreamSynchronize(s.stream_);
   CUDA_CHECK(cudaPeekAtLastError());

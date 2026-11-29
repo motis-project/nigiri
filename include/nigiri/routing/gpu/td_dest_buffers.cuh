@@ -44,12 +44,9 @@ struct td_dest_buffers {
     data_pin_.upload(data_.ensure(data.size(), stream), data, stream);
   }
 
-  cuda::std::span<location_idx_t const> locs() const {
-    return {locs_.data(), locs_.size()};
-  }
+  cuda::std::span<location_idx_t const> locs() const { return to_view(locs_); }
   d_vecvec_view<td_dest_offsets_t> offsets() const {
-    return {.data_ = {data_.data(), data_.size()},
-            .bucket_starts_ = {ranges_.data(), ranges_.size()}};
+    return {.data_ = to_view(data_), .bucket_starts_ = to_view(ranges_)};
   }
 
   device_buffer<location_idx_t> locs_;

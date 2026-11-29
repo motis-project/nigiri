@@ -42,6 +42,9 @@ struct pinned_host_buffer {
   // src -> this staging buffer -> dev, async (the buffer must outlive the copy)
   template <typename Range>
   void upload(T* const dev, Range const& src, cudaStream_t const stream) {
+    if (src.empty()) {
+      return;
+    }
     auto* const p = ensure(src.size());
     std::copy(begin(src), end(src), p);
     CUDA_CHECK(cudaMemcpyAsync(dev, p, src.size() * sizeof(T),

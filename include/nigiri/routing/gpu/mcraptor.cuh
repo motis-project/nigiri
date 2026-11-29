@@ -107,7 +107,7 @@ struct gpu_mcraptor_state::impl {
 
   // per query: the rt timetable may be absent or have grown
   void resize_rt(unsigned const n_rt_transports) {
-    rt_transport_mark_.resize(n_bitvec_words(n_rt_transports));
+    rt_transport_mark_.ensure(n_bitvec_words(n_rt_transports), stream_);
   }
 
   void upload_query(
@@ -120,13 +120,12 @@ struct gpu_mcraptor_state::impl {
 
     td_dest_[dir].upload(td_dist_to_dest, stream_);
 
-    is_dest_[dir].resize(is_dest.blocks_.size());
-    is_dest_pin_[dir].upload(thrust::raw_pointer_cast(is_dest_[dir].data()),
-                             is_dest.blocks_, stream_);
-    dist_to_dest_dev_[dir].resize(dist_to_dest.size());
-    dist_to_dest_pin_[dir].upload(
-        thrust::raw_pointer_cast(dist_to_dest_dev_[dir].data()), dist_to_dest,
+    is_dest_pin_[dir].upload(
+        is_dest_[dir].ensure(is_dest.blocks_.size(), stream_), is_dest.blocks_,
         stream_);
+    dist_to_dest_pin_[dir].upload(
+        dist_to_dest_dev_[dir].ensure(dist_to_dest.size(), stream_),
+        dist_to_dest, stream_);
     if (lb.empty()) {  // no lower bounds supplied: inert zeros
       auto const n = static_cast<std::size_t>(tt_.n_locations_);
       CUDA_CHECK(cudaMemsetAsync(lb_dev_[dir].ensure(n, stream_), 0,
@@ -157,7 +156,7 @@ struct gpu_mcraptor_state::impl {
   thrust::device_vector<std::uint32_t> station_mark_;
   thrust::device_vector<std::uint32_t> prev_station_mark_;
   thrust::device_vector<std::uint32_t> route_mark_;
-  thrust::device_vector<std::uint32_t> rt_transport_mark_;
+  device_buffer<std::uint32_t> rt_transport_mark_;  // zeroed by next_start_time
 
   thrust::device_vector<std::uint32_t> route_list_;
   thrust::device_vector<std::uint32_t> route_list_count_;
@@ -173,9 +172,9 @@ struct gpu_mcraptor_state::impl {
   // overflow flags (kMcOverflow*), breadcrumbs used, pool blocks used
   thrust::device_vector<std::uint32_t> counters_;
 
-  thrust::device_vector<std::uint64_t> is_dest_[2];
+  device_buffer<std::uint64_t> is_dest_[2];
   pinned_host_buffer<std::uint64_t> is_dest_pin_[2];
-  thrust::device_vector<std::uint16_t> dist_to_dest_dev_[2];
+  device_buffer<std::uint16_t> dist_to_dest_dev_[2];
   pinned_host_buffer<std::uint16_t> dist_to_dest_pin_[2];
   td_dest_buffers td_dest_[2];
   device_buffer<std::uint16_t> lb_dev_[2];
@@ -400,7 +399,7 @@ mcraptor_impl<SearchDir, Criteria> make_impl(
       .dist_to_end_ = to_view(s.dist_to_dest_dev_[dir_idx]),
       .td_dest_locs_ = s.td_dest_[dir_idx].locs(),
       .td_dest_ = s.td_dest_[dir_idx].offsets(),
-      .lb_ = {s.lb_dev_[dir_idx].data(), s.lb_dev_[dir_idx].size()},
+      .lb_ = to_view(s.lb_dev_[dir_idx]),
       .bags_ = to_mutable_view(s.bags_),
       .bag_pool_ = to_mutable_view(s.bag_pool_),
       .bag_chain_head_ = to_mutable_view(s.bag_chain_head_),

@@ -4,6 +4,7 @@
 
 #include <cuda_runtime_api.h>
 
+#include "nigiri/routing/gpu/cccl.cuh"
 #include "nigiri/routing/gpu/cuda_check.cuh"
 
 namespace nigiri::routing::gpu {
@@ -14,6 +15,8 @@ namespace nigiri::routing::gpu {
 //   stream-ordered via cudaMallocAsync)
 template <typename T>
 struct device_buffer {
+  using value_type = T;
+
   device_buffer() = default;
 
   device_buffer(device_buffer const&) = delete;
@@ -46,12 +49,24 @@ struct device_buffer {
 
   void clear() { size_ = 0U; }
 
+  T* data() { return ptr_; }
   T const* data() const { return ptr_; }
   std::size_t size() const { return size_; }
+  bool empty() const { return size_ == 0U; }
 
   T* ptr_{nullptr};
   std::size_t size_{0U};
   std::size_t cap_{0U};
 };
+
+template <typename T>
+cuda::std::span<T const> to_view(device_buffer<T> const& b) {
+  return {b.data(), b.size()};
+}
+
+template <typename T>
+cuda::std::span<T> to_mutable_view(device_buffer<T>& b) {
+  return {b.data(), b.size()};
+}
 
 }  // namespace nigiri::routing::gpu
