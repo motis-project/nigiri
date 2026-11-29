@@ -753,8 +753,9 @@ struct cpu_ws_t {
 #if defined(NIGIRI_CUDA)
 template <typename RS>
 struct gpu_ws_t {
-  explicit gpu_ws_t(routing::gpu::gpu_timetable const& gtt)
-      : rs_{std::make_unique<RS>(gtt)} {}
+  gpu_ws_t(routing::gpu::gpu_timetable const& gtt,
+           routing::gpu::gpu_mcraptor_limits const& mc_limits)
+      : rs_{std::make_unique<RS>(gtt, mc_limits)} {}
   search_state ss_;
   std::unique_ptr<RS> rs_;
   routing::mcraptor_state mc_;  // bmrapp's CPU mc
@@ -843,6 +844,11 @@ int main(int argc, char* argv[]) {
       std::vector<unsigned>{std::max(std::thread::hardware_concurrency(), 1U)};
   auto gpu_states_v = std::vector<unsigned>{2U};
   auto bmrap_gpu_mc_v = std::vector<int>{1};
+#if defined(NIGIRI_CUDA)
+  auto mc_limits = routing::gpu::gpu_mcraptor_limits{};
+  auto mc_bag_pool_blocks = std::uint32_t{0U};
+  auto mc_breadcrumbs = std::uint32_t{0U};
+#endif
 
   bpo::options_description desc("Allowed options");
   desc.add_options()("help,h", "produce this help message")  //
@@ -889,6 +895,16 @@ int main(int argc, char* argv[]) {
       ("bmrap_gpu_mc", bpo::value(&bmrap_gpu_mc_v)->multitoken(),
        "bmrapp on the GPU: where the multicriteria phases run, one cell "
        "each (0 = CPU, 1 = device; default: 1)")  //
+#if defined(NIGIRI_CUDA)
+      ("mc_et_tasks",
+       bpo::value(&mc_limits.et_tasks_)->default_value(mc_limits.et_tasks_),
+       "GPU mcraptor state: et task slots (stop bags) per round")  //
+      ("mc_bag_pool_blocks", bpo::value(&mc_bag_pool_blocks),
+       "GPU mcraptor state: bag pool blocks (0: sized from the timetable)")  //
+      ("mc_breadcrumbs", bpo::value(&mc_breadcrumbs),
+       "GPU mcraptor state: breadcrumb arena per start time (0: sized from "
+       "the timetable)")  //
+#endif
       ("seed,s", bpo::value<std::int64_t>(&seed)->default_value(seed),
        "query generator RNG seed, -1 for a random seed")  //
       ("num_queries,n", bpo::value(&n_queries)->default_value(n_queries),
@@ -969,6 +985,14 @@ int main(int argc, char* argv[]) {
     stats_out.open(stats_path);
     utl::verify(stats_out.is_open(), "cannot open {}", stats_path.string());
   }
+#if defined(NIGIRI_CUDA)
+  if (mc_bag_pool_blocks != 0U) {
+    mc_limits.bag_pool_blocks_ = mc_bag_pool_blocks;
+  }
+  if (mc_breadcrumbs != 0U) {
+    mc_limits.breadcrumbs_ = mc_breadcrumbs;
+  }
+#endif
 
   std::cout << "loading timetable...\n";
   auto tt = *nigiri::timetable::read(tt_path);
@@ -1228,7 +1252,7 @@ int main(int argc, char* argv[]) {
                       tt, nullptr, w.ss_, *w.rs_, std::move(q), dir);
                 }
               },
-              *gpu_tt);
+              *gpu_tt, mc_limits);
         };
 #endif
 

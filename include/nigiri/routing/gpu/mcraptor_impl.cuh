@@ -91,6 +91,8 @@ struct gpu_mc_journey {
 };
 inline constexpr auto kMcDestCap = 64U;  // dest frontier entries
 inline constexpr auto kMcPrefixK = 4U;  // route-bag entries per lane
+// the same for the routes overflowing it (their own kernel, see loop_routes)
+inline constexpr auto kMcOverflowK = 12U;
 inline constexpr auto kMcRouteBagCap = 64U;  // sequential / rt route bag
 // A route stop's stop bag: its entries live in the slot of the round's et
 // task, not per route stop. {} = empty, overflow = more than kMcPrefixK
@@ -483,6 +485,7 @@ struct mcraptor_impl {
     if (get_global_thread_id() == 0U) {
       *et_task_count_ = 0U;
       *route_list_count_ = 0U;
+      *overflow_route_count_ = 0U;
     }
   }
 
@@ -985,17 +988,22 @@ struct mcraptor_impl {
     return any;
   }
 
-  // a warp per marked route
-  template <bool IsWheelchair>
+  // A warp per marked route. Routes overflowing the prefix scans go to
+  // overflow_routes_ for the Overflow instantiation: a wider scan there (its
+  // registers do not slow down this one) that looks up overflowed stop bags
+  // itself, then the sequential scan.
+  template <bool IsWheelchair, bool Overflow>
   __device__ void loop_routes(unsigned const k) {
     auto const lane = get_global_thread_id() % kWarpSize;
     auto const n_warps = get_global_stride() / kWarpSize;
     auto marked = false;
-    // the marked routes as collected by et_build_route_list()
-    auto const n_marked = *route_list_count_;
-    for (auto idx = get_global_thread_id() / kWarpSize; idx < n_marked;
+    // the marked routes as collected by et_build_route_list(), Overflow: the
+    // ones the first scan put to overflow_routes_
+    auto const n_routes =
+        Overflow ? *overflow_route_count_ : *route_list_count_;
+    for (auto idx = get_global_thread_id() / kWarpSize; idx < n_routes;
          idx += n_warps) {
-      auto const i = route_list_[idx];
+      auto const i = Overflow ? overflow_routes_[idx] : route_list_[idx];
       auto const r = route_idx_t{i};
       if (allowed_claszes_ != all_clasz_allowed() &&
           !is_allowed(allowed_claszes_, tt_.route_clasz_[r])) {
@@ -1015,10 +1023,11 @@ struct mcraptor_impl {
       };
       // the stop bags of et_run_lookups
       auto const board_at = [&](unsigned const p, auto& bag) {
-        auto const route_stop = route_stop_offset + (kFwd ? p : n - 1U - p);
+        auto const stop_idx = static_cast<stop_idx_t>(kFwd ? p : n - 1U - p);
+        auto const route_stop = route_stop_offset + stop_idx;
         if (auto const ref = stop_bag_ref_[route_stop];
             ref.overflow() || ref.size_ > bag.kCapacity) {
-          return false;
+          return Overflow && board(k, r, stop_idx, bag);  // look it up there
         }
         bag.load(*this, route_stop);
         return true;
@@ -1026,12 +1035,19 @@ struct mcraptor_impl {
       auto const alight_at = [&](unsigned const p, auto const& bag) {
         return alight_all<IsWheelchair>(k, r, n, p, bag);
       };
-      // K = 1 holds most routes, a wider scan or the sequential one the rest
-      if (!scan_prefix<1U>(n, lane, marked, board_at, alight_at, killed_at) &&
-          (kPrefixK == 1U || !scan_prefix<kPrefixK>(n, lane, marked, board_at,
-                                                    alight_at, killed_at)) &&
-          lane == 0U) {
-        marked |= scan_sequential<IsWheelchair>(k, r, killed_at);
+      if constexpr (Overflow) {
+        if (!scan_prefix<kMcOverflowK>(n, lane, marked, board_at, alight_at,
+                                       killed_at) &&
+            lane == 0U) {
+          marked |= scan_sequential<IsWheelchair>(k, r, killed_at);
+        }
+      } else if (!scan_prefix<1U>(n, lane, marked, board_at, alight_at,
+                                  killed_at) &&
+                 (kPrefixK == 1U ||
+                  !scan_prefix<kPrefixK>(n, lane, marked, board_at, alight_at,
+                                         killed_at)) &&
+                 lane == 0U) {
+        overflow_routes_[atomicAdd(overflow_route_count_, 1U)] = i;
       }
       __syncwarp();
     }
@@ -1643,6 +1659,9 @@ struct mcraptor_impl {
   // marked routes this round, boardable route stops (et phase)
   cuda::std::span<std::uint32_t> route_list_;
   std::uint32_t* route_list_count_;
+  // routes overflowing the prefix scans this round (loop_routes)
+  cuda::std::span<std::uint32_t> overflow_routes_;
+  std::uint32_t* overflow_route_count_;
   cuda::std::span<std::uint32_t> et_task_list_;
   std::uint32_t* et_task_count_;
 

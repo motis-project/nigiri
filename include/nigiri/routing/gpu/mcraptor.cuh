@@ -90,6 +90,8 @@ struct gpu_mcraptor_state::impl {
 
     route_list_.resize(tt_.n_routes_);
     route_list_count_.resize(1U);
+    overflow_routes_.resize(tt_.n_routes_);
+    overflow_route_count_.resize(1U);
     auto const n_route_stops = tt_.route_of_stop_.size();
     // stop bags per et task slot, not per route stop: a round only looks up
     // the boardable stops of its marked routes (see stop_bag_ref)
@@ -186,6 +188,8 @@ struct gpu_mcraptor_state::impl {
 
   thrust::device_vector<std::uint32_t> route_list_;
   thrust::device_vector<std::uint32_t> route_list_count_;
+  thrust::device_vector<std::uint32_t> overflow_routes_;
+  thrust::device_vector<std::uint32_t> overflow_route_count_;
   // borrowed (gpu_mcraptor_scratch) or the own_* below
   cuda::std::span<std::uint32_t> et_task_list_;
   cuda::std::span<stop_bag_ref> stop_bag_ref_;
@@ -291,11 +295,14 @@ __global__ void mc_et_run_lookups_kernel(mcraptor_impl<SearchDir, Criteria> r,
   }
 }
 
-template <direction SearchDir, typename Criteria, bool IsWheelchair>
+template <direction SearchDir,
+          typename Criteria,
+          bool IsWheelchair,
+          bool Overflow>
 __global__ void mc_loop_routes_kernel(mcraptor_impl<SearchDir, Criteria> r,
                                       unsigned const k) {
   if (!*r.done_) {
-    r.template loop_routes<IsWheelchair>(k);
+    r.template loop_routes<IsWheelchair, Overflow>(k);
   }
 }
 
@@ -479,6 +486,8 @@ mcraptor_impl<SearchDir, Criteria> make_impl(
       .rt_transport_mark_ = {to_mutable_view(s.rt_transport_mark_)},
       .route_list_ = to_mutable_view(s.route_list_),
       .route_list_count_ = ptr(s.route_list_count_),
+      .overflow_routes_ = to_mutable_view(s.overflow_routes_),
+      .overflow_route_count_ = ptr(s.overflow_route_count_),
       .et_task_list_ = s.et_task_list_,
       .et_task_count_ = ptr(s.et_task_count_),
       .stop_bag_ref_ = s.stop_bag_ref_,
@@ -606,7 +615,9 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
     launch(mc_et_run_lookups_kernel<SearchDir, Criteria>, s.stream_, r, k);
     // route and rt scans read round k - 1 and write round k (any order)
     auto const scans = [&]<bool IsWheelchair>() {
-      launch(mc_loop_routes_kernel<SearchDir, Criteria, IsWheelchair>,
+      launch(mc_loop_routes_kernel<SearchDir, Criteria, IsWheelchair, false>,
+             s.stream_, r, k);
+      launch(mc_loop_routes_kernel<SearchDir, Criteria, IsWheelchair, true>,
              s.stream_, r, k);
       if (with_rt_scan) {
         launch(
