@@ -810,6 +810,12 @@ routing_result bmrap_profile(
           mc_pong.set_guide(targets);
           mc_pong.execute(arr, group_tr, all_rounds(start_time - kDir),
                           step_results);
+          utl::erase_if(step_results, [&](journey const& j) {
+            return j.start_time_ == arr &&
+                   utl::none_of(group, [&](journey const& t) {
+                     return same_criteria(j, t);
+                   });
+          });
           // before the realization reuses the state
           for (auto& j : step_results) {
             if (!j.is_reconstructed_ && !j.error_) {

@@ -1766,3 +1766,69 @@ TEST(bmrap, adjusted_transfer_times) {
     }
   }
 }
+
+// The guided mc pong keeps a label where it joins one of the mc ping's labels
+// into a target. Ending another way, it is no target, and the guide may have
+// cut its rivals. W (10:55) leaves O-Y-X-D the only target arriving at 11:00.
+// It keeps X's boarding at A, which also ends in the walk to A (09:50), while
+// the guide cut the boarding at B (same walk units, 09:55). The window ends
+// right after 09:50: the next step (09:51) would find 09:55 and drop 09:50.
+namespace {
+
+constexpr auto const kGuideGTFS = R"(
+# agency.txt
+agency_id,agency_name,agency_url,agency_timezone
+DB,DB,https://db.de,Europe/Berlin
+
+# stops.txt
+stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station
+O,O,0.0,0.0,,
+A,A,1.0,0.0,,
+B,B,2.0,0.0,,
+D,D,3.0,0.0,,
+
+# routes.txt
+route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
+W,DB,W,,,3
+X,DB,X,,,3
+Y,DB,Y,,,3
+
+# trips.txt
+route_id,service_id,trip_id,trip_headsign,block_id
+W,S,W1,,
+X,S,X1,,
+Y,S,Y1,,
+
+# stop_times.txt
+trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
+W1,09:00:00,09:00:00,A,0,0,0
+W1,10:55:00,10:55:00,D,1,0,0
+X1,10:00:00,10:00:00,A,0,0,0
+X1,10:05:00,10:05:00,B,1,0,0
+X1,11:00:00,11:00:00,D,2,0,0
+Y1,09:40:00,09:40:00,O,0,0,0
+Y1,09:50:00,09:50:00,A,1,0,0
+
+# calendar_dates.txt
+service_id,date,exception_type
+S,20240619,1
+)"sv;
+
+}  // namespace
+
+TEST(bmrap, mc_pong_keeps_only_targets) {
+  auto const f = fixture{kGuideGTFS};
+  auto const loc = [&](char const* id) {
+    return f.tt_.locations_.location_id_to_idx_.at({id, source_idx_t{0}});
+  };
+  auto q = f.make_query();
+  q.start_time_ = interval<unixtime_t>{at(6h, 40min), at(7h, 51min)};
+  q.start_match_mode_ = routing::location_match_mode::kIntermodal;
+  q.start_ = {{f.o_, 0_minutes, 0U},
+              {loc("A"), 10_minutes, 0U},
+              {loc("B"), 10_minutes, 0U}};
+  EXPECT_EQ(
+      restricted_reference<routing::non_transit_criteria>(f, q,
+                                                          direction::kForward),
+      bmrapp<routing::non_transit_criteria>(f, q, direction::kForward).js_);
+}
