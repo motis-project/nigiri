@@ -763,8 +763,8 @@ void basic_mcraptor<SearchDir, Criteria>::collect_dest_journeys(
                             li = state_.breadcrumbs_[li].parent_) {
                          chain_.push_back(state_.breadcrumbs_[li]);
                        }
-                       mc_add_legs<SearchDir>(tt_, rtt_, prf_idx_, base_,
-                                              is_intermodal_dest(), chain_, j);
+                       mc_add_legs(tt_, rtt_, SearchDir, prf_idx_, base_,
+                                   is_intermodal_dest(), chain_, j);
                        results.add(std::move(j));
                      }
                    });
@@ -774,7 +774,7 @@ void basic_mcraptor<SearchDir, Criteria>::collect_dest_journeys(
 template <direction SearchDir, typename Criteria>
 void basic_mcraptor<SearchDir, Criteria>::reconstruct(query const& q,
                                                       journey& j) {
-  mc_reconstruct_offsets<SearchDir>(tt_, rtt_, q, j);
+  mc_reconstruct_offsets(tt_, rtt_, SearchDir, q, j);
   j.is_reconstructed_ = true;
 }
 

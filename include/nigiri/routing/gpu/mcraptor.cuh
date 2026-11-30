@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <numeric>
+#include <ranges>
 #include <tuple>
 #include <type_traits>
 
@@ -122,18 +123,14 @@ struct gpu_mcraptor_state::impl {
 
     td_dest_[dir].upload(td_dist_to_dest, stream_);
 
-    is_dest_pin_[dir].upload(
-        is_dest_[dir].ensure(is_dest.blocks_.size(), stream_), is_dest.blocks_,
-        stream_);
-    dist_to_dest_pin_[dir].upload(
-        dist_to_dest_dev_[dir].ensure(dist_to_dest.size(), stream_),
-        dist_to_dest, stream_);
+    is_dest_pin_[dir].upload(is_dest_[dir], is_dest.blocks_, stream_);
+    dist_to_dest_pin_[dir].upload(dist_to_dest_dev_[dir], dist_to_dest,
+                                  stream_);
     if (lb.empty()) {  // no lower bounds supplied: inert zeros
-      auto const n = static_cast<std::size_t>(tt_.n_locations_);
-      CUDA_CHECK(cudaMemsetAsync(lb_dev_[dir].ensure(n, stream_), 0,
-                                 n * sizeof(std::uint16_t), stream_));
+      lb_dev_[dir].ensure(tt_.n_locations_, stream_);
+      async_byte_fill(lb_dev_[dir], 0, stream_);
     } else {
-      lb_pin_[dir].upload(lb_dev_[dir].ensure(lb.size(), stream_), lb, stream_);
+      lb_pin_[dir].upload(lb_dev_[dir], lb, stream_);
     }
   }
 
@@ -388,7 +385,6 @@ mcraptor_impl<SearchDir, Criteria> make_impl(
     day_idx_t const base,
     delta_t const worst_at_dest,
     cuda::std::span<mc_seed const> starts) {
-  auto const ptr = [](auto& v) { return thrust::raw_pointer_cast(v.data()); };
   return mcraptor_impl<SearchDir, Criteria>{
       .any_marked_ = ptr(s.any_marked_),
       .done_ = ptr(s.done_),
@@ -492,19 +488,15 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
 
   auto const d_start_dep = unix_to_delta(base(), start_time);
 
-  auto* const starts_pin = s.starts_pin_.ensure(starts_.size());
-  for (auto i = std::size_t{0U}; i != starts_.size(); ++i) {
-    auto const arr = unix_to_delta(base(), starts_[i].second);
+  auto const seed = [&](std::pair<location_idx_t, unixtime_t> const& st) {
+    auto const arr = unix_to_delta(base(), st.second);
     auto const elapsed = kFwd ? arr - d_start_dep : d_start_dep - arr;
-    starts_pin[i] = {
-        starts_[i].first, arr,
-        seed_walk<SearchDir>(tt_, rtt_, start_, starts_[i].first, start_time,
-                             static_cast<std::uint16_t>(elapsed))};
-  }
-  auto* const starts_dev = s.starts_dev_.ensure(starts_.size(), s.stream_);
-  CUDA_CHECK(cudaMemcpyAsync(starts_dev, starts_pin,
-                             starts_.size() * sizeof(mc_seed),
-                             cudaMemcpyHostToDevice, s.stream_));
+    return mc_seed{st.first, arr,
+                   seed_walk<SearchDir>(tt_, rtt_, start_, st.first, start_time,
+                                        static_cast<std::uint16_t>(elapsed))};
+  };
+  auto* const starts_dev = s.starts_pin_.upload(
+      s.starts_dev_, starts_ | std::views::transform(seed), s.stream_);
 
   auto r = make_impl<SearchDir, Criteria>(
       s, kDirIdx, transfer_time_settings_, allowed_claszes_, ctx_, prf_idx_,
@@ -559,11 +551,9 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
     launch(mc_begin_footpath_phase_kernel<SearchDir, Criteria>, s.stream_, r);
     launch(mc_footpaths_kernel<SearchDir, Criteria>, s.stream_, r, k);
     if (k + 1U != end_k) {
-      auto* done_host = s.done_pin_.ensure(1U);
-      cudaMemcpyAsync(done_host, thrust::raw_pointer_cast(s.done_.data()),
-                      sizeof(std::uint32_t), cudaMemcpyDeviceToHost, s.stream_);
-      cudaStreamSynchronize(s.stream_);
-      if (*done_host != 0U) {
+      auto const* const done = s.done_pin_.download(s.done_, 1U, s.stream_);
+      CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
+      if (*done != 0U) {
         break;
       }
     }
@@ -578,27 +568,22 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
         [&](auto const i) { dest_list.push_back(location_idx_t{i}); });
   }
   if (dest_list.empty()) {
-    cudaStreamSynchronize(s.stream_);
-    CUDA_CHECK(cudaPeekAtLastError());
+    CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
     return;
   }
 
   auto const n_dest = static_cast<std::uint32_t>(dest_list.size());
   auto const total = n_dest * kMcMaxBagSlots;
 
-  auto* const dest_dev = s.rec_dest_.ensure(dest_list.size(), s.stream_);
-  s.rec_dest_pin_.upload(dest_dev, dest_list, s.stream_);
+  auto* const dest_dev =
+      s.rec_dest_pin_.upload(s.rec_dest_, dest_list, s.stream_);
   auto* const rec_out_dev = s.rec_out_.ensure(total, s.stream_);
-  auto* const rec_host = s.rec_host_out_.ensure(total);
-  auto* const overflow_pin = s.overflow_pin_.ensure(3U);  // counters_
   auto* const rec_count_dev = s.rec_count_.ensure(1U, s.stream_);
-  auto* const rec_count_pin = s.rec_count_pin_.ensure(1U);
 
   // The kernel packs the journeys at the front: copy the count and a prefix
   // that usually holds all of them, so one sync suffices.
   auto const prefix = std::min(total, kMcRecPrefix);
-  CUDA_CHECK(
-      cudaMemsetAsync(rec_count_dev, 0, sizeof(std::uint32_t), s.stream_));
+  async_byte_fill(s.rec_count_, 0, s.stream_);
   {
     auto const threads = 128U;
     auto const blocks = (total + threads - 1U) / threads;
@@ -606,23 +591,17 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
         <<<blocks, threads, 0, s.stream_>>>(dest_dev, n_dest, r, rec_out_dev,
                                             rec_count_dev);
   }
-  CUDA_CHECK(cudaMemcpyAsync(rec_count_pin, rec_count_dev,
-                             sizeof(std::uint32_t), cudaMemcpyDeviceToHost,
-                             s.stream_));
-  CUDA_CHECK(cudaMemcpyAsync(rec_host, rec_out_dev,
-                             prefix * sizeof(gpu_mc_journey),
-                             cudaMemcpyDeviceToHost, s.stream_));
-  CUDA_CHECK(cudaMemcpyAsync(
-      overflow_pin, thrust::raw_pointer_cast(s.counters_.data()),
-      3U * sizeof(std::uint32_t), cudaMemcpyDeviceToHost, s.stream_));
-  cudaStreamSynchronize(s.stream_);
-  CUDA_CHECK(cudaPeekAtLastError());
+  auto const* const rec_count_pin =
+      s.rec_count_pin_.download(s.rec_count_, 1U, s.stream_);
+  auto const* rec_host =
+      s.rec_host_out_.download(s.rec_out_, prefix, s.stream_);
+  auto const* const overflow_pin =
+      s.overflow_pin_.download(s.counters_, 3U, s.stream_);
+  CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
   auto const n_rec = *rec_count_pin;
-  if (n_rec > prefix) {
-    CUDA_CHECK(cudaMemcpyAsync(rec_host + prefix, rec_out_dev + prefix,
-                               (n_rec - prefix) * sizeof(gpu_mc_journey),
-                               cudaMemcpyDeviceToHost, s.stream_));
-    cudaStreamSynchronize(s.stream_);
+  if (n_rec > prefix) {  // rare: all of them again
+    rec_host = s.rec_host_out_.download(s.rec_out_, n_rec, s.stream_);
+    CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
   }
 
   // capacity canaries: a lossy search must never go unnoticed
@@ -660,9 +639,9 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
     j.dest_ = gj.dest_l_;
     j.transfers_ = gj.transfers_;
     Criteria::to_journey(gj.extras_, j);
-    mc_add_legs<SearchDir>(
-        tt_, rtt_, prf_idx_, base_, s.is_intermodal_dest_[kDirIdx],
-        std::span<mc_breadcrumb const>{gj.chain_, gj.n_rides_}, j);
+    mc_add_legs(tt_, rtt_, SearchDir, prf_idx_, base_,
+                s.is_intermodal_dest_[kDirIdx],
+                std::span<mc_breadcrumb const>{gj.chain_, gj.n_rides_}, j);
     results.add(std::move(j));
   }
 }
@@ -670,7 +649,7 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
 template <direction SearchDir, typename Criteria>
 void gpu_mcraptor<SearchDir, Criteria>::reconstruct(query const& q,
                                                     journey& j) {
-  mc_reconstruct_offsets<SearchDir>(tt_, rtt_, q, j);
+  mc_reconstruct_offsets(tt_, rtt_, SearchDir, q, j);
   j.is_reconstructed_ = true;
 }
 

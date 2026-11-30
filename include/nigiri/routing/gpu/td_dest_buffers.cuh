@@ -39,9 +39,9 @@ struct td_dest_buffers {
       data.insert(end(data), begin(v), end(v));
       ranges.push_back(static_cast<std::uint32_t>(data.size()));
     }
-    locs_pin_.upload(locs_.ensure(locs.size(), stream), locs, stream);
-    ranges_pin_.upload(ranges_.ensure(ranges.size(), stream), ranges, stream);
-    data_pin_.upload(data_.ensure(data.size(), stream), data, stream);
+    locs_pin_.upload(locs_, locs, stream);
+    ranges_pin_.upload(ranges_, ranges, stream);
+    data_pin_.upload(data_, data, stream);
   }
 
   cuda::std::span<location_idx_t const> locs() const { return to_view(locs_); }

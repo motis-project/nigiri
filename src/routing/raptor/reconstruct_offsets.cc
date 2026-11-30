@@ -12,14 +12,14 @@
 
 namespace nigiri::routing {
 
-template <direction SearchDir>
 void add_offset_legs(timetable const& tt,
                      rt_timetable const* rtt,
+                     direction const search_dir,
                      query const& q,
                      journey& j) {
   utl::verify(!j.legs_.empty(), "reconstruct: journey without transit legs");
 
-  constexpr auto const is_fwd = SearchDir == direction::kForward;
+  auto const is_fwd = search_dir == direction::kForward;
 
   auto const add_offset_leg = [&](bool const is_front) {
     auto const is_start = is_front == is_fwd;
@@ -77,14 +77,5 @@ void add_offset_legs(timetable const& tt,
 
   j.dest_ = is_fwd ? j.legs_.back().to_ : j.legs_.front().from_;
 }
-
-template void add_offset_legs<direction::kForward>(timetable const&,
-                                                   rt_timetable const*,
-                                                   query const&,
-                                                   journey&);
-template void add_offset_legs<direction::kBackward>(timetable const&,
-                                                    rt_timetable const*,
-                                                    query const&,
-                                                    journey&);
 
 }  // namespace nigiri::routing

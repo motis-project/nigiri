@@ -21,24 +21,29 @@ static constexpr auto const kUnreachable =
 template <typename T>
 using device_flat_matrix_view = base_flat_matrix_view<cuda::std::span<T>>;
 
+// raw device pointer (thrust::device_vector, device_buffer)
+template <typename V>
+auto* ptr(V& v) {
+  return thrust::raw_pointer_cast(v.data());
+}
+
 // Parenthesised: braces pick CUDA 13's span(initializer_list) for T = bool.
 template <typename T>
 cuda::std::span<T const> to_view(thrust::device_vector<T> const& v) {
-  return cuda::std::span<T const>(thrust::raw_pointer_cast(v.data()), v.size());
+  return cuda::std::span<T const>(ptr(v), v.size());
 }
 
 template <typename T>
 cuda::std::span<T> to_mutable_view(thrust::device_vector<T>& v) {
-  return cuda::std::span<T>(thrust::raw_pointer_cast(v.data()), v.size());
+  return cuda::std::span<T>(ptr(v), v.size());
 }
 
 // thrust::fill would synchronize the stream
 template <typename V>
 void async_byte_fill(V& v, int const byte, cudaStream_t const stream) {
   if (!v.empty()) {
-    CUDA_CHECK(cudaMemsetAsync(thrust::raw_pointer_cast(v.data()), byte,
-                               v.size() * sizeof(typename V::value_type),
-                               stream));
+    CUDA_CHECK(cudaMemsetAsync(
+        ptr(v), byte, v.size() * sizeof(typename V::value_type), stream));
   }
 }
 

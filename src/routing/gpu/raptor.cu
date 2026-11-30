@@ -2,7 +2,6 @@
 
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <algorithm>
 #include <array>
 #include <iostream>
@@ -19,7 +18,6 @@
 #include "nigiri/routing/gpu/cccl.cuh"
 
 #include "thrust/device_vector.h"
-#include "thrust/host_vector.h"
 
 #include "utl/helpers/algorithm.h"
 #include "utl/timer.h"
@@ -127,21 +125,15 @@ struct gpu_raptor_state::impl {
       });
       n_dest_locs_[dir] = static_cast<std::uint32_t>(dest_locs.size());
       if (!dest_locs.empty()) {
-        dest_locs_pin_[dir].upload(
-            dest_locs_dev_[dir].ensure(dest_locs.size(), stream_), dest_locs,
-            stream_);
+        dest_locs_pin_[dir].upload(dest_locs_dev_[dir], dest_locs, stream_);
       }
     }
 
     // Copy is_dest.
-    is_dest_pin_[dir].upload(
-        is_dest_[dir].ensure(is_dest.blocks_.size(), stream_), is_dest.blocks_,
-        stream_);
+    is_dest_pin_[dir].upload(is_dest_[dir], is_dest.blocks_, stream_);
 
     // Copy dist_to_dest.
-    dist_to_dest_[dir].upload(
-        dist_to_dest_dev_[dir].ensure(dist_to_dest.size(), stream_),
-        dist_to_dest, stream_);
+    dist_to_dest_[dir].upload(dist_to_dest_dev_[dir], dist_to_dest, stream_);
   }
 
   bool is_intermodal_dest_[2];  // per direction: [0]=fwd, [1]=bwd
@@ -420,11 +412,11 @@ void gpu_raptor<SearchDir, WithBounds>::fill_bounds(std::size_t const n_rows) {
     auto const& blocks = SearchDir == direction::kForward
                              ? gpu_rtt_->impl_->has_td_out_[prf_idx_]
                              : gpu_rtt_->impl_->has_td_in_[prf_idx_];
-    td_stops = {thrust::raw_pointer_cast(blocks.data()), blocks.size()};
+    td_stops = to_view(blocks);
   }
-  launch(fill_bounds_kernel<SearchDir>, s.stream_,
-         thrust::raw_pointer_cast(s.round_times_.data()), s.bounds_dev_.ptr_,
-         s.tt_.n_locations_, static_cast<std::uint32_t>(n_rows), td_stops);
+  launch(fill_bounds_kernel<SearchDir>, s.stream_, ptr(s.round_times_),
+         s.bounds_dev_.ptr_, s.tt_.n_locations_,
+         static_cast<std::uint32_t>(n_rows), td_stops);
 }
 
 template <typename Fn>
@@ -478,18 +470,10 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   }
 
   // Copy starts.
-  auto* const starts_pinned = s.starts_.ensure(starts_.size());
-  std::memset(starts_pinned, 0,  // otherwise initcheck flags
-              starts_.size() * sizeof(std::pair<location_idx_t, unixtime_t>));
-  std::copy(starts_.begin(), starts_.end(), starts_pinned);
-  CUDA_CHECK(cudaMemcpyAsync(
-      s.starts_dev_.ensure(starts_.size(), s.stream_), starts_pinned,
-      starts_.size() * sizeof(std::pair<location_idx_t, unixtime_t>),
-      cudaMemcpyHostToDevice, s.stream_));
+  s.starts_.upload(s.starts_dev_, starts_, s.stream_);
   auto const starts = to_view(s.starts_dev_);
 
-  cudaStreamSynchronize(s.stream_);
-  CUDA_CHECK(cudaPeekAtLastError());
+  CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
 
   auto const rt_active = gpu_rtt_ != nullptr;
 
@@ -499,8 +483,8 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   auto const with_td_fps = rt_active && has_profile_td_footpaths(prf_idx_) &&
                            gpu_rtt_->impl_->has_td_fps_[prf_idx_];
   auto r = raptor_impl<SearchDir, WithBounds>{
-      .any_marked_ = thrust::raw_pointer_cast(s.any_marked_.data()),
-      .done_ = thrust::raw_pointer_cast(s.done_.data()),
+      .any_marked_ = ptr(s.any_marked_),
+      .done_ = ptr(s.done_),
       .tt_ = s.tt_,
       .rtt_ = rt_active ? gpu_rtt_->impl_->to_device_rt_timetable(prf_idx_)
                         : device_rt_timetable{},
@@ -532,10 +516,9 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
       .n_dest_locs_ = s.n_dest_locs_[kDirIdx],
       .et_result_ = to_mutable_view(s.et_result_),
       .et_task_list_ = to_mutable_view(s.et_task_list_),
-      .et_task_count_ = thrust::raw_pointer_cast(s.et_task_count_.data()),
+      .et_task_count_ = ptr(s.et_task_count_),
       .route_list_ = to_mutable_view(s.route_list_),
-      .route_list_count_ =
-          thrust::raw_pointer_cast(s.route_list_count_.data())};
+      .route_list_count_ = ptr(s.route_list_count_)};
 
   if (rt_active) {
     r.tt_.transport_traffic_days_ = r.rtt_.transport_traffic_days_;
@@ -612,17 +595,14 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
              s.stream_, r, k);
     }
     if (k + 1U != end_k) {
-      auto* done_host = s.done_pin_.ensure(1U);
-      cudaMemcpyAsync(done_host, thrust::raw_pointer_cast(s.done_.data()),
-                      sizeof(std::uint32_t), cudaMemcpyDeviceToHost, s.stream_);
-      cudaStreamSynchronize(s.stream_);
-      if (*done_host != 0U) {
+      auto const* const done = s.done_pin_.download(s.done_, 1U, s.stream_);
+      CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
+      if (*done != 0U) {
         break;
       }
     }
   }
-  cudaStreamSynchronize(s.stream_);
-  CUDA_CHECK(cudaPeekAtLastError());
+  CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
 
   // round_times_ now holds this start time's results, so the next execute()
   // has something to fold; cleared again by reset_arrivals()
@@ -644,10 +624,9 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   auto const n_dest = static_cast<std::uint32_t>(dest_list.size());
   auto const total = n_dest * end_k;
 
-  auto* const dest_dev = s.rec_dest_.ensure(dest_list.size(), s.stream_);
-  s.rec_dest_pin_.upload(dest_dev, dest_list, s.stream_);
+  auto* const dest_dev =
+      s.rec_dest_pin_.upload(s.rec_dest_, dest_list, s.stream_);
   auto* const rec_out_dev = s.rec_out_.ensure(total, s.stream_);
-  auto* const rec_host = s.rec_host_out_.ensure(total);
 
   {
     auto const threads = 128U;
@@ -655,12 +634,10 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
     reconstruct_kernel<SearchDir, WithBounds>
         <<<blocks, threads, 0, s.stream_>>>(dest_dev, n_dest, end_k, r,
                                             rec_out_dev);
-    CUDA_CHECK(cudaMemcpyAsync(rec_host, rec_out_dev,
-                               total * sizeof(gpu_journey),
-                               cudaMemcpyDeviceToHost, s.stream_));
-    cudaStreamSynchronize(s.stream_);
   }
-  CUDA_CHECK(cudaPeekAtLastError());
+  auto const* const rec_host =
+      s.rec_host_out_.download(s.rec_out_, total, s.stream_);
+  CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
 
   // === CONVERT DEVICE JOURNEYS TO HOST JOURNEYS ===
   for (auto idx = std::uint32_t{0U}; idx != total; ++idx) {
@@ -763,7 +740,7 @@ void gpu_raptor<SearchDir, WithBounds>::reconstruct(query const& q,
                                                     journey& j) {
   // The core legs (boarding station -> alighting station) come from the GPU
   // kernel (breadcrumb pointer chase), chronological.
-  add_offset_legs<SearchDir>(tt_, rtt_, q, j);
+  add_offset_legs(tt_, rtt_, SearchDir, q, j);
   constexpr auto const is_fwd = SearchDir == direction::kForward;
 
   // The journey's legs are chronological, but q is in search direction.

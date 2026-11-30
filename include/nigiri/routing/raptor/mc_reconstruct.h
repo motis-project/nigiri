@@ -20,9 +20,9 @@ struct journey;
 // The transit legs and footpaths behind a destination label; `chain`: its
 // breadcrumbs back to the start. The offset legs follow in
 // mc_reconstruct_offsets().
-template <direction SearchDir>
 void mc_add_legs(timetable const&,
                  rt_timetable const*,
+                 direction search_dir,
                  profile_idx_t,
                  day_idx_t base_day,
                  bool is_intermodal_dest,
@@ -30,9 +30,9 @@ void mc_add_legs(timetable const&,
                  journey&);
 
 // offset legs and the start footpath around the transit legs
-template <direction SearchDir>
 void mc_reconstruct_offsets(timetable const&,
                             rt_timetable const*,
+                            direction search_dir,
                             query const&,
                             journey&);
 

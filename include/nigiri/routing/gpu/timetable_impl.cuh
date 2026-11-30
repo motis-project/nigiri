@@ -50,9 +50,7 @@ struct device_flags {
     thrust::copy_n(&f, 1, filters_.begin());
   }
 
-  device_transport_filters<Key> const* get() const {
-    return thrust::raw_pointer_cast(filters_.data());
-  }
+  device_transport_filters<Key> const* get() const { return ptr(filters_); }
 
   std::array<thrust::device_vector<std::uint64_t>, kNumRouteFlags> flags_;
   std::array<device_vecvec<sections_t>, kNumRouteFlags> sections_;
@@ -293,7 +291,7 @@ struct gpu_rt_timetable::impl {
         .transport_traffic_days_ = to_view(transport_traffic_days_),
         .bitfields_ = to_view(bitfields_),
         .filters_ = flags_.get(),
-        .td_ = thrust::raw_pointer_cast(td_ctx_.data())};
+        .td_ = ptr(td_ctx_)};
     return d;
   }
 
