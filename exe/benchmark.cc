@@ -414,6 +414,7 @@ int main(int argc, char* argv[]) {
   auto gpu_states_v = std::vector<unsigned>{2U};
 #if defined(NIGIRI_CUDA)
   auto mc_limits = routing::gpu::gpu_mcraptor_limits{};
+  auto mc_et_tasks = std::uint32_t{0U};
   auto mc_bag_pool_blocks = std::uint32_t{0U};
   auto mc_breadcrumbs = std::uint32_t{0U};
 #endif
@@ -453,9 +454,8 @@ int main(int argc, char* argv[]) {
       ("gpu_states", bpo::value(&gpu_states_v)->multitoken(),
        "concurrent GPU pipeline counts to sweep (default: 2)")  //
 #if defined(NIGIRI_CUDA)
-      ("mc_et_tasks",
-       bpo::value(&mc_limits.et_tasks_)->default_value(mc_limits.et_tasks_),
-       "GPU mcraptor state: et task slots (stop bags) per round")  //
+      ("mc_et_tasks", bpo::value(&mc_et_tasks),
+       "GPU mcraptor state: et task slots per round (0: default)")  //
       ("mc_bag_pool_blocks", bpo::value(&mc_bag_pool_blocks),
        "GPU mcraptor state: bag pool blocks (0: sized from the timetable)")  //
       ("mc_breadcrumbs", bpo::value(&mc_breadcrumbs),
@@ -534,6 +534,9 @@ int main(int argc, char* argv[]) {
 
   bpo::notify(vm);
 #if defined(NIGIRI_CUDA)
+  if (mc_et_tasks != 0U) {
+    mc_limits.et_tasks_ = mc_et_tasks;
+  }
   if (mc_bag_pool_blocks != 0U) {
     mc_limits.bag_pool_blocks_ = mc_bag_pool_blocks;
   }

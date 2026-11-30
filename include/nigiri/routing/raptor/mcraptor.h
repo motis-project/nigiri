@@ -34,30 +34,35 @@ namespace nigiri::routing {
 // rules (virtual locations, rt virts) work.
 bool mcraptor_supported(query const&, rt_timetable const*);
 
-// The query's start, for seed_walk() (set_start_stops / set_td_start).
 struct mc_start {
   std::vector<offset> const* offsets_{nullptr};
   location_match_mode mode_{location_match_mode::kExact};
   td_offsets_t const* td_{nullptr};
 };
 
-// Minutes walked to a seed reached `elapsed` minutes after the query start: a
-// td start offset may also wait, which is not walking, and a location of a
-// start stop (its base or a virtual location) is reached by a transfer.
+// The label of add_start(l, t) for the query start at start_time: a td start
+// offset may also wait, which is not walking, and a location of a start stop
+// (its base or a virtual location) is reached by a transfer.
 template <direction SearchDir>
-std::uint16_t seed_walk(timetable const& tt,
-                        rt_timetable const* rtt,
-                        mc_start const& start,
-                        location_idx_t const l,
-                        unixtime_t const start_time,
-                        std::uint16_t const elapsed) {
+mc_start_label start_label(timetable const& tt,
+                           rt_timetable const* rtt,
+                           mc_start const& start,
+                           date::sys_days const base,
+                           unixtime_t const start_time,
+                           location_idx_t const l,
+                           unixtime_t const t) {
+  auto const elapsed = static_cast<std::uint16_t>(
+      (SearchDir == direction::kForward ? t - start_time : start_time - t)
+          .count());
+  auto label = mc_start_label{l, unix_to_delta(base, t), elapsed};
   if (start.offsets_ != nullptr &&
       start.mode_ != location_match_mode::kIntermodal) {
     auto const b = rt::base(tt, rtt, l);
     if (utl::any_of(*start.offsets_, [&](offset const& o) {
           return rt::base(tt, rtt, o.target()) == b;
         })) {
-      return 0U;
+      label.walk_ = 0U;
+      return label;
     }
   }
   auto const* const td_start = start.td_;
@@ -65,11 +70,11 @@ std::uint16_t seed_walk(timetable const& tt,
     if (auto const it = td_start->find(l); it != end(*td_start)) {
       auto const fp = get_td_duration<SearchDir>(it->second, start_time);
       if (fp.has_value() && fp->first.count() <= elapsed) {
-        return static_cast<std::uint16_t>(fp->second.duration_.count());
+        label.walk_ = static_cast<std::uint16_t>(fp->second.duration_.count());
       }
     }
   }
-  return elapsed;
+  return label;
 }
 
 // A label's time (arrival; backward: departure) and criteria bits.
@@ -410,7 +415,7 @@ private:
   std::vector<dest_entry> dest_bag_;
   delta_t cur_dep_{};
   // inserted in execute() once the ingress is known
-  std::vector<std::pair<std::uint32_t, delta_t>> seeds_;
+  std::vector<std::pair<location_idx_t, unixtime_t>> starts_;
   day_idx_t base_;
   raptor_stats stats_;
   clasz_mask_t allowed_claszes_;

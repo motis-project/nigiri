@@ -156,23 +156,27 @@ using gpu_state = routing::gpu::gpu_mcraptor_state;
 
 }  // namespace
 
-// The device route scan holds a route's boardings in fixed-size bags (stop
-// bags and prefix-scan route bags of kMcPrefixK = 4 entries, one stop bag per
-// et task slot); each overflow falls back to a wider scan and must lose
-// nothing.
-TEST(gpu_mcraptor, stop_bag_overflows_match_cpu) {
-  struct overflow_case {
+// The device route scan holds a route's boardings in fixed-size route bags:
+// kSmallRouteBagSize = 4 entries per lane (and boardings stored per et task
+// slot), kLargeRouteBagSize = 12 in the large kernel, and the sequential scan
+// as the overflow. No step may lose a journey.
+TEST(gpu_mcraptor, route_bag_sizes_match_cpu) {
+  struct bag_case {
     std::vector<unsigned> per_stop_;
     char const* what_;
   };
-  for (auto const& c : std::vector<overflow_case>{
+  for (auto const& c : std::vector<bag_case>{
            {{2U}, "route bag over K = 1: rescanned with K = 4"},
-           {{5U},
-            "stop bag over 4 boardings: the sequential scan looks the stop "
-            "up"},
+           {{5U}, "over 4 boardings at a stop: the large kernel looks them up"},
            {{3U, 3U},
-            "stop bags fit, the route bag (6) does not: the sequential scan "
-            "reads the stop bags"}}) {
+            "the boardings per stop fit, the route bag (6) does not: the "
+            "large kernel"},
+           {{13U},
+            "over 12 boardings at a stop: the sequential scan (overflow) "
+            "looks them up"},
+           {{7U, 7U},
+            "the boardings per stop fit the large bags, the route bag (14) "
+            "does not: the sequential scan (overflow)"}}) {
     auto const f = fixture{c.per_stop_};
     auto const q = f.query(f.n_);
     auto const cpu = run_cpu(f.tt_, q);
@@ -181,9 +185,12 @@ TEST(gpu_mcraptor, stop_bag_overflows_match_cpu) {
     auto const gtt = routing::gpu::gpu_timetable{f.tt_};
     auto state = gpu_state{gtt};
     EXPECT_EQ(cpu, run(f.tt_, q, state)) << c.what_;
-    // a single et task slot: every other boardable stop has no stop bag
+    // a single et task slot: no other boardable stop has stored boardings
     auto one_slot = gpu_state{gtt, {.et_tasks_ = 1U}};
     EXPECT_EQ(cpu, run(f.tt_, q, one_slot)) << c.what_ << ", one task slot";
+    // room for a single stored boarding: the other stops become lookups
+    auto one_boarding = gpu_state{gtt, {.boardings_ = 1U}};
+    EXPECT_EQ(cpu, run(f.tt_, q, one_boarding)) << c.what_ << ", one boarding";
   }
 }
 

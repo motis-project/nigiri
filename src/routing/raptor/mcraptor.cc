@@ -77,12 +77,12 @@ void basic_mcraptor<SearchDir, Criteria>::reset_arrivals() {
   dest_bag_.clear();
   state_.bag_.clear();
   state_.breadcrumbs_.clear();
-  seeds_.clear();
+  starts_.clear();
 }
 
 template <direction SearchDir, typename Criteria>
 void basic_mcraptor<SearchDir, Criteria>::next_start_time() {
-  seeds_.clear();
+  starts_.clear();
   state_.breadcrumbs_.clear();
   state_.prev_station_mark_.zero_out();
   state_.station_mark_.zero_out();
@@ -180,9 +180,8 @@ template <direction SearchDir, typename Criteria>
 void basic_mcraptor<SearchDir, Criteria>::add_start(location_idx_t const l,
                                                     unixtime_t const t,
                                                     via_offset_t) {
-  auto const i = to_idx(l);
-  seeds_.emplace_back(static_cast<std::uint32_t>(i), unix_to_delta(base(), t));
-  state_.station_mark_.set(i, true);
+  starts_.emplace_back(l, t);
+  state_.station_mark_.set(to_idx(l), true);
 }
 
 template <direction SearchDir, typename Criteria>
@@ -200,14 +199,13 @@ void basic_mcraptor<SearchDir, Criteria>::execute(
 
   auto const d_start = unix_to_delta(base(), start_time);
   cur_dep_ = d_start;
-  for (auto const& [l, arr] : seeds_) {
-    auto const walk =
-        seed_walk<SearchDir>(tt_, rtt_, start_, location_idx_t{l}, start_time,
-                             static_cast<std::uint16_t>(dir(arr - d_start)));
-    bag_insert(l, {arr, Criteria::after_walk(0U, walk)}, state_t::kNoBreadcrumb,
-               /*round=*/0U, /*by_route=*/false);
+  for (auto const& [l, t] : starts_) {
+    auto const s =
+        start_label<SearchDir>(tt_, rtt_, start_, base(), start_time, l, t);
+    bag_insert(to_idx(s.l_), {s.arr_, Criteria::after_walk(0U, s.walk_)},
+               state_t::kNoBreadcrumb, /*round=*/0U, /*by_route=*/false);
   }
-  seeds_.clear();
+  starts_.clear();
 
   for (auto k = 1U; k != end_k; ++k) {
     auto any_marked = false;

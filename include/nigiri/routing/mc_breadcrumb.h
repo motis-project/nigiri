@@ -7,7 +7,7 @@
 
 namespace nigiri::routing {
 
-// McRAPTOR's (CPU and GPU) transit leg behind an arrival: the trip
+// McRAPTOR's transit leg behind an arrival: the trip
 // (transport_idx_t on traffic day day_, or rt_transport_idx_t if day_ is
 // invalid), its board and alight stops, the arrival at the label's stop and
 // the boarded label's breadcrumb (each engine has its own "start" sentinel).
@@ -20,5 +20,12 @@ struct mc_breadcrumb {
   delta_t arr_;
 };
 static_assert(sizeof(mc_breadcrumb) == 16U);
+
+// McRAPTOR's round-0 label
+struct mc_start_label {
+  location_idx_t l_;
+  delta_t arr_;
+  std::uint16_t walk_;
+};
 
 }  // namespace nigiri::routing

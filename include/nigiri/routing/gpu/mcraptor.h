@@ -17,22 +17,13 @@
 
 namespace nigiri::routing::gpu {
 
-// et tasks (boardable stops of marked routes) per round with a stop bag, the
-// rest falls back to the sequential scan
-inline constexpr auto kMcEtTaskMax = 1U << 22U;  // 4M: 210 MB of stop bags
-
-// Preallocated capacities; unset = sized from the timetable. Running out of
-// et task slots only slows a round down; a full stop bag, bag pool or
-// breadcrumb arena (or the sequential scan's route bag) fails the search, since
-// it would be lossy.
 struct gpu_mcraptor_limits {
-  std::uint32_t et_tasks_{kMcEtTaskMax};
+  std::optional<std::uint32_t> et_tasks_{};
+  std::optional<std::uint32_t> boardings_{};
   std::optional<std::uint32_t> bag_pool_blocks_{};
   std::optional<std::uint32_t> breadcrumbs_{};
 };
 
-// scope as mcraptor_supported(); one state serves every criteria set
-// (raptor_search<Criteria>)
 struct gpu_mcraptor_state {
   explicit gpu_mcraptor_state(gpu_timetable const&,
                               gpu_mcraptor_limits const& = {});

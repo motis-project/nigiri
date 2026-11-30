@@ -51,7 +51,7 @@ void add_offset_legs(timetable const& tt,
   add_offset_leg(true);
   add_offset_leg(false);
 
-  // the start footpath that seeded round 0, cf. CPU find_start_footpath
+  // the start footpath into round 0, cf. CPU find_start_footpath
   if (q.start_match_mode_ != location_match_mode::kIntermodal) {
     auto const search_start_l =
         is_fwd ? j.legs_.front().from_ : j.legs_.back().to_;
