@@ -22,14 +22,16 @@ template <typename V, typename Order>
 V permute(V const& v, Order const& order) {
   auto p = V{};
   if constexpr (requires { v.bucket_starts_; }) {  // vecvec
-    auto n = 0UL;
+    using data_size_t = typename decltype(p.data_)::size_type;
+    using index_size_t = typename decltype(p.bucket_starts_)::size_type;
+    auto n = data_size_t{0U};
     for (auto const i : order) {
-      n += v[i].size();
+      n += static_cast<data_size_t>(v[i].size());
     }
-    p.bucket_starts_.reserve(order.size() + 1U);
+    p.bucket_starts_.reserve(static_cast<index_size_t>(order.size() + 1U));
     p.data_.reserve(n);
   } else {
-    p.reserve(order.size());
+    p.reserve(static_cast<typename V::size_type>(order.size()));
   }
   for (auto const i : order) {
     p.emplace_back(v[i]);
