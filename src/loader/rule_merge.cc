@@ -19,13 +19,13 @@
 namespace nigiri::loader {
 
 void add_same_stops(timetable const& tt,
-                    same_stops_t& same,
+                    same_stops_t& same_stops,
                     route_idx_t const a,
                     route_idx_t const b) {
   auto const& parents = tt.locations_.parents_;
   auto const add = [&](location_idx_t const l, location_idx_t const m) {
     if (l != location_idx_t::invalid()) {
-      auto& v = same[l];
+      auto& v = same_stops[l];
       if (utl::find(v, m) == end(v)) {
         v.push_back(m);
       }
@@ -45,20 +45,20 @@ void add_same_stops(timetable const& tt,
   }
 }
 
-std::span<location_idx_t const> same_as(same_stops_t const& same,
+std::span<location_idx_t const> same_as(same_stops_t const& same_stops,
                                         location_idx_t const l) {
-  auto const it = same.find(l);
-  return it == end(same) ? std::span<location_idx_t const>{}
-                         : std::span{it->second};
+  auto const it = same_stops.find(l);
+  return it == end(same_stops) ? std::span<location_idx_t const>{}
+                               : std::span{it->second};
 }
 
 void copy_rules(timetable const& tt,
-                copied_rules_t& copied,
+                copied_rules_t& copied_rules,
                 transport_idx_t const from,
                 transport_idx_t const to) {
   auto own = std::vector<trip_rules>{};
   get_transport_rules(tt, from, own);
-  auto const copied_from = utl::lookup(copied, from);
+  auto const copied_from = utl::lookup(copied_rules, from);
   if (!copied_from &&
       utl::all_of(own, [](trip_rules const& x) { return x.empty(); })) {
     return;
@@ -85,21 +85,21 @@ void copy_rules(timetable const& tt,
 
   // Duplicates that keep days of their own pass copied rules on in circles:
   // each transport holds every rule once.
-  auto& v = copied[to];
+  auto& v = copied_rules[to];
   utl::concat(v, rules);
   utl::erase_duplicates(v);
 }
 
 void write_merged_rules(timetable& tt,
-                        same_stops_t const& same,
-                        copied_rules_t const& copied) {
+                        same_stops_t const& same_stops,
+                        copied_rules_t const& copied_rules) {
   auto& tr = tt.transfer_rules_;
 
   // rule -> survivor trips
   auto copied_to =
       std::vector<std::pair<transfer_rule_side_idx,
                             std::pair<trip_idx_t, location_idx_t>>>{};
-  for (auto const& [t, rules] : copied) {
+  for (auto const& [t, rules] : copied_rules) {
     auto const fr = rt::frun::from_t(tt, nullptr, {t, day_idx_t{0U}});
     for (auto const& [r, i] : rules) {
       auto const stp = fr[i];
@@ -119,7 +119,7 @@ void write_merged_rules(timetable& tt,
     if (r.trip(x.ev_type()) == trip_idx_t::invalid()) {
       // route qualified rules r@s
       // unqualified rules *@s
-      utl::concat(v, same_as(same, s));
+      utl::concat(v, same_as(same_stops, s));
     }
     for (auto const& [trip, l] : values_of(copied_to, x)) {
       // merged trip t'@l - unless the rule applies there (station of l)

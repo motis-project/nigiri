@@ -1085,3 +1085,60 @@ TEST(loader, merge_copies_route_rule_for_transfer_time) {
   ASSERT_NE(nullptr, walk);
   EXPECT_EQ(duration_t{10}, walk->duration());
 }
+
+// The same trip T<i> in feed i, at slightly shifted stops, on the days
+// [day, day + n_days).
+mem_dir same_trip_feed(unsigned const i,
+                       unsigned const day,
+                       unsigned const n_days) {
+  auto const a = fmt::format("A{}", i);
+  auto const b = fmt::format("B{}", i);
+  auto const trip = fmt::format("T{}", i);
+  auto const d = 0.0001 * i;
+  return mem_dir::read(test::feed(
+      {{a, 50.0, 6.0 + d}, {b, 50.0, 6.5 + d}},
+      {{trip, "R", {{a, "09:00"}, {b, "09:20"}}, {}, day, n_days}}, ""));
+}
+
+timetable load_same_trip(mem_dir const& f0,
+                         mem_dir const& f1,
+                         mem_dir const& f2) {
+  return loader::load(
+      std::vector<loader::dir_source>{{f0, {}}, {f1, {}}, {f2, {}}},
+      {test::kDay, test::kDay + date::days{3}},
+      {.merge_dupes_intra_src_ = true, .merge_dupes_inter_src_ = true});
+}
+
+// Whether a realtime update for T<i> on the day finds a transport.
+bool resolves(timetable const& tt, unsigned const i, unsigned const day) {
+  auto td = transit_realtime::TripDescriptor();
+  *td.mutable_trip_id() = fmt::format("T{}", i);
+  return rt::gtfsrt_resolve_run(test::kDay + date::days{day}, tt, nullptr,
+                                source_idx_t{i}, td)
+      .first.valid();
+}
+
+// T0 merged into T1, then T1 into T2: T0 moves on to T2.
+TEST(loader, merge_chain_moves_trips_to_survivor) {
+  auto const f0 = same_trip_feed(0U, 0U, 1U);
+  auto const f1 = same_trip_feed(1U, 0U, 1U);
+  auto const f2 = same_trip_feed(2U, 0U, 1U);
+  auto const tt = load_same_trip(f0, f1, f2);
+  EXPECT_TRUE(resolves(tt, 0U, 0U));
+  EXPECT_TRUE(resolves(tt, 1U, 0U));
+  EXPECT_TRUE(resolves(tt, 2U, 0U));
+}
+
+// T0 (day 1) merged into T1 (days 0-1), then T1 and T2 (days 1-2) share
+// day 1: T0 follows day 1 too.
+TEST(loader, merge_overlap_moves_merged_trips) {
+  auto const f0 = same_trip_feed(0U, 1U, 1U);
+  auto const f1 = same_trip_feed(1U, 0U, 2U);
+  auto const f2 = same_trip_feed(2U, 1U, 2U);
+  auto const tt = load_same_trip(f0, f1, f2);
+  EXPECT_TRUE(resolves(tt, 0U, 1U));
+  EXPECT_TRUE(resolves(tt, 1U, 0U));
+  EXPECT_TRUE(resolves(tt, 1U, 1U));
+  EXPECT_TRUE(resolves(tt, 2U, 1U));
+  EXPECT_TRUE(resolves(tt, 2U, 2U));
+}
