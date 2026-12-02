@@ -9,10 +9,8 @@
 
 #include "utl/parallel_for.h"
 
-#include "nigiri/loader/apply_transfer_rules.h"
 #include "nigiri/loader/import_context.h"
 #include "nigiri/loader/link_nearby_stations.h"
-#include "nigiri/loader/merge_duplicates.h"
 #include "nigiri/common/dial.h"
 #include "nigiri/constants.h"
 #include "nigiri/logging.h"
@@ -121,27 +119,17 @@ void add_transitive_walks(timetable const& tt,
   }
 }
 
-void build_footpaths(timetable& tt,
-                     import_context& ctx,
-                     finalize_options const& opt,
-                     shapes_storage* shapes) {
+mutable_fws_multimap<location_idx_t, footpath> build_footpaths(
+    timetable& tt, import_context& ctx, finalize_options const& opt) {
   auto walks = mutable_fws_multimap<location_idx_t, footpath>{};
   walks[location_idx_t{tt.n_locations() - 1U}];  // resize
-  link_nearby_stations(tt, ctx, walks);  // the equivalences
-  if (!opt.compute_walks_) {
+  link_nearby_stations(tt, ctx, walks);
+  if (opt.compute_walks_) {
+    opt.compute_walks_(tt, walks);
+  } else {
     auto const timer = scoped_timer{"loader.footpath.beelines"};
     add_equivalence_footpaths(tt, ctx, walks, opt.max_footpath_length_);
     add_transitive_walks(tt, walks, opt.max_footpath_length_);
-  }
-
-  if (opt.merge_dupes_intra_src_ || opt.merge_dupes_inter_src_) {
-    merge_duplicates(tt, ctx, opt.merge_threshold_, opt.merge_dupes_intra_src_,
-                     opt.merge_dupes_inter_src_, opt.merge_stats_dir_,
-                     opt.src_tags_);
-  }
-
-  if (opt.compute_walks_) {
-    opt.compute_walks_(tt, walks);
   }
 
   // Then transfer times.
@@ -154,8 +142,7 @@ void build_footpaths(timetable& tt,
     }
   }
 
-  // Then transfer rules.
-  apply_transfer_rules(tt, ctx, shapes, walks);
+  return walks;
 }
 
 }  // namespace nigiri::loader

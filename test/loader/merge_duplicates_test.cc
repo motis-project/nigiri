@@ -173,6 +173,11 @@ TEST(loader, merge_intra_src) {
 
   finalize(tt, ctx, true, false);
 
+  // merged duplicates are dropped, not left inactive
+  for (auto t = transport_idx_t{0U}; t != tt.next_transport_idx(); ++t) {
+    EXPECT_NE(kEmptyBitfieldIdx, tt.transport_traffic_days_[t]);
+  }
+
   for (auto a = transport_idx_t{0U}; a != tt.next_transport_idx(); ++a) {
     for (auto b = transport_idx_t{0U}; b != tt.next_transport_idx(); ++b) {
       if (a != b) {
@@ -374,13 +379,14 @@ TEST(loader, merge_inter_src) {
   ASSERT_TRUE(!tt.bitfields_.empty() &&
               tt.bitfields_[bitfield_idx_t{0U}].none());
 
-  // {0}: the second feed's transport days. Feeds and routes only: merging
-  // duplicates does not touch the footpaths.
+  // {0}: the second feed's transport days, {1}: routes (merging drops the
+  // route left without transports). Feeds and routes only: merging duplicates
+  // does not touch the footpaths.
   constexpr auto const kMetricTemplate = std::string_view{
       R"({{"feeds":[)"
       R"({{"idx":0,"firstDay":"2024-08-14","lastDay":"2024-12-13","noLocations":16,"noTrips":1,"transportsXDays":102}},)"
       R"({{"idx":1,"firstDay":"2024-08-14","lastDay":"2024-12-13","noLocations":16,"noTrips":1,"transportsXDays":{0}}})"
-      R"(],"noRoutes":2,"profiles":[]}})"};
+      R"(],"noRoutes":{1},"profiles":[]}})"};
   auto const metrics = [](timetable const& x) {
     auto m = get_metrics(x);
     m.profiles_ = {};
@@ -391,10 +397,10 @@ TEST(loader, merge_inter_src) {
   auto unmerged_ctx = loader::import_context{unmerged};
   load(unmerged, unmerged_ctx);
   finalize(unmerged, unmerged_ctx, false, false);
-  EXPECT_EQ(fmt::format(kMetricTemplate, 86), metrics(unmerged));
+  EXPECT_EQ(fmt::format(kMetricTemplate, 86, 2), metrics(unmerged));
   finalize(tt, ctx, false, true);
   // With duplicates removed; With transfers on Thursdays for both trips
-  EXPECT_EQ(fmt::format(kMetricTemplate, 102), metrics(tt));
+  EXPECT_EQ(fmt::format(kMetricTemplate, 102, 1), metrics(tt));
 
   for (auto a = transport_idx_t{0U}; a != tt.next_transport_idx(); ++a) {
     for (auto b = transport_idx_t{0U}; b != tt.next_transport_idx(); ++b) {
@@ -909,28 +915,52 @@ TEST(loader, merge_stats_json) {
 }
 
 TEST(loader, merge_intra_src_attrs_differ) {
-  auto const n_merged = [](std::string_view const bikes_b,
-                           std::string_view const pickup_b) {
-    auto const tt = loader::load(
-        attr_split_files(bikes_b, pickup_b),
-        {2024_y / September / 1, 2024_y / September / 6},
-        {.merge_dupes_intra_src_ = true, .merge_dupes_inter_src_ = false});
-
-    auto n = 0U;
-    for (auto t = transport_idx_t{0U}; t != tt.next_transport_idx(); ++t) {
-      if (tt.bitfields_[tt.transport_traffic_days_[t]].none()) {
-        ++n;
-      }
-    }
-    return n;
+  // merged transports are dropped
+  auto const n_transports = [](std::string_view const bikes_b,
+                               std::string_view const pickup_b) {
+    return loader::load(attr_split_files(bikes_b, pickup_b),
+                        {2024_y / September / 1, 2024_y / September / 6},
+                        {.merge_dupes_intra_src_ = true,
+                         .merge_dupes_inter_src_ = false})
+        .transport_traffic_days_.size();
   };
 
   // control: identical attributes -> merged
-  EXPECT_EQ(1U, n_merged("0", "0"));
+  EXPECT_EQ(1U, n_transports("0", "0"));
 
   // bikes_allowed / pickup_type differ -> kept apart
-  EXPECT_EQ(0U, n_merged("1", "0"));
-  EXPECT_EQ(0U, n_merged("0", "1"));
+  EXPECT_EQ(2U, n_transports("1", "0"));
+  EXPECT_EQ(2U, n_transports("0", "1"));
+}
+
+TEST(loader, merge_identical_on_other_days) {
+  // T1 and T2: same times on different days (a trip per date), T3 later
+  auto const tt = loader::load(
+      mem_dir::read(
+          test::feed({{"A", 50.0, 6.0}, {"B", 50.0, 6.5}},
+                     {{"T1", "R", {{"A", "09:00"}, {"B", "09:20"}}},
+                      {"T2", "R", {{"A", "09:00"}, {"B", "09:20"}}, {}, 1U},
+                      {"T3", "R", {{"A", "10:00"}, {"B", "10:20"}}, {}, 1U}},
+                     "")),
+      {test::kDay, test::kDay + date::days{2}},
+      {.merge_dupes_intra_src_ = true, .merge_dupes_inter_src_ = false});
+
+  // T1 + T2 -> one transport running on both days, T3 stays; the absorbed
+  // transport is dropped
+  ASSERT_EQ(2U, tt.transport_traffic_days_.size());
+
+  auto td = transit_realtime::TripDescriptor();
+  auto const resolve = [&](char const* id, date::sys_days const day) {
+    *td.mutable_trip_id() = id;
+    return rt::gtfsrt_resolve_run(day, tt, nullptr, source_idx_t{0}, td).first;
+  };
+  auto const t1 = resolve("T1", test::kDay);
+  auto const t2 = resolve("T2", test::kDay + date::days{1});
+  auto const t3 = resolve("T3", test::kDay + date::days{1});
+  ASSERT_TRUE(t1.valid() && t2.valid() && t3.valid());
+  EXPECT_EQ(t1.t_.t_idx_, t2.t_.t_idx_);
+  EXPECT_NE(t1.t_.day_, t2.t_.day_);
+  EXPECT_NE(t2.t_.t_idx_, t3.t_.t_idx_);
 }
 
 // Transfer rules hang on the transport's own trips: the duplicate dropped on
