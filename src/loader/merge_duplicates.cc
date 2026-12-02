@@ -19,6 +19,7 @@
 #include "geo/point_rtree.h"
 
 #include "nigiri/loader/import_context.h"
+#include "nigiri/loader/rule_merge.h"
 #include "nigiri/logging.h"
 #include "nigiri/timetable.h"
 
@@ -144,13 +145,15 @@ void count_overlap(timetable const& tt,
   stats.src_overlap_.add(sb, sa, b);
 }
 
-void merge_route_pair(timetable& tt,
+// Returns whether there are duplicates.
+bool merge_route_pair(timetable& tt,
                       import_context& ctx,
                       route_idx_t const a_route,
                       route_idx_t const b_route,
                       stop_idx_t const n_stops,
                       duration_t const threshold,
                       vector_map<transport_idx_t, bitfield_idx_t> const& before,
+                      copied_rules_t& copied,
                       merge_stats& stats) {
   auto const budget = static_cast<int>(2U * (n_stops - 1U)) * threshold.count();
   auto const a_range = tt.route_transport_ranges_[a_route];
@@ -159,6 +162,7 @@ void merge_route_pair(timetable& tt,
   auto const b_dep = get_stop_times(tt, ctx, b_route, 0U, event_type::kDep);
   auto const is_reflexive = a_route == b_route;
 
+  auto has_duplicates = false;
   auto b_first = std::size_t{0U};
   for (auto ai = std::size_t{0U}; ai != a_dep.size(); ++ai) {
     auto const t_a = a_dep[ai].count();
@@ -186,6 +190,7 @@ void merge_route_pair(timetable& tt,
       }
 
       count_overlap(tt, a_t, b_t, stats);
+      has_duplicates = true;
 
       // Merging itself has to respect what is left.
       if (!(tt.bitfields_[tt.transport_traffic_days_[a_t]] &
@@ -194,6 +199,14 @@ void merge_route_pair(timetable& tt,
         continue;
       }
 
+      // Transfer rules hang on the transport's own trips (not on the trips
+      // pointed to it): the one dropped on the shared days copies its rules
+      // to the one keeping them (merge: B, unless only A has days of its own).
+      auto const& days_a = tt.bitfields_[tt.transport_traffic_days_[a_t]];
+      auto const& days_b = tt.bitfields_[tt.transport_traffic_days_[b_t]];
+      auto const a_keeps =
+          (days_a & ~days_b).any() && (days_b & ~days_a).none();
+      copy_rules(tt, copied, a_keeps ? b_t : a_t, a_keeps ? a_t : b_t);
       auto const absorbed = merge(tt, ctx, a_t, b_t);
 
       ++stats.n_merges_;
@@ -205,6 +218,7 @@ void merge_route_pair(timetable& tt,
       }
     }
   }
+  return has_duplicates;
 }
 
 void merge_duplicates(timetable& tt,
@@ -375,6 +389,8 @@ void merge_duplicates(timetable& tt,
                                     &route_start::root_);
   };
 
+  auto same = same_stops_t{};
+  auto copied = copied_rules_t{};
   auto const merge_root_pair = [&](location_idx_t const a_root,
                                    location_idx_t const b_root) {
     auto const b_routes = routes_of(b_root);
@@ -410,8 +426,10 @@ void merge_duplicates(timetable& tt,
         auto const threshold = std::min(
             clasz_threshold[static_cast<unsigned>(tt.route_clasz_[a_route])],
             clasz_threshold[static_cast<unsigned>(tt.route_clasz_[b_route])]);
-        merge_route_pair(tt, ctx, a_route, b_route, a.n_stops_, threshold,
-                         traffic_days_before, stats);
+        if (merge_route_pair(tt, ctx, a_route, b_route, a.n_stops_, threshold,
+                             traffic_days_before, copied, stats)) {
+          add_same_stops(tt, same, a_route, b_route);
+        }
       }
     }
   };
@@ -429,6 +447,13 @@ void merge_duplicates(timetable& tt,
       }
     }
   }
+
+  auto const n_rules = tt.transfer_rules_.rules_.size();
+  write_merged_rules(tt, same, copied);
+
+  log(log_lvl::info, "loader.merge_duplicates",
+      "{} -> {} transfer rules (copies at the same stops)", n_rules,
+      tt.transfer_rules_.rules_.size());
 
   stats.provider_overlap_.finish(stats.provider_n_transports_.size());
   stats.src_overlap_.finish(stats.src_n_transports_.size());

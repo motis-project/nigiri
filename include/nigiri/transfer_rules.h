@@ -162,17 +162,18 @@ void get_stop_signature(timetable const&,
                         location_idx_t base,
                         signature_t&);
 
-struct section_rules {
-  bool empty() const { return trips_.empty() && routes_.empty(); }
+// The rules of a trip: its own and the ones of its route.
+struct trip_rules {
+  bool empty() const { return trip_.empty() && route_.empty(); }
 
-  std::span<qualified_side<trip_idx_t> const> trips_;
-  std::span<qualified_side<pair<source_idx_t, route_id_idx_t>> const> routes_;
+  std::span<qualified_side<trip_idx_t> const> trip_;
+  std::span<qualified_side<pair<source_idx_t, route_id_idx_t>> const> route_;
 };
 
-section_rules get_section_rules(timetable const&, merged_trips_idx_t);
+trip_rules get_trip_rules(timetable const&, trip_idx_t);
 
 void add_stop_rules(timetable const&,
-                    section_rules const&,
+                    trip_rules const&,
                     event_type,
                     location_idx_t base,
                     signature_t&);

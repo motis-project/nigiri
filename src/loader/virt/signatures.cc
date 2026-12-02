@@ -48,7 +48,7 @@ signatures get_signatures(timetable const& tt) {
       0U, sig_hash{&sigs}, sig_equals{&sigs}};
 
   auto sig = signature_t{};
-  auto rules = std::vector<section_rules>{};
+  auto rules = std::vector<trip_rules>{};
   auto route_sigs = std::vector<std::vector<signature_idx_t>>{};
 
   for (auto r = route_idx_t{0U}; r != tt.n_routes(); ++r) {
@@ -61,7 +61,7 @@ signatures get_signatures(timetable const& tt) {
       auto const sections = tt.transport_to_trip_section_[t];
       rules.clear();
       for (auto const s : sections) {
-        rules.push_back(get_section_rules(tt, s));
+        rules.push_back(get_trip_rules(tt, tt.merged_trips_[s].front()));
       }
       if (route_sigs.empty() &&
           utl::all_of(rules, [](auto&& x) { return x.empty(); })) {

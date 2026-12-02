@@ -27,16 +27,14 @@ bool has_transfer_rules(timetable const& tt, transport_idx_t const t) {
   });
 }
 
-section_rules get_section_rules(timetable const& tt,
-                                merged_trips_idx_t const section) {
+trip_rules get_trip_rules(timetable const& tt, trip_idx_t const trip) {
   auto const& tr = tt.transfer_rules_;
-  auto const trip = tt.merged_trips_[section].front();
-  return {.trips_ = rules_of(tr.trip_rules_, trip),
-          .routes_ = rules_of(tr.route_rules_, route_id_of(tt, trip))};
+  return {.trip_ = rules_of(tr.trip_rules_, trip),
+          .route_ = rules_of(tr.route_rules_, route_id_of(tt, trip))};
 }
 
 void add_stop_rules(timetable const& tt,
-                    section_rules const& section,
+                    trip_rules const& rules,
                     event_type const ev,
                     location_idx_t const base,
                     signature_t& sig) {
@@ -49,10 +47,10 @@ void add_stop_rules(timetable const& tt,
       sig.push_back(s);
     }
   };
-  for (auto const s : rules_at(section.trips_, root)) {
+  for (auto const s : rules_at(rules.trip_, root)) {
     add(s);
   }
-  for (auto const s : rules_at(section.routes_, root)) {
+  for (auto const s : rules_at(rules.route_, root)) {
     add(s);
   }
 }
@@ -66,7 +64,8 @@ void get_stop_signature(timetable const& tt,
   auto const stp = stop{seq[i]};
   auto const sections = tt.transport_to_trip_section_[t];
   auto const rules = [&](unsigned const k) {
-    return get_section_rules(tt, sections[sections.size() == 1U ? 0U : k]);
+    return get_trip_rules(
+        tt, tt.merged_trips_[sections[sections.size() == 1U ? 0U : k]].front());
   };
   sig.clear();
   if (i != 0U && stp.out_allowed()) {
