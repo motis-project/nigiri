@@ -58,24 +58,53 @@ bool is_duplicate(timetable const& tt,
   return true;
 }
 
-void repoint_trips(timetable& tt,
-                   import_context& ctx,
-                   transport_idx_t const from,
-                   transport_idx_t const to) {
-  for (auto const merged_trips_idx : tt.transport_to_trip_section_[from]) {
+// Needed for transitive merges:
+// (A, B) -> A survives => (A, B) point to A
+// (A, C) -> C survives => (A, B, C) point to C (-> remember previously merged!)
+using repointed_trips_t = hash_map<transport_idx_t, std::vector<trip_idx_t>>;
+
+template <typename Fn>
+void for_each_trip(timetable const& tt,
+                   repointed_trips_t const& moved_trips,
+                   transport_idx_t const t,
+                   Fn&& fn) {
+  // it's own trips from the feed
+  for (auto const merged_trips_idx : tt.transport_to_trip_section_[t]) {
     for (auto const trp : tt.merged_trips_[merged_trips_idx]) {
-      for (auto& [t, range] : ctx.trip_transport_ranges_[trp]) {
-        if (t == from) {
-          t = to;
-        }
-      }
+      fn(trp);
+    }
+  }
+
+  // repointed trips from previous merges
+  if (auto const it = moved_trips.find(t); it != end(moved_trips)) {
+    for (auto const trp : it->second) {
+      fn(trp);
     }
   }
 }
 
+void repoint_trips(timetable const& tt,
+                   import_context& ctx,
+                   repointed_trips_t& moved_trips,
+                   transport_idx_t const from,
+                   transport_idx_t const to) {
+  auto& to_trips =
+      moved_trips[to];  // insert first: inserting moves the entries
+  for_each_trip(tt, moved_trips, from, [&](trip_idx_t const trp) {
+    for (auto& [t, range] : ctx.trip_transport_ranges_[trp]) {
+      if (t == from) {
+        t = to;
+      }
+    }
+    to_trips.push_back(trp);
+  });
+  moved_trips.erase(from);
+}
+
 transport_idx_t merge(timetable& tt,
                       import_context& ctx,
-                      copied_rules_t& copied,
+                      copied_rules_t& copied_rules,
+                      repointed_trips_t& moved_trips,
                       transport_idx_t const a,
                       transport_idx_t const b) {
   auto const& bf_a = tt.bitfields_[tt.transport_traffic_days_[a]];
@@ -88,46 +117,46 @@ transport_idx_t merge(timetable& tt,
 
   // CASE (1): A is subset of B => A disappears
   if (rest_a.none()) {
-    copy_rules(tt, copied, a, b);
+    copy_rules(tt, copied_rules, a, b);
     tt.transport_traffic_days_[a] = kEmptyBitfieldIdx;
-    repoint_trips(tt, ctx, a, b);
+    repoint_trips(tt, ctx, moved_trips, a, b);
     return a;
   }
 
   // CASE (2): B is subset of A => B disappears
   if (rest_b.none()) {
-    copy_rules(tt, copied, b, a);
+    copy_rules(tt, copied_rules, b, a);
     tt.transport_traffic_days_[b] = kEmptyBitfieldIdx;
-    repoint_trips(tt, ctx, b, a);
+    repoint_trips(tt, ctx, moved_trips, b, a);
     return b;
   }
 
   // CASE (3): Both trips survive (not 100% the same or subset relation)
   // => 3.1 Remove intersection from A (-> B now represents A for common days)
   // => 3.2 Point A's trip transport ranges to B
-  copy_rules(tt, copied, a, b);
+  copy_rules(tt, copied_rules, a, b);
 
   // Remove intersection from A.
   tt.transport_traffic_days_[a] = register_bitfield(tt, ctx, rest_a);
 
   // Collect A's trips.
   auto a_trips = std::vector<std::pair<trip_idx_t, interval<stop_idx_t>>>{};
-  for (auto const merged_trips_idx : tt.transport_to_trip_section_[a]) {
-    for (auto const a_trp : tt.merged_trips_[merged_trips_idx]) {
-      for (auto const& [t, a_stop_range] : ctx.trip_transport_ranges_[a_trp]) {
-        if (t == a) {
-          a_trips.emplace_back(a_trp, a_stop_range);
-        }
+  for_each_trip(tt, moved_trips, a, [&](trip_idx_t const a_trp) {
+    for (auto const& [t, a_stop_range] : ctx.trip_transport_ranges_[a_trp]) {
+      if (t == a) {
+        a_trips.emplace_back(a_trp, a_stop_range);
       }
     }
-  }
+  });
 
   // Point A's trips to B.
   auto const has_b = [&](transport_range_t const& r) { return r.first == b; };
+  auto& b_trips = moved_trips[b];
   for (auto const& [a_trp, a_stop_range] : a_trips) {
     auto ranges = ctx.trip_transport_ranges_[a_trp];
     if (utl::none_of(ranges, has_b)) {
       ranges.push_back(transport_range_t{b, a_stop_range});
+      b_trips.push_back(a_trp);
     }
   }
 
@@ -157,7 +186,8 @@ bool merge_route_pair(timetable& tt,
                       stop_idx_t const n_stops,
                       duration_t const threshold,
                       vector_map<transport_idx_t, bitfield_idx_t> const& before,
-                      copied_rules_t& copied,
+                      copied_rules_t& copied_rules,
+                      repointed_trips_t& moved_trips,
                       merge_stats& stats) {
   auto const budget = static_cast<int>(2U * (n_stops - 1U)) * threshold.count();
   auto const a_range = tt.route_transport_ranges_[a_route];
@@ -203,7 +233,7 @@ bool merge_route_pair(timetable& tt,
         continue;
       }
 
-      auto const absorbed = merge(tt, ctx, copied, a_t, b_t);
+      auto const absorbed = merge(tt, ctx, copied_rules, moved_trips, a_t, b_t);
 
       ++stats.n_merges_;
       if (absorbed != transport_idx_t::invalid()) {
@@ -385,8 +415,9 @@ void merge_duplicates(timetable& tt,
                                     &route_start::root_);
   };
 
-  auto same = same_stops_t{};
-  auto copied = copied_rules_t{};
+  auto same_stops = same_stops_t{};
+  auto copied_rules = copied_rules_t{};
+  auto moved_trips = repointed_trips_t{};
   auto const merge_root_pair = [&](location_idx_t const a_root,
                                    location_idx_t const b_root) {
     auto const b_routes = routes_of(b_root);
@@ -423,8 +454,9 @@ void merge_duplicates(timetable& tt,
             clasz_threshold[static_cast<unsigned>(tt.route_clasz_[a_route])],
             clasz_threshold[static_cast<unsigned>(tt.route_clasz_[b_route])]);
         if (merge_route_pair(tt, ctx, a_route, b_route, a.n_stops_, threshold,
-                             traffic_days_before, copied, stats)) {
-          add_same_stops(tt, same, a_route, b_route);
+                             traffic_days_before, copied_rules, moved_trips,
+                             stats)) {
+          add_same_stops(tt, same_stops, a_route, b_route);
         }
       }
     }
@@ -445,7 +477,7 @@ void merge_duplicates(timetable& tt,
   }
 
   auto const n_rules = tt.transfer_rules_.rules_.size();
-  write_merged_rules(tt, same, copied);
+  write_merged_rules(tt, same_stops, copied_rules);
 
   log(log_lvl::info, "loader.merge_duplicates",
       "{} -> {} transfer rules (copies at the same stops)", n_rules,
