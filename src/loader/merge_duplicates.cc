@@ -94,12 +94,18 @@ void repoint_trips(timetable const& tt,
   auto& to_trips =
       moved_trips[to];  // insert first: inserting moves the entries
   for_each_trip(tt, moved_trips, from, [&](trip_idx_t const trp) {
+    // Pointing to `to` already: in its own or moved trips (no duplicates).
+    auto const known =
+        utl::any_of(ctx.trip_transport_ranges_[trp],
+                    [&](auto const& r) { return r.first == to; });
     for (auto& [t, range] : ctx.trip_transport_ranges_[trp]) {
       if (t == from) {
         t = to;
       }
     }
-    to_trips.push_back(trp);
+    if (!known) {
+      to_trips.push_back(trp);
+    }
   });
   moved_trips.erase(from);
 }
