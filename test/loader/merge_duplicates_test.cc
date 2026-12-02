@@ -935,15 +935,17 @@ TEST(loader, merge_intra_src_attrs_differ) {
 
 TEST(loader, merge_identical_on_other_days) {
   // T1 and T2: same times on different days (a trip per date), T3 later
-  auto const tt = loader::load(
-      mem_dir::read(
-          test::feed({{"A", 50.0, 6.0}, {"B", 50.0, 6.5}},
-                     {{"T1", "R", {{"A", "09:00"}, {"B", "09:20"}}},
-                      {"T2", "R", {{"A", "09:00"}, {"B", "09:20"}}, {}, 1U},
-                      {"T3", "R", {{"A", "10:00"}, {"B", "10:20"}}, {}, 1U}},
-                     "")),
-      {test::kDay, test::kDay + date::days{2}},
-      {.merge_dupes_intra_src_ = true, .merge_dupes_inter_src_ = false});
+  auto const tt =
+      loader::load(mem_dir::read(test::feed(
+                       {{"A", 50.0, 6.0}, {"B", 50.0, 6.5}},
+                       {{"T1", "R", {{"A", "09:00"}, {"B", "09:20"}}},
+                        {"T2", "R", {{"A", "09:00"}, {"B", "09:20"}}, {}, 1U},
+                        {"T3", "R", {{"A", "10:00"}, {"B", "10:20"}}, {}, 1U}},
+                       "")),
+                   {test::kDay, test::kDay + date::days{2}},
+                   {.merge_dupes_intra_src_ = true,
+                    .merge_dupes_inter_src_ = false,
+                    .merge_identical_ = true});
 
   // T1 + T2 -> one transport running on both days, T3 stays; the absorbed
   // transport is dropped

@@ -30,6 +30,7 @@ void merge_duplicates(timetable&,
                       merge_threshold_t const&,
                       bool intra_src,
                       bool inter_src,
+                      bool identical,
                       std::filesystem::path const& stats_dir,
                       vector_map<source_idx_t, std::string> const& src_tags);
 

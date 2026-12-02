@@ -386,6 +386,7 @@ void merge_duplicates(timetable& tt,
                       merge_threshold_t const& clasz_threshold,
                       bool const intra_src,
                       bool const inter_src,
+                      bool const identical,
                       std::filesystem::path const& stats_dir,
                       vector_map<source_idx_t, std::string> const& src_tags) {
   auto stats = merge_stats{tt};
@@ -617,7 +618,7 @@ void merge_duplicates(timetable& tt,
       "{} -> {} transfer rules (copies at the same stops)", n_rules,
       tt.transfer_rules_.rules_.size());
 
-  if (intra_src) {
+  if (identical) {
     log(log_lvl::info, "loader.merge_identical",
         "{} transports merged into an identical one on other days",
         merge_identical_transports(tt, ctx, moved_trips));
