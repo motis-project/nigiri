@@ -9,10 +9,6 @@
 #include "nigiri/td_footpath.h"
 #include "nigiri/timetable.h"
 
-namespace nigiri {
-struct shapes_storage;
-}
-
 namespace nigiri::loader {
 
 struct finalize_options {
@@ -27,9 +23,8 @@ struct finalize_options {
       compute_walks_{};
 };
 
-void build_footpaths(timetable& tt,
-                     import_context&,
-                     finalize_options const&,
-                     shapes_storage* = nullptr);
+// walks between stops incl. transfer times
+mutable_fws_multimap<location_idx_t, footpath> build_footpaths(
+    timetable&, import_context&, finalize_options const&);
 
 }  // namespace nigiri::loader

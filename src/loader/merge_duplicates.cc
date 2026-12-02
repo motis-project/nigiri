@@ -6,8 +6,10 @@
 #include <cmath>
 #include <algorithm>
 #include <filesystem>
+#include <optional>
 #include <ranges>
 #include <span>
+#include <tuple>
 #include <vector>
 
 #include "utl/equal_ranges_linear.h"
@@ -20,6 +22,7 @@
 
 #include "nigiri/loader/import_context.h"
 #include "nigiri/loader/rule_merge.h"
+#include "nigiri/loader/virt/rewrite_routes.h"
 #include "nigiri/logging.h"
 #include "nigiri/timetable.h"
 
@@ -101,6 +104,108 @@ void repoint_trips(timetable const& tt,
   moved_trips.erase(from);
 }
 
+// `from` disappears: `to` takes over its days and its trips.
+void absorb(timetable& tt,
+            import_context& ctx,
+            repointed_trips_t& moved_trips,
+            transport_idx_t const from,
+            transport_idx_t const to) {
+  auto const days = tt.bitfields_[tt.transport_traffic_days_[to]] |
+                    tt.bitfields_[tt.transport_traffic_days_[from]];
+  tt.transport_traffic_days_[to] = register_bitfield(tt, ctx, days);
+  tt.transport_traffic_days_[from] = kEmptyBitfieldIdx;
+  repoint_trips(tt, ctx, moved_trips, from, to);
+}
+
+// Merge identical transports with identical trips.
+// Those are not duplicates but still redundant and can be merged.
+// -> all trip_id point to the merged transport
+unsigned merge_identical_transports(timetable& tt,
+                                    import_context& ctx,
+                                    repointed_trips_t& moved_trips) {
+  auto has_transfer_rule = bitvec_map<trip_idx_t>{};
+  has_transfer_rule.resize(tt.n_trips());
+  for (auto const& s : tt.transfer_rules_.trip_rules_) {
+    has_transfer_rule.set(s.qualifier_);
+  }
+
+  auto const mergeable_trip =
+      [&](transport_idx_t const t) -> std::optional<trip_idx_t> {
+    auto const sections = tt.transport_to_trip_section_[t];
+    if (tt.transport_traffic_days_[t] == kEmptyBitfieldIdx  // already merged
+        || sections.size() != 1U  // block_id/transfer_type=4/etc.
+    ) {
+      return std::nullopt;
+    }
+    auto const trips = tt.merged_trips_[sections.front()];
+    if (trips.size() != 1U || has_transfer_rule.test(trips.front())) {
+      return std::nullopt;
+    }
+    return trips.front();
+  };
+
+  auto const trip_data = [&](trip_idx_t const x) {
+    return std::tuple{tt.trip_id_src_[x],
+                      tt.trip_route_id_[x],
+                      tt.trip_direction_id_.test(x),
+                      tt.trip_short_names_[x],
+                      tt.trip_display_names_[x],
+                      tt.trip_ticketing_unavailable_.test(x),
+                      tt.trip_ticketing_identifier_[x]};
+  };
+
+  auto const transport_data = [&](transport_idx_t const t) {
+    return std::tuple{tt.transport_first_dep_offset_[t],
+                      tt.transport_section_attributes_[t],
+                      tt.transport_section_providers_.sequence_[t],
+                      tt.transport_section_directions_.sequence_[t]};
+  };
+
+  auto n_merged = 0U;
+  for (auto r = route_idx_t{0U}; r != tt.n_routes(); ++r) {
+    auto const transports = tt.route_transport_ranges_[r];
+    auto const n_stops =
+        static_cast<stop_idx_t>(tt.route_location_seq_[r].size());
+
+    auto const time = [&](transport_idx_t const t, stop_idx_t const i,
+                          event_type const ev) {
+      return get_stop_times(tt, ctx, r, i, ev)[to_idx(t - transports.from_)];
+    };
+
+    auto const same_times = [&](transport_idx_t const a,
+                                transport_idx_t const b) {
+      for (auto i = stop_idx_t{0U}; i != n_stops; ++i) {
+        if ((i != 0U &&
+             time(a, i, event_type::kArr) != time(b, i, event_type::kArr)) ||
+            (i + 1U != n_stops &&
+             time(a, i, event_type::kDep) != time(b, i, event_type::kDep))) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    for (auto const a : transports) {
+      auto const a_trip = mergeable_trip(a);
+      if (!a_trip.has_value()) {
+        continue;
+      }
+
+      for (auto b = a + 1U; b != transports.to_ && same_times(a, b); ++b) {
+        auto const b_trip = mergeable_trip(b);
+        if (b_trip.has_value() &&  //
+            transport_data(a) == transport_data(b) &&
+            trip_data(*a_trip) == trip_data(*b_trip)) {
+          absorb(tt, ctx, moved_trips, b, a);
+          ++n_merged;
+        }
+      }
+    }
+  }
+
+  return n_merged;
+}
+
 transport_idx_t merge(timetable& tt,
                       import_context& ctx,
                       copied_rules_t& copied_rules,
@@ -118,16 +223,14 @@ transport_idx_t merge(timetable& tt,
   // CASE (1): A is subset of B => A disappears
   if (rest_a.none()) {
     copy_rules(tt, copied_rules, a, b);
-    tt.transport_traffic_days_[a] = kEmptyBitfieldIdx;
-    repoint_trips(tt, ctx, moved_trips, a, b);
+    absorb(tt, ctx, moved_trips, a, b);
     return a;
   }
 
   // CASE (2): B is subset of A => B disappears
   if (rest_b.none()) {
     copy_rules(tt, copied_rules, b, a);
-    tt.transport_traffic_days_[b] = kEmptyBitfieldIdx;
-    repoint_trips(tt, ctx, moved_trips, b, a);
+    absorb(tt, ctx, moved_trips, b, a);
     return b;
   }
 
@@ -247,8 +350,39 @@ bool merge_route_pair(timetable& tt,
   return has_duplicates;
 }
 
+// Drops the transports merged into another one (no traffic days left) and the
+// routes left without transports.
+void remove_inactive_transports(timetable& tt,
+                                import_context& ctx,
+                                shapes_storage* shapes) {
+  auto const n_routes = tt.n_routes();
+  auto const n_transports = tt.transport_traffic_days_.size();
+  auto base_route = vector_map<route_idx_t, route_idx_t>{};
+  auto route_transports = vecvec<route_idx_t, transport_idx_t>{};
+  auto active = std::vector<transport_idx_t>{};
+  for (auto r = route_idx_t{0U}; r != n_routes; ++r) {
+    active.clear();
+    for (auto const t : tt.route_transport_ranges_[r]) {
+      if (tt.transport_traffic_days_[t] != kEmptyBitfieldIdx) {
+        active.push_back(t);
+      }
+    }
+    base_route.push_back(r);
+    route_transports.emplace_back(active);
+  }
+  if (route_transports.data_.size() == n_transports) {
+    return;
+  }
+
+  rewrite_routes(tt, ctx, shapes, base_route, route_transports);
+  log(log_lvl::info, "loader.remove_inactive_transports",
+      "{} transports -> {}, {} routes -> {}", n_transports,
+      tt.transport_traffic_days_.size(), n_routes, tt.n_routes());
+}
+
 void merge_duplicates(timetable& tt,
                       import_context& ctx,
+                      shapes_storage* shapes,
                       merge_threshold_t const& clasz_threshold,
                       bool const intra_src,
                       bool const inter_src,
@@ -388,8 +522,8 @@ void merge_duplicates(timetable& tt,
               tt.route_flags_[f][to_idx(b) * 2U] ||
           tt.route_flags_[f][to_idx(a) * 2U + 1U] !=
               tt.route_flags_[f][to_idx(b) * 2U + 1U] ||
-          !std::ranges::equal(tt.route_flags_per_section_[f][a],
-                              tt.route_flags_per_section_[f][b])) {
+          tt.route_flags_per_section_[f][a] !=
+              tt.route_flags_per_section_[f][b]) {
         return false;
       }
     }
@@ -483,6 +617,12 @@ void merge_duplicates(timetable& tt,
       "{} -> {} transfer rules (copies at the same stops)", n_rules,
       tt.transfer_rules_.rules_.size());
 
+  if (intra_src) {
+    log(log_lvl::info, "loader.merge_identical",
+        "{} transports merged into an identical one on other days",
+        merge_identical_transports(tt, ctx, moved_trips));
+  }
+
   stats.provider_overlap_.finish(stats.provider_n_transports_.size());
   stats.src_overlap_.finish(stats.src_n_transports_.size());
 
@@ -491,6 +631,9 @@ void merge_duplicates(timetable& tt,
     write_merge_stats(tt, stats, stats_dir / "merge_stats.json", src_tags);
     write_merge_html(tt, stats, stats_dir / "merge_stats.html", src_tags);
   }
+
+  // After the stats: they name transports by index.
+  remove_inactive_transports(tt, ctx, shapes);
 }
 
 }  // namespace nigiri::loader
