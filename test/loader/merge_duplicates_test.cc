@@ -1044,3 +1044,44 @@ TEST(loader, merge_transfer_rules_across_feeds) {
     EXPECT_EQ(merged, arrival_at_c(true)) << f0_transfers;
   }
 }
+
+// A route rule of a dropped transport, copied to the survivor of another feed:
+// R0@X0 -> R0U@B0 (10 min, more specific than the 2 min default) for T1 at X1
+// -> U1 at B1. It holds for the transfer time after routing, too: the walk X1
+// -> B1 takes 10 min (the default copied to X1 -> B1: 2 min).
+TEST(loader, merge_copies_route_rule_for_transfer_time) {
+  auto const f0 = mem_dir::read(
+      test::feed({{"A0", 50.0, 6.0},
+                  {"X0", 50.0, 6.5},
+                  {"B0", 50.0, 6.5005},
+                  {"C0", 50.0, 7.0}},
+                 {{"T0", "R0", {{"A0", "10:05"}, {"X0", "10:30"}}},
+                  {"U0", "R0U", {{"B0", "10:40"}, {"C0", "11:00"}}}},
+                 "X0,B0,2,120,,,,\nX0,B0,2,600,R0,R0U,,\n"));
+  auto const f1 = mem_dir::read(test::feed(
+      {{"A1", 50.0, 6.0001},
+       {"X1", 50.0, 6.5001},
+       {"B1", 50.0, 6.5006},
+       {"C1", 50.0, 7.0001}},
+      {{"T1", "R1", {{"A1", "10:05"}, {"X1", "10:30"}}, {}, 0U, 2U},
+       {"U1", "R1U", {{"B1", "10:40"}, {"C1", "11:00"}}, {}, 0U, 2U}},
+      ""));
+  auto const tt = loader::load(
+      std::vector<loader::dir_source>{{f0, {}}, {f1, {}}},
+      {test::kDay, test::kDay + date::days{2}},
+      {.merge_dupes_intra_src_ = true, .merge_dupes_inter_src_ = true});
+
+  auto const res = test::raptor_search(
+      tt, nullptr,
+      routing::query{
+          .start_time_ = test::at("10:00"),
+          .start_ = {{test::lidx(tt, "A1", source_idx_t{1U}), 0_minutes, 0U}},
+          .destination_ = {
+              {test::lidx(tt, "C1", source_idx_t{1U}), 0_minutes, 0U}}});
+  ASSERT_EQ(1U, res.size());
+  auto const& legs = begin(res)->legs_;
+  ASSERT_EQ(3U, legs.size());  // T1, walk X1 -> B1, U1
+  auto const* walk = std::get_if<footpath>(&legs[1].uses_);
+  ASSERT_NE(nullptr, walk);
+  EXPECT_EQ(duration_t{10}, walk->duration());
+}
