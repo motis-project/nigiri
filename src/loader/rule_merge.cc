@@ -12,6 +12,8 @@
 #include "utl/zip.h"
 
 #include "nigiri/loader/transfer_rules.h"
+#include "nigiri/common/merge_sorted.h"
+#include "nigiri/rt/frun.h"
 #include "nigiri/timetable.h"
 
 namespace nigiri::loader {
@@ -54,17 +56,25 @@ void copy_rules(timetable const& tt,
                 copied_rules_t& copied,
                 transport_idx_t const from,
                 transport_idx_t const to) {
-  auto const seq = tt.route_location_seq_[tt.transport_route_[from]];
+  auto own = std::vector<trip_rules>{};
+  get_transport_rules(tt, from, own);
+  auto const copied_from = utl::lookup(copied, from);
+  if (!copied_from &&
+      utl::all_of(own, [](trip_rules const& x) { return x.empty(); })) {
+    return;
+  }
+
   auto rules = std::vector<std::pair<transfer_rule_side_idx, stop_idx_t>>{};
+  auto const seq = tt.route_location_seq_[tt.transport_route_[from]];
   auto sig = signature_t{};
   for (auto i = stop_idx_t{0U}; i != seq.size(); ++i) {
-    get_stop_signature(tt, from, i, stop{seq[i]}.location_idx(), sig);
+    get_stop_signature(tt, from, own, i, stop{seq[i]}.location_idx(), sig);
     for (auto const r : sig) {
       rules.emplace_back(r, i);
     }
   }
-  if (auto const v = utl::lookup(copied, from)) {
-    utl::concat(rules, *v);
+  if (copied_from) {
+    utl::concat(rules, *copied_from);
   }
   if (rules.empty()) {
     return;
@@ -82,72 +92,81 @@ void write_merged_rules(timetable& tt,
                         copied_rules_t const& copied) {
   auto& tr = tt.transfer_rules_;
 
-  // rule -> the trips it was copied to, with their stop
+  // rule -> survivor trips
   auto copied_to =
       std::vector<std::pair<transfer_rule_side_idx,
                             std::pair<trip_idx_t, location_idx_t>>>{};
   for (auto const& [t, rules] : copied) {
-    auto const seq = tt.route_location_seq_[tt.transport_route_[t]];
-    for (auto const s : tt.transport_to_trip_section_[t]) {
-      auto const trip = tt.merged_trips_[s].front();
-      for (auto const& [r, i] : rules) {
-        copied_to.push_back({r, {trip, stop{seq[i]}.location_idx()}});
-      }
+    auto const fr = rt::frun::from_t(tt, nullptr, {t, day_idx_t{0U}});
+    for (auto const& [r, i] : rules) {
+      auto const stp = fr[i];
+      copied_to.push_back(
+          {r, {stp.get_trip_idx(r.ev_type()), stp.get_location_idx()}});
     }
   }
   utl::sort(copied_to);
 
-  // The variants of a rule side at `s`: its trip or route (invalid trip) at s,
-  // a route rule or one for any trip also at the stops that are the same as s,
-  // the trips it was copied to at their stop.
-  using variant_t = std::pair<trip_idx_t, location_idx_t>;
-  auto const variants = [&](location_idx_t const s,  //
-                            transfer_rule const& r,
-                            transfer_rule_side_idx const x,
-                            std::vector<variant_t>& v) {
+  // Where this rule applies in the survivor trips.
+  auto const stops = [&](location_idx_t const s,  //
+                         transfer_rule const& r,  //
+                         transfer_rule_side_idx const x,
+                         std::vector<location_idx_t>& v) {
     v.clear();
-    v.emplace_back(trip_idx_t::invalid(), s);
+    v.push_back(s);
     if (r.trip(x.ev_type()) == trip_idx_t::invalid()) {
-      for (auto const l : same_as(same, s)) {
-        v.emplace_back(trip_idx_t::invalid(), l);
-      }
+      // route qualified rules r@s
+      // unqualified rules *@s
+      utl::concat(v, same_as(same, s));
     }
-    utl::concat(v, values_of(copied_to, x));
+    for (auto const& [trip, l] : values_of(copied_to, x)) {
+      // merged trip t'@l
+      v.push_back(l);
+    }
     utl::erase_duplicates(v);
   };
 
-  // A copy of each rule for each combination of its side variants.
-  auto from = std::vector<variant_t>{};
-  auto to = std::vector<variant_t>{};
+  // Copy rules to survivors.
+  auto entries = vector<qualified_side<trip_idx_t>>{};
+  auto from = std::vector<location_idx_t>{};
+  auto to = std::vector<location_idx_t>{};
   auto const n_rules = tr.rules_.size();
   for (auto i = 0U; i != n_rules; ++i) {
     auto const rule = transfer_rule_idx_t{i};
     auto const r = tr.rules_[rule];
-    variants(r.from_stop_, r, {rule, event_type::kArr}, from);
-    variants(r.to_stop_, r, {rule, event_type::kDep}, to);
-    for (auto const& [from_trip, from_stop] : from) {
-      for (auto const& [to_trip, to_stop] : to) {
-        if (from_trip == trip_idx_t::invalid() && from_stop == r.from_stop_ &&
-            to_trip == trip_idx_t::invalid() && to_stop == r.to_stop_) {
-          continue;  // the rule itself
+    auto const first = transfer_rule_idx_t{tr.rules_.size()};
+    stops(r.from_stop_, r, {rule, event_type::kArr}, from);
+    stops(r.to_stop_, r, {rule, event_type::kDep}, to);
+    for (auto const from_stop : from) {
+      for (auto const to_stop : to) {
+        if (from_stop != r.from_stop_ || to_stop != r.to_stop_) {
+          auto copy = r;
+          copy.from_stop_ = from_stop;
+          copy.to_stop_ = to_stop;
+          tr.rules_.push_back(copy);
         }
-        auto copy = r;
-        copy.from_stop_ = from_stop;
-        copy.to_stop_ = to_stop;
-        if (from_trip != trip_idx_t::invalid()) {
-          copy.from_trip_ = from_trip;
-          copy.from_route_ = route_id_idx_t::invalid();
+      }
+    }
+
+    auto const copies = interval{first, transfer_rule_idx_t{tr.rules_.size()}};
+    for (auto const ev : {event_type::kArr, event_type::kDep}) {
+      for (auto const& [trip, l] :
+           values_of(copied_to, transfer_rule_side_idx{rule, ev})) {
+        for (auto const c : copies) {
+          if (tr.rules_[c].stop(ev) == l) {
+            entries.push_back({trip, tt.locations_.get_root_idx(l),
+                               transfer_rule_side_idx{c, ev}});
+          }
         }
-        if (to_trip != trip_idx_t::invalid()) {
-          copy.to_trip_ = to_trip;
-          copy.to_route_ = route_id_idx_t::invalid();
+        if (r.stop(ev) == l) {
+          entries.push_back({trip, tt.locations_.get_root_idx(l),
+                             transfer_rule_side_idx{rule, ev}});
         }
-        tr.rules_.push_back(copy);
       }
     }
   }
   store_rule_lookups(tt, {transfer_rule_idx_t{n_rules},
                           transfer_rule_idx_t{tr.rules_.size()}});
+  merge_sorted(tr.trip_rules_, entries);
 }
 
 }  // namespace nigiri::loader

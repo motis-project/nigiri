@@ -55,26 +55,59 @@ void add_stop_rules(timetable const& tt,
   }
 }
 
+// rules(k): the rules of section k of `t`
+template <typename Rules>
+void stop_signature(timetable const& tt,
+                    transport_idx_t const t,
+                    Rules&& rules,
+                    stop_idx_t const i,
+                    location_idx_t const base,
+                    signature_t& sig) {
+  auto const seq = tt.route_location_seq_[tt.transport_route_[t]];
+  auto const stp = stop{seq[i]};
+  auto const single = tt.transport_to_trip_section_[t].size() == 1U;
+  sig.clear();
+  if (i != 0U && stp.out_allowed()) {
+    add_stop_rules(tt, rules(single ? 0U : i - 1U), event_type::kArr, base,
+                   sig);
+  }
+  if (i + 1U != seq.size() && stp.in_allowed()) {
+    add_stop_rules(tt, rules(single ? 0U : i), event_type::kDep, base, sig);
+  }
+  utl::erase_duplicates(sig);
+}
+
 void get_stop_signature(timetable const& tt,
                         transport_idx_t const t,
                         stop_idx_t const i,
                         location_idx_t const base,
                         signature_t& sig) {
-  auto const seq = tt.route_location_seq_[tt.transport_route_[t]];
-  auto const stp = stop{seq[i]};
   auto const sections = tt.transport_to_trip_section_[t];
-  auto const rules = [&](unsigned const k) {
-    return get_trip_rules(
-        tt, tt.merged_trips_[sections[sections.size() == 1U ? 0U : k]].front());
-  };
-  sig.clear();
-  if (i != 0U && stp.out_allowed()) {
-    add_stop_rules(tt, rules(i - 1U), event_type::kArr, base, sig);
+  stop_signature(
+      tt, t,
+      [&](unsigned const k) {
+        return get_trip_rules(tt, tt.merged_trips_[sections[k]].front());
+      },
+      i, base, sig);
+}
+
+void get_transport_rules(timetable const& tt,
+                         transport_idx_t const t,
+                         std::vector<trip_rules>& rules) {
+  rules.clear();
+  for (auto const s : tt.transport_to_trip_section_[t]) {
+    rules.push_back(get_trip_rules(tt, tt.merged_trips_[s].front()));
   }
-  if (i + 1U != seq.size() && stp.in_allowed()) {
-    add_stop_rules(tt, rules(i), event_type::kDep, base, sig);
-  }
-  utl::erase_duplicates(sig);
+}
+
+void get_stop_signature(timetable const& tt,
+                        transport_idx_t const t,
+                        std::span<trip_rules const> rules,
+                        stop_idx_t const i,
+                        location_idx_t const base,
+                        signature_t& sig) {
+  stop_signature(
+      tt, t, [&](unsigned const k) { return rules[k]; }, i, base, sig);
 }
 
 transfer_rule_idx_t get_more_specific(timetable const& tt,

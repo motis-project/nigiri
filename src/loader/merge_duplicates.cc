@@ -75,6 +75,7 @@ void repoint_trips(timetable& tt,
 
 transport_idx_t merge(timetable& tt,
                       import_context& ctx,
+                      copied_rules_t& copied,
                       transport_idx_t const a,
                       transport_idx_t const b) {
   auto const& bf_a = tt.bitfields_[tt.transport_traffic_days_[a]];
@@ -87,6 +88,7 @@ transport_idx_t merge(timetable& tt,
 
   // CASE (1): A is subset of B => A disappears
   if (rest_a.none()) {
+    copy_rules(tt, copied, a, b);
     tt.transport_traffic_days_[a] = kEmptyBitfieldIdx;
     repoint_trips(tt, ctx, a, b);
     return a;
@@ -94,6 +96,7 @@ transport_idx_t merge(timetable& tt,
 
   // CASE (2): B is subset of A => B disappears
   if (rest_b.none()) {
+    copy_rules(tt, copied, b, a);
     tt.transport_traffic_days_[b] = kEmptyBitfieldIdx;
     repoint_trips(tt, ctx, b, a);
     return b;
@@ -102,6 +105,7 @@ transport_idx_t merge(timetable& tt,
   // CASE (3): Both trips survive (not 100% the same or subset relation)
   // => 3.1 Remove intersection from A (-> B now represents A for common days)
   // => 3.2 Point A's trip transport ranges to B
+  copy_rules(tt, copied, a, b);
 
   // Remove intersection from A.
   tt.transport_traffic_days_[a] = register_bitfield(tt, ctx, rest_a);
@@ -199,15 +203,7 @@ bool merge_route_pair(timetable& tt,
         continue;
       }
 
-      // Transfer rules hang on the transport's own trips (not on the trips
-      // pointed to it): the one dropped on the shared days copies its rules
-      // to the one keeping them (merge: B, unless only A has days of its own).
-      auto const& days_a = tt.bitfields_[tt.transport_traffic_days_[a_t]];
-      auto const& days_b = tt.bitfields_[tt.transport_traffic_days_[b_t]];
-      auto const a_keeps =
-          (days_a & ~days_b).any() && (days_b & ~days_a).none();
-      copy_rules(tt, copied, a_keeps ? b_t : a_t, a_keeps ? a_t : b_t);
-      auto const absorbed = merge(tt, ctx, a_t, b_t);
+      auto const absorbed = merge(tt, ctx, copied, a_t, b_t);
 
       ++stats.n_merges_;
       if (absorbed != transport_idx_t::invalid()) {

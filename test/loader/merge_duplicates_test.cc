@@ -945,12 +945,12 @@ TEST(loader, merge_keeps_transfer_rules) {
     unsigned n_rules_;  // trip rules of all of them (own and copies)
   };
   for (auto const& [t2_stop, transfers, n_transports, n_rules] :
-       {// T2 is dropped on the shared days: its rules copied to T1 are rules of
-        // T1 (and T3) of their own
+       {// T2 is dropped on the shared days: its rules are copied to T1 (T1 gets
+        // them as its own)
         test_case{"B", "B,B,3,,,,T1,T3\n", 2U, 2U},
-        test_case{"B", "B,B,3,,,,T2,T3\n", 2U, 3U},
-        test_case{"B", "B,B,3,,,,T1,T3\nB,B,3,,,,T2,T3\n", 2U, 5U},
-        // B2 = B: T2@B2-T3@B copied to T1 at B
+        test_case{"B", "B,B,3,,,,T2,T3\n", 2U, 2U},
+        test_case{"B", "B,B,3,,,,T1,T3\nB,B,3,,,,T2,T3\n", 2U, 4U},
+        // B2 = B: a copy of T2@B2-T3@B at B for T1 (+ T3)
         test_case{"B2", "B,B,3,,,,T1,T3\nB2,B,3,,,,T2,T3\n", 2U, 5U}}) {
     auto const tt = loader::load(
         mem_dir::read(

@@ -178,6 +178,17 @@ void add_stop_rules(timetable const&,
                     location_idx_t base,
                     signature_t&);
 
+void get_transport_rules(timetable const&,
+                         transport_idx_t,
+                         std::vector<trip_rules>&);
+
+void get_stop_signature(timetable const&,
+                        transport_idx_t,
+                        std::span<trip_rules const>,
+                        stop_idx_t,
+                        location_idx_t base,
+                        signature_t&);
+
 transfer_rule_idx_t get_change_rule(
     timetable const&,
     std::span<transfer_rule_side_idx const> from_sig,
