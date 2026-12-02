@@ -64,6 +64,9 @@ void copy_rules(timetable const& tt,
     return;
   }
 
+  // The rules at the stops of `from` as scheduled. Not copied: a rule at a
+  // stop `from` only reaches by a track change in real time (e.g. a platform of
+  // its station it does not stop at).
   auto rules = std::vector<std::pair<transfer_rule_side_idx, stop_idx_t>>{};
   auto const seq = tt.route_location_seq_[tt.transport_route_[from]];
   auto sig = signature_t{};
@@ -119,8 +122,10 @@ void write_merged_rules(timetable& tt,
       utl::concat(v, same_as(same, s));
     }
     for (auto const& [trip, l] : values_of(copied_to, x)) {
-      // merged trip t'@l
-      v.push_back(l);
+      // merged trip t'@l - unless the rule applies there (station of l)
+      if (!tt.locations_.is_self_or_parent(s, l)) {
+        v.push_back(l);
+      }
     }
     utl::erase_duplicates(v);
   };
@@ -151,15 +156,16 @@ void write_merged_rules(timetable& tt,
     for (auto const ev : {event_type::kArr, event_type::kDep}) {
       for (auto const& [trip, l] :
            values_of(copied_to, transfer_rule_side_idx{rule, ev})) {
-        for (auto const c : copies) {
-          if (tr.rules_[c].stop(ev) == l) {
-            entries.push_back({trip, tt.locations_.get_root_idx(l),
+        auto const add = [&](transfer_rule_idx_t const c) {
+          auto const stop = tr.rules_[c].stop(ev);
+          if (tt.locations_.is_self_or_parent(stop, l)) {
+            entries.push_back({trip, tt.locations_.get_root_idx(stop),
                                transfer_rule_side_idx{c, ev}});
           }
-        }
-        if (r.stop(ev) == l) {
-          entries.push_back({trip, tt.locations_.get_root_idx(l),
-                             transfer_rule_side_idx{rule, ev}});
+        };
+        add(rule);
+        for (auto const c : copies) {
+          add(c);
         }
       }
     }

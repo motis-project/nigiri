@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdint>
 #include <algorithm>
+#include <limits>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -211,6 +212,9 @@ struct rt_case {
   unixtime_t (*after_)() = nullptr;
   std::optional<std::uint32_t> n_rt_transports_{};
   std::optional<std::uint32_t> n_rt_locations_{};
+  // Also with merged duplicates. Not for a rule at a stop the trip only
+  // reaches by a track change: merging does not copy it (copy_rules).
+  bool with_duplicates_{true};
 };
 
 std::ostream& operator<<(std::ostream& out, rt_case const& c) {
@@ -219,29 +223,52 @@ std::ostream& operator<<(std::ostream& out, rt_case const& c) {
 
 class gtfsrt_rules : public testing::TestWithParam<rt_case> {};
 
+// The network with duplicates Fd, Gd, Hd of F, G, H (same route and times,
+// also the next day), merged: F, G, H - the trips the rules and updates name -
+// are dropped, their rules are copied to the duplicates.
+timetable load_network_with_duplicates(std::string_view const rules) {
+  auto const feed = loader::mem_dir::read(test::network(
+      rules,
+      {.trips_ = {
+           {"Fd", "RF", {{"A", "10:00"}, {"S1", "10:30"}}, {}, 0U, 2U},
+           {"Gd", "RG", {{"S2", "10:40"}, {"B", "11:00"}}, {}, 0U, 2U},
+           {"Hd", "RH", {{"S1", "10:31"}, {"C", "11:00"}}, {}, 0U, 2U}}}));
+  return loader::load(
+      std::vector<loader::dir_source>{{feed, {}}}, {kDay, kDay + date::days{2}},
+      {.merge_dupes_intra_src_ = true,
+       .max_footpath_length_ = std::numeric_limits<std::uint16_t>::max()});
+}
+
 TEST_P(gtfsrt_rules, arrival) {
   auto const& c = GetParam();
-  auto const tt = load_network(c.rules_);
-  auto rtt = rt::create_rt_timetable(tt, kDay);
-  if (c.before_ != nullptr) {
-    EXPECT_EQ(c.before_(), arrival(tt, &rtt, c.od_));
-  }
-  update(tt, rtt, c.updates_);
-  for (auto const& u : c.updates_) {
-    for (auto const& stu : u.stus_) {
-      if (stu.assigned_.has_value()) {
-        EXPECT_EQ(*stu.assigned_,
-                  stop_id_at(tt, rtt, u.trip_id_,
-                             static_cast<stop_idx_t>(stu.seq_ - 1U)));
+  for (auto const duplicates : {false, true}) {
+    if (duplicates && !c.with_duplicates_) {
+      continue;
+    }
+    SCOPED_TRACE(duplicates ? "with merged duplicates" : "");
+    auto const tt = duplicates ? load_network_with_duplicates(c.rules_)
+                               : load_network(c.rules_);
+    auto rtt = rt::create_rt_timetable(tt, kDay);
+    if (c.before_ != nullptr) {
+      EXPECT_EQ(c.before_(), arrival(tt, &rtt, c.od_));
+    }
+    update(tt, rtt, c.updates_);
+    for (auto const& u : c.updates_) {
+      for (auto const& stu : u.stus_) {
+        if (stu.assigned_.has_value()) {
+          EXPECT_EQ(*stu.assigned_,
+                    stop_id_at(tt, rtt, u.trip_id_,
+                               static_cast<stop_idx_t>(stu.seq_ - 1U)));
+        }
       }
     }
-  }
-  EXPECT_EQ(c.after_(), arrival(tt, &rtt, c.od_));
-  if (c.n_rt_transports_.has_value()) {
-    EXPECT_EQ(*c.n_rt_transports_, rtt.n_rt_transports());
-  }
-  if (c.n_rt_locations_.has_value()) {
-    EXPECT_EQ(*c.n_rt_locations_, rtt.n_rt_locations());
+    EXPECT_EQ(c.after_(), arrival(tt, &rtt, c.od_));
+    if (c.n_rt_transports_.has_value()) {
+      EXPECT_EQ(*c.n_rt_transports_, rtt.n_rt_transports());
+    }
+    if (c.n_rt_locations_.has_value()) {
+      EXPECT_EQ(*c.n_rt_locations_, rtt.n_rt_locations());
+    }
   }
 }
 
@@ -710,8 +737,14 @@ INSTANTIATE_TEST_SUITE_P(
         // Entering a slow platform (trip-qualified: no virtual location at S3):
         // the rule only becomes binding through the track change.
         rt_case{"track_change_makes_trip_platform_rule_binding",
-                "S3,S2,2,120,,,,\nS3,S2,2,900,,,F,", move_f("S3"), kAtoB,
-                g_from_f, gl_from_f},
+                "S3,S2,2,120,,,,\nS3,S2,2,900,,,F,",
+                move_f("S3"),
+                kAtoB,
+                g_from_f,
+                gl_from_f,
+                {},
+                {},
+                false},
         // Entering a slow platform (route-qualified: F0 already stops at a
         // virtual location of S3).
         rt_case{"track_change_makes_route_platform_rule_binding",
@@ -721,8 +754,14 @@ INSTANTIATE_TEST_SUITE_P(
         // all, and G and GL both leave from S2. What is left is the next
         // feeder, P, two hours later.
         rt_case{"track_change_makes_forbidden_platform_rule_binding",
-                "S3,S2,2,120,,,,\nS3,S2,3,,,,F,", move_f("S3"), kAtoB, g_from_f,
-                [] { return at("13:20"); }},
+                "S3,S2,2,120,,,,\nS3,S2,3,,,,F,",
+                move_f("S3"),
+                kAtoB,
+                g_from_f,
+                [] { return at("13:20"); },
+                {},
+                {},
+                false},
         // ... also for a route pair whose departing side has no location of
         // its own in the schedule: G has to move, too. (P -> Q is banned, so
         // F -> Q is the only way to 13:20.)
