@@ -396,7 +396,7 @@ std::string cross_linked_duplicates_test_files(unsigned const n) {
   auto stop_times = std::string{};
   auto transfers = std::string{};
   for (auto i = 0U; i <= n; ++i) {
-    stops += fmt::format("S{0},S{0},,{0}.0,{0}.0,,\n", i);
+    stops += fmt::format("S{0},S{0},,{1}.0,{1}.0,,\n", i, i + 10U);
   }
   for (auto i = 0U; i != n; ++i) {
     auto const dep = 360U + 10U * i;
