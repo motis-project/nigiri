@@ -1,5 +1,6 @@
 #include "nigiri/loader/init_finish.h"
 
+#include <algorithm>
 #include <numeric>
 
 #include "utl/enumerate.h"
@@ -12,6 +13,7 @@
 #include "nigiri/loader/import_context.h"
 #include "nigiri/loader/register.h"
 #include "nigiri/flex.h"
+#include "nigiri/logging.h"
 #include "nigiri/special_stations.h"
 #include "nigiri/timetable.h"
 
@@ -50,6 +52,28 @@ void build_location_tree(timetable& tt) {
     box.extend(tt.locations_.coordinates_[l]);
     tt.locations_.rtree_.insert(box.min_.lnglat_float(),
                                 box.max_.lnglat_float(), l);
+  }
+}
+
+void break_parent_cycles(timetable& tt, import_context& ctx) {
+  auto& parents = tt.locations_.parents_;
+  auto n_broken = 0U;
+  for (auto l = location_idx_t{0U}; l != tt.n_locations(); ++l) {
+    auto const root = tt.locations_.get_root_idx(l);
+    auto const parent = parents[root];
+    if (parent == location_idx_t::invalid()) {
+      continue;
+    }
+    auto siblings = ctx.children_[parent];
+    siblings.erase(std::remove(begin(siblings), end(siblings), root),
+                   end(siblings));
+    parents[root] = location_idx_t::invalid();
+    ++n_broken;
+  }
+
+  if (n_broken != 0U) {
+    log(log_lvl::error, "nigiri.loader.parent_cycles",
+        "removed {} parent cycles", n_broken);
   }
 }
 
@@ -208,6 +232,7 @@ void finalize(timetable& tt,
               finalize_options const& opt,
               shapes_storage* shapes) {
   tt.location_routes_.resize(tt.n_locations());
+  break_parent_cycles(tt, ctx);
 
   {
     auto const timer = scoped_timer{"loader.compact_trip_ids"};
