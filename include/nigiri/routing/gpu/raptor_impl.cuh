@@ -916,7 +916,7 @@ struct raptor_impl {
           auto const l = stp.location_idx();
           auto const l_idx = to_idx(l);
           auto const t = tt_.unpack_et<SearchDir>(
-              r, static_cast<std::uint32_t>(et >> 32U), base_);
+              r, static_cast<packed_trip_t>(et >> 32U), base_);
           auto const by_transport =
               tt_.time_at_stop(base_, r, t, stop_idx,
                                kFwd ? event_type::kArr : event_type::kDep);
@@ -978,7 +978,7 @@ struct raptor_impl {
     collect_route_stop_tasks(
         tt_, route_list_.first(*route_list_count_), et_task_count_,
         [&](route_idx_t, auto const& seq, unsigned const s,
-            unsigned const route_stop) {
+            route_stop_idx_t const route_stop) {
           et_result_[route_stop] = kEtInvalid;
           if (kFwd ? s + 1U == seq.size() : s == 0U) {
             return false;
@@ -989,7 +989,7 @@ struct raptor_impl {
                  prev_station_mark_[l] &&
                  round_times_.get(k - 1, l, 0U) != kInvalid;
         },
-        [&](unsigned const pos, unsigned const route_stop) {
+        [&](unsigned const pos, route_stop_idx_t const route_stop) {
           et_task_list_[pos] = route_stop;
         });
   }
@@ -1001,9 +1001,9 @@ struct raptor_impl {
     auto const n_tasks = *et_task_count_;
     for (auto i = gid; i < n_tasks; i += stride) {
       auto const route_stop = et_task_list_[i];
-      auto const r = route_idx_t{tt_.route_of_stop_[route_stop]};
-      auto const stop_idx =
-          static_cast<stop_idx_t>(route_stop - tt_.route_stop_offset(r));
+      auto const r = tt_.route_of_stop_[route_stop];
+      auto const stop_idx = static_cast<stop_idx_t>(
+          to_idx(route_stop - tt_.route_stop_offset(r)));
       auto const stop_seq = tt_.route_location_seq_[r];
       auto const stp = stop{stop_seq[stop_idx]};
       auto const l = stp.location_idx();
@@ -1060,8 +1060,8 @@ struct raptor_impl {
   std::uint32_t n_dest_locs_{0U};
 
   // earliest transports per route stop
-  cuda::std::span<std::uint32_t> et_result_;
-  cuda::std::span<std::uint32_t> et_task_list_;
+  d_vecmap_view<route_stop_idx_t, packed_trip_t> et_result_;
+  cuda::std::span<route_stop_idx_t> et_task_list_;
   std::uint32_t* et_task_count_;  // number of tasks this round
 
   // marked routes this round

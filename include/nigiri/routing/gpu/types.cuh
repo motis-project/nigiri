@@ -1,6 +1,7 @@
 #pragma once
 
 #include <limits>
+#include <type_traits>
 
 #include "nigiri/routing/gpu/cccl.cuh"
 
@@ -8,12 +9,17 @@
 
 #include "cista/containers/bitvec.h"
 #include "cista/containers/vecvec.h"
+#include "cista/strong.h"
 
 #include "nigiri/common/flat_matrix_view.h"
 
 #include "nigiri/routing/gpu/cuda_check.cuh"
 
 namespace nigiri::routing::gpu {
+
+// a stop of a route: the index into route_location_seq_'s data
+// (route_stop_offset(r) + stop_idx)
+using route_stop_idx_t = cista::strong<std::uint32_t, struct _route_stop_idx>;
 
 static constexpr auto const kUnreachable =
     std::numeric_limits<std::uint16_t>::max();
@@ -80,26 +86,21 @@ d_vecvec_view<Host> to_view(device_vecvec<Host> const& h) {
   return {.data_ = to_view(h.data_), .bucket_starts_ = to_view(h.index_)};
 }
 
+// per-key device data, shallow like span: d_vecmap_view<K, V const> is
+// read-only (timetable), d_vecmap_view<K, V> the state the kernels write
+// (marks, sizes, locks)
 template <typename K, typename V>
 struct d_vecmap_view {
   d_vecmap_view() = default;
-  d_vecmap_view(cuda::std::span<V const> data) : data_{data} {}
-  d_vecmap_view(thrust::device_vector<V> const& data) : data_{to_view(data)} {}
+  d_vecmap_view(cuda::std::span<V> data) : data_{data} {}
+  // read-only views only (V const)
+  d_vecmap_view(thrust::device_vector<std::remove_const_t<V>> const& data)
+      : data_{to_view(data)} {}
 
-  __forceinline__ __device__ V const& operator[](K const k) const {
-    return data_[to_idx(k)];
-  }
-  __forceinline__ __device__ bool empty() const { return data_.empty(); }
-
-  cuda::std::span<V const> data_;
-};
-
-// per-key device state the kernels write (marks, sizes, locks)
-template <typename K, typename V>
-struct d_mutable_vecmap_view {
   __forceinline__ __device__ V& operator[](K const k) const {
     return data_[to_idx(k)];
   }
+  __forceinline__ __device__ bool empty() const { return data_.empty(); }
 
   cuda::std::span<V> data_;
 };

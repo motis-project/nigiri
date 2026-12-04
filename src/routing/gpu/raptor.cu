@@ -61,7 +61,7 @@ struct gpu_raptor_state::impl {
       : tt_{gtt.impl_->to_device_timetable()} {
     cudaStreamCreate(&stream_);
 
-    auto const n_route_stops = tt_.route_of_stop_.size();
+    auto const n_route_stops = tt_.route_of_stop_.data_.size();
     et_result_.resize(n_route_stops);
     et_task_list_.resize(n_route_stops);
     et_task_count_.resize(1U);
@@ -179,8 +179,8 @@ struct gpu_raptor_state::impl {
 
   device_timetable tt_;
 
-  thrust::device_vector<std::uint32_t> et_result_;
-  thrust::device_vector<std::uint32_t> et_task_list_;
+  thrust::device_vector<packed_trip_t> et_result_;
+  thrust::device_vector<route_stop_idx_t> et_task_list_;
   thrust::device_vector<std::uint32_t> et_task_count_;
   thrust::device_vector<std::uint32_t> route_list_;
   thrust::device_vector<std::uint32_t> route_list_count_;
@@ -514,7 +514,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
       .has_reusable_round_times_ = s.has_reusable_round_times_ ? 1U : 0U,
       .dest_locs_ = {s.dest_locs_dev_[kDirIdx].data(), s.n_dest_locs_[kDirIdx]},
       .n_dest_locs_ = s.n_dest_locs_[kDirIdx],
-      .et_result_ = to_mutable_view(s.et_result_),
+      .et_result_ = {to_mutable_view(s.et_result_)},
       .et_task_list_ = to_mutable_view(s.et_task_list_),
       .et_task_count_ = ptr(s.et_task_count_),
       .route_list_ = to_mutable_view(s.route_list_),

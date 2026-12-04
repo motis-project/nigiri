@@ -61,12 +61,12 @@ struct gpu_timetable::impl {
   using t = timetable;
   using fp_t = decltype(t{}.locations_.footpaths_out_[0]);
 
-  static std::vector<std::uint32_t> build_route_of_stop(timetable const& tt) {
+  static std::vector<route_idx_t> build_route_of_stop(timetable const& tt) {
     auto const& off = tt.route_location_seq_.bucket_starts_;
-    auto v = std::vector<std::uint32_t>(tt.route_location_seq_.data_.size());
+    auto v = std::vector<route_idx_t>(tt.route_location_seq_.data_.size());
     for (auto r = 0U; r < tt.n_routes(); ++r) {
       for (auto s = off[r]; s < off[r + 1U]; ++s) {
-        v[s] = r;
+        v[s] = route_idx_t{r};
       }
     }
     return v;
@@ -156,7 +156,7 @@ struct gpu_timetable::impl {
   thrust::device_vector<route_idx_t> transport_route_;
   thrust::device_vector<bitfield> bitfields_;
   device_flags<route_idx_t> flags_;
-  thrust::device_vector<std::uint32_t> route_of_stop_;
+  thrust::device_vector<route_idx_t> route_of_stop_;
 
   interval<date::sys_days> internal_interval_days_;
 };

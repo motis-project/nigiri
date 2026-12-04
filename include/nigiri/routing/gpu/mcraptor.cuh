@@ -40,7 +40,7 @@ struct gpu_mcraptor_state::impl {
   impl(gpu_timetable const& gtt, gpu_mcraptor_limits const& limits)
       : tt_{gtt.impl_->to_device_timetable()} {
     auto const boardings = limits.boardings_.value_or(kBoardingMax);
-    utl::verify(boardings <= board_ref::kMaxSlots,
+    utl::verify(boardings <= (1U << board_ref::kFirstBits),
                 "gpu mcraptor: {} boardings exceed the board ref", boardings);
     cudaStreamCreate(&stream_);
     // resize() zero-fills: only the 0xFF fills are explicit
@@ -87,7 +87,7 @@ struct gpu_mcraptor_state::impl {
     route_list_count_.resize(1U);
     large_routes_.resize(tt_.n_routes_);
     large_route_count_.resize(1U);
-    auto const n_route_stops = tt_.route_of_stop_.size();
+    auto const n_route_stops = tt_.route_of_stop_.data_.size();
     // tasks and their boardings per round, not per route stop: a round only
     // looks up the boardable stops of its marked routes (see board_ref)
     et_task_list_.resize(std::min<std::size_t>(
@@ -99,7 +99,17 @@ struct gpu_mcraptor_state::impl {
     board_trips_.resize(n_boardings);
     board_parents_.resize(n_boardings);
     board_extras_.resize(n_boardings);
-    board_count_.resize(1U);
+    board_used_size_.resize(1U);
+    // the pairwise scan: a buffer per resident warp (the grids are resident)
+    auto device = 0;
+    auto n_sms = 0;
+    auto sm_threads = 0;
+    cudaGetDevice(&device);
+    cudaDeviceGetAttribute(&n_sms, cudaDevAttrMultiProcessorCount, device);
+    cudaDeviceGetAttribute(&sm_threads, cudaDevAttrMaxThreadsPerMultiProcessor,
+                           device);
+    pairwise_.resize(static_cast<std::size_t>(n_sms * sm_threads) / kWarpSize *
+                     kPairwiseBufferSize);
     any_marked_.resize(1U);
     done_.resize(1U);
     counters_.resize(kNCounters);
@@ -165,13 +175,14 @@ struct gpu_mcraptor_state::impl {
   thrust::device_vector<std::uint32_t> route_list_count_;
   thrust::device_vector<std::uint32_t> large_routes_;
   thrust::device_vector<std::uint32_t> large_route_count_;
-  thrust::device_vector<std::uint32_t> et_task_list_;
+  thrust::device_vector<route_stop_idx_t> et_task_list_;
   thrust::device_vector<std::uint32_t> et_task_count_;
   thrust::device_vector<board_ref> board_ref_;
-  thrust::device_vector<std::uint32_t> board_trips_;
-  thrust::device_vector<std::uint32_t> board_parents_;
-  thrust::device_vector<std::uint16_t> board_extras_;
-  thrust::device_vector<std::uint32_t> board_count_;
+  thrust::device_vector<packed_trip_t> board_trips_;
+  thrust::device_vector<breadcrumb_idx_t> board_parents_;
+  thrust::device_vector<stored_criteria_t> board_extras_;
+  thrust::device_vector<pairwise_boarding> pairwise_;
+  thrust::device_vector<std::uint32_t> board_used_size_;
   thrust::device_vector<std::uint32_t> any_marked_;
   thrust::device_vector<std::uint32_t> done_;
   pinned_host_buffer<std::uint32_t> done_pin_;
@@ -429,11 +440,12 @@ mcraptor_impl<SearchDir, Criteria> make_impl(
       .large_route_count_ = ptr(s.large_route_count_),
       .et_task_list_ = to_mutable_view(s.et_task_list_),
       .et_task_count_ = ptr(s.et_task_count_),
-      .board_ref_ = to_mutable_view(s.board_ref_),
-      .board_count_ = ptr(s.board_count_),
-      .board_trips_ = to_mutable_view(s.board_trips_),
-      .board_parents_ = to_mutable_view(s.board_parents_),
-      .board_extras_ = to_mutable_view(s.board_extras_)};
+      .board_ = {.ref_ = {to_mutable_view(s.board_ref_)},
+                 .used_size_ = ptr(s.board_used_size_),
+                 .trips_ = {to_mutable_view(s.board_trips_)},
+                 .parents_ = {to_mutable_view(s.board_parents_)},
+                 .extras_ = {to_mutable_view(s.board_extras_)}},
+      .pairwise_ = to_mutable_view(s.pairwise_)};
 }
 
 template <direction SearchDir, typename Criteria>

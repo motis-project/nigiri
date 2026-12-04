@@ -81,10 +81,10 @@ mc_start_label start_label(timetable const& tt,
 struct mc_value {
   mc_value() = default;
   mc_value(delta_t const arr, criteria_bits_t const extras)
-      : arr_{arr}, extras_{static_cast<std::uint16_t>(extras)} {}
+      : arr_{arr}, extras_{static_cast<stored_criteria_t>(extras)} {}
 
   delta_t arr_;
-  std::uint16_t extras_{0U};  // criteria_bits_t, as labels store it
+  stored_criteria_t extras_{0U};
 };
 
 // one state serves every criteria set (raptor_search<Criteria>)

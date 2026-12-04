@@ -98,7 +98,7 @@ struct device_rt_timetable {
       rt_transport_location_seq_;
   d_vecvec_view<decltype(rtt{}.rt_transport_stop_times_)>
       rt_transport_stop_times_;
-  d_vecmap_view<rt_transport_idx_t, clasz> rt_transport_clasz_;
+  d_vecmap_view<rt_transport_idx_t, clasz const> rt_transport_clasz_;
 
   struct rt_footpath {
     location_idx_t from_;
@@ -106,10 +106,10 @@ struct device_rt_timetable {
   };
   cuda::std::span<rt_footpath const> rt_footpaths_;
 
-  d_vecmap_view<rt_location_idx_t, location_idx_t> rt_base_;
+  d_vecmap_view<rt_location_idx_t, location_idx_t const> rt_base_;
 
-  d_vecmap_view<transport_idx_t, bitfield_idx_t> transport_traffic_days_;
-  d_vecmap_view<bitfield_idx_t, bitfield> bitfields_;
+  d_vecmap_view<transport_idx_t, bitfield_idx_t const> transport_traffic_days_;
+  d_vecmap_view<bitfield_idx_t, bitfield const> bitfields_;
 
   // Only set if filters are used.
   // Hidden behind pointer to avoid transferring empty structs (perf impact).
@@ -148,7 +148,8 @@ using route_times = timetable::route_times;
 // relative to the route's first.
 // Ordered as unsigned in scan order: backward stores kEtReverseBase - x, so a
 // min() still yields the best trip (the later one).
-inline constexpr auto kEtInvalid = ~std::uint32_t{0};
+using packed_trip_t = std::uint32_t;
+inline constexpr auto kEtInvalid = ~packed_trip_t{0};
 inline constexpr auto kEtRelDayShift = 26U;
 inline constexpr auto kEtReverseBase = kEtInvalid - 1U;
 inline constexpr auto kEtDaysBefore = 28;
@@ -181,9 +182,9 @@ struct device_timetable {
                      (rt.n_patterns_ == 1U ? 0U : transport_pattern_[t])];
   }
 
-  __device__ __forceinline__ std::uint32_t route_stop_offset(
-      route_idx_t const r) const {
-    return route_location_seq_.bucket_starts_[to_idx(r)];
+  __device__ __forceinline__ route_stop_idx_t
+  route_stop_offset(route_idx_t const r) const {
+    return route_stop_idx_t{route_location_seq_.bucket_starts_[to_idx(r)]};
   }
 
   __device__ delta_t time_at_stop(day_idx_t const base,
@@ -308,7 +309,7 @@ struct device_timetable {
   }
 
   template <direction SearchDir>
-  __device__ __forceinline__ std::uint32_t pack_et(route_idx_t const r,
+  __device__ __forceinline__ packed_trip_t pack_et(route_idx_t const r,
                                                    transport const t,
                                                    day_idx_t const base) const {
     if (!t.is_valid()) {
@@ -325,7 +326,7 @@ struct device_timetable {
 
   template <direction SearchDir>
   __device__ __forceinline__ transport unpack_et(route_idx_t const r,
-                                                 std::uint32_t const p,
+                                                 packed_trip_t const p,
                                                  day_idx_t const base) const {
     auto const x = SearchDir == direction::kForward ? p : kEtReverseBase - p;
     auto const rel_day = x >> kEtRelDayShift;
@@ -341,8 +342,8 @@ struct device_timetable {
   std::uint32_t n_static_locations_;
   std::uint32_t n_routes_;
 
-  d_vecmap_view<location_idx_t, u8_minutes> transfer_time_;
-  d_vecmap_view<location_idx_t, location_idx_t> base_;
+  d_vecmap_view<location_idx_t, u8_minutes const> transfer_time_;
+  d_vecmap_view<location_idx_t, location_idx_t const> base_;
   cuda::std::array<d_vecvec_view<decltype(t{}.locations_.footpaths_out_[0])>,
                    kNProfiles>
       footpaths_out_;
@@ -350,24 +351,24 @@ struct device_timetable {
                    kNProfiles>
       footpaths_in_;
 
-  d_vecmap_view<transport_idx_t, delta> first_dep_;
-  d_vecmap_view<transport_idx_t, std::uint16_t> transport_pattern_;
-  d_vecmap_view<route_idx_t, route_times> route_times_;
+  d_vecmap_view<transport_idx_t, delta const> first_dep_;
+  d_vecmap_view<transport_idx_t, std::uint16_t const> transport_pattern_;
+  d_vecmap_view<route_idx_t, route_times const> route_times_;
   cuda::std::span<delta const> patterns_;  // per route: [event][pattern]
 
-  d_vecmap_view<route_idx_t, clasz> route_clasz_;
+  d_vecmap_view<route_idx_t, clasz const> route_clasz_;
 
   d_vecvec_view<decltype(t{}.route_location_seq_)> route_location_seq_;
   d_vecvec_view<decltype(t{}.location_routes_)> location_routes_;
 
-  d_vecmap_view<transport_idx_t, bitfield_idx_t> transport_traffic_days_;
-  d_vecmap_view<route_idx_t, bitfield_idx_t> route_traffic_days_;
-  d_vecmap_view<transport_idx_t, route_idx_t> transport_route_;
-  d_vecmap_view<bitfield_idx_t, bitfield> bitfields_;
+  d_vecmap_view<transport_idx_t, bitfield_idx_t const> transport_traffic_days_;
+  d_vecmap_view<route_idx_t, bitfield_idx_t const> route_traffic_days_;
+  d_vecmap_view<transport_idx_t, route_idx_t const> transport_route_;
+  d_vecmap_view<bitfield_idx_t, bitfield const> bitfields_;
 
   device_transport_filters<route_idx_t> const* filters_{nullptr};
 
-  cuda::std::span<std::uint32_t const> route_of_stop_;
+  d_vecmap_view<route_stop_idx_t, route_idx_t const> route_of_stop_;
 
   interval<date::sys_days> internal_interval_days_;
 };
