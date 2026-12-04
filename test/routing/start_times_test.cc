@@ -3,8 +3,7 @@
 #include "utl/equal_ranges_linear.h"
 
 #include "nigiri/loader/gtfs/load_timetable.h"
-#include "nigiri/loader/hrd/load_timetable.h"
-#include "nigiri/loader/init_finish.h"
+#include "nigiri/loader/load.h"
 #include "nigiri/routing/start_times.h"
 #include "nigiri/rt/create_rt_timetable.h"
 #include "nigiri/rt/rt_timetable.h"
@@ -267,10 +266,7 @@ start_time=2020-03-30 00:00
 
 TEST(routing, start_times) {
   auto const src = source_idx_t{0U};
-  auto tt = timetable{};
-  tt.date_range_ = full_period();
-  load_timetable(src, loader::hrd::hrd_5_20_26, files_simple(), tt);
-  finalize(tt);
+  auto const tt = loader::load(files_simple(), full_period());
 
   using namespace date;
   auto const A = tt.locations_.location_id_to_idx_.at(
@@ -282,8 +278,8 @@ TEST(routing, start_times) {
              interval<unixtime_t>{sys_days{2020_y / March / 30},
                                   sys_days{2020_y / March / 31}},
              {{A, 15_minutes, 0}, {B, 30_minutes, 0}}, {}, {},
-             duration_t::max(), location_match_mode::kExact, false, starts,
-             true, 0, {});
+             duration_t::max(), location_match_mode::kExact, starts, true, 0,
+             {});
   std::sort(begin(starts), end(starts),
             [](auto&& a, auto&& b) { return a > b; });
   starts.erase(std::unique(begin(starts), end(starts)), end(starts));
@@ -351,12 +347,9 @@ TEST(routing, rt_start_times) {
   using namespace nigiri::loader::gtfs;
   using namespace date;
 
-  timetable tt;
-  register_special_stations(tt);
-  tt.date_range_ = {sys_days{2024_y / July / 1}, sys_days{2024_y / July / 31}};
   auto const src = source_idx_t{0};
-  load_timetable({}, src, rt_start_times_files(), tt);
-  finalize(tt);
+  auto const tt = loader::load(rt_start_times_files(),
+                               {2024_y / July / 1, 2024_y / July / 31});
 
   auto rtt = rt::create_rt_timetable(tt, sys_days{2024_y / July / 10});
 
@@ -369,7 +362,7 @@ TEST(routing, rt_start_times) {
                interval<unixtime_t>{sys_days{2024_y / July / 9} + 21_hours,
                                     sys_days{2024_y / July / 9} + 23_hours},
                {{A, 15_minutes, 0}}, {}, {}, duration_t::max(),
-               location_match_mode::kExact, false, starts, true, 0, {});
+               location_match_mode::kExact, starts, true, 0, {});
     std::sort(begin(starts), end(starts),
               [](auto&& a, auto&& b) { return a > b; });
     starts.erase(std::unique(begin(starts), end(starts)), end(starts));

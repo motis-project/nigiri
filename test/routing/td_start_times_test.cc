@@ -3,7 +3,7 @@
 #include "utl/equal_ranges_linear.h"
 
 #include "nigiri/loader/gtfs/load_timetable.h"
-#include "nigiri/loader/init_finish.h"
+#include "nigiri/loader/load.h"
 #include "nigiri/routing/start_times.h"
 #include "nigiri/rt/create_rt_timetable.h"
 #include "nigiri/rt/gtfsrt_update.h"
@@ -96,34 +96,31 @@ T1,11:00:00,11:00:00,B,2,0,0
 
 TEST(routing, td_start_times) {
   auto const src = source_idx_t{0U};
-  auto tt = timetable{};
-  tt.date_range_ =
-      interval{sys_days{2020_y / March / 30}, sys_days{2020_y / March / 32}};
-  load_timetable({}, source_idx_t{0}, test_files(), tt);
-  finalize(tt);
+  auto tt =
+      loader::load(test_files(), {2020_y / March / 30, 2020_y / March / 32});
 
   using namespace date;
   auto const A = tt.locations_.location_id_to_idx_.at(
       location_id{.id_ = "A", .src_ = src});
   auto starts = std::vector<start>{};
-  get_starts(direction::kForward, tt, nullptr,
-             interval<unixtime_t>{sys_days{2020_y / March / 30},
-                                  sys_days{2020_y / March / 31}},
-             {},
-             hash_map<location_idx_t, std::vector<td_offset>>{{std::pair{
-                 A,
-                 std::vector<td_offset>{
-                     {.valid_from_ = sys_days{1970_y / January / 1},
-                      .duration_ = footpath::kMaxDuration,
-                      .transport_mode_payload_ = 0U},
-                     {.valid_from_ = sys_days{2020_y / March / 30} + 10h,
-                      .duration_ = 10min,
-                      .transport_mode_payload_ = 0U},
-                     {.valid_from_ = sys_days{2020_y / March / 30} + 12h,
-                      .duration_ = footpath::kMaxDuration,
-                      .transport_mode_payload_ = 0U}}}}},
-             {}, kMaxTravelTime, location_match_mode::kExact, false, starts,
-             true, 0U, {});
+  get_starts(
+      direction::kForward, tt, nullptr,
+      interval<unixtime_t>{sys_days{2020_y / March / 30},
+                           sys_days{2020_y / March / 31}},
+      {},
+      hash_map<location_idx_t, std::vector<td_offset>>{
+          {std::pair{A,
+                     std::vector<td_offset>{
+                         {.valid_from_ = sys_days{1970_y / January / 1},
+                          .duration_ = kTdFootpathBan,
+                          .transport_mode_payload_ = 0U},
+                         {.valid_from_ = sys_days{2020_y / March / 30} + 10h,
+                          .duration_ = 10min,
+                          .transport_mode_payload_ = 0U},
+                         {.valid_from_ = sys_days{2020_y / March / 30} + 12h,
+                          .duration_ = kTdFootpathBan,
+                          .transport_mode_payload_ = 0U}}}}},
+      {}, kMaxTravelTime, location_match_mode::kExact, starts, true, 0U, {});
   std::sort(begin(starts), end(starts),
             [](auto&& a, auto&& b) { return a > b; });
   starts.erase(std::unique(begin(starts), end(starts)), end(starts));
@@ -150,11 +147,8 @@ TEST(routing, td_start_times) {
 
 TEST(routing, td_start_times_rt_infeasible) {
   auto const day = sys_days{2019_y / May / 1};
-  auto tt = timetable{};
-  tt.date_range_ = {sys_days{2019_y / April / 30}, sys_days{2019_y / May / 2}};
-  register_special_stations(tt);
-  load_timetable({}, source_idx_t{0}, rt_test_files(), tt);
-  finalize(tt);
+  auto tt =
+      loader::load(rt_test_files(), {2019_y / April / 30, 2019_y / May / 2});
 
   // T1 departs 10min late -> real-time transport, departure at A 10:10.
   auto rtt = rt::create_rt_timetable(tt, day);
@@ -186,12 +180,12 @@ TEST(routing, td_start_times_rt_infeasible) {
       hash_map<location_idx_t, std::vector<td_offset>>{{std::pair{
           A,
           std::vector<td_offset>{{.valid_from_ = sys_days{1970_y / January / 1},
-                                  .duration_ = footpath::kMaxDuration,
+                                  .duration_ = kTdFootpathBan,
                                   .transport_mode_payload_ = 0U},
                                  {.valid_from_ = day + 10h + 30min,
                                   .duration_ = 5min,
                                   .transport_mode_payload_ = 0U}}}}},
-      {}, kMaxTravelTime, location_match_mode::kIntermodal, false, starts,
-      false, 0U, {});
+      {}, kMaxTravelTime, location_match_mode::kIntermodal, starts, false, 0U,
+      {});
   EXPECT_TRUE(starts.empty());
 }

@@ -2,7 +2,7 @@
 
 #include "nigiri/loader/dir.h"
 #include "nigiri/loader/gtfs/load_timetable.h"
-#include "nigiri/loader/init_finish.h"
+#include "nigiri/loader/load.h"
 
 #include "nigiri/routing/query.h"
 #include "nigiri/special_stations.h"
@@ -55,11 +55,7 @@ R1_MON,10:00:00,10:00:00,S2,1,0,0
 
 timetable get_tt() {
   static auto const files = mem_dir::read(kTimetable);
-  timetable tt;
-  tt.date_range_ = {sys_days{2026_y / June / 01}, sys_days{2026_y / June / 07}};
-  register_special_stations(tt);
-  load_timetable({}, source_idx_t{0}, files, tt);
-  finalize(tt);
+  auto const tt = loader::load(files, {2026_y / June / 01, 2026_y / June / 07});
   return tt;
 }
 
@@ -91,7 +87,6 @@ TEST(routing, pong_ignores_interval) {
                                               4_hours + 1_minutes},
       .start_match_mode_ = routing::location_match_mode::kEquivalent,
       .dest_match_mode_ = routing::location_match_mode::kEquivalent,
-      .use_start_footpaths_ = false,
       .start_ = {{S0, 0min, 0U}},
       .destination_ = {{S2, 0min, 0U}},
       .max_travel_time_ = 5h,
@@ -110,7 +105,6 @@ TEST(routing, pong_ignores_interval) {
                                sys_days{2026_y / June / 01} + 4_hours},
       .start_match_mode_ = routing::location_match_mode::kEquivalent,
       .dest_match_mode_ = routing::location_match_mode::kEquivalent,
-      .use_start_footpaths_ = false,
       .start_ = {{S0, 0min, 0U}},
       .destination_ = {{S2, 0min, 0U}},
       .max_travel_time_ = 5h,
@@ -133,7 +127,6 @@ TEST(routing, pong_min_lookahead) {
       .start_time_ = unixtime_t{sys_days{2026_y / June / 01}},
       .start_match_mode_ = routing::location_match_mode::kEquivalent,
       .dest_match_mode_ = routing::location_match_mode::kEquivalent,
-      .use_start_footpaths_ = false,
       .start_ = {{S0, 0min, 0U}},
       .destination_ = {{S2, 0min, 0U}},
       .max_travel_time_ = 5h,
@@ -151,7 +144,6 @@ TEST(routing, pong_min_lookahead) {
       .start_time_ = unixtime_t{sys_days{2026_y / June / 01}},
       .start_match_mode_ = routing::location_match_mode::kEquivalent,
       .dest_match_mode_ = routing::location_match_mode::kEquivalent,
-      .use_start_footpaths_ = false,
       .start_ = {{S0, 0min, 0U}},
       .destination_ = {{S2, 0min, 0U}},
       .max_travel_time_ = 4h + 59min,

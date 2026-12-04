@@ -108,7 +108,7 @@ using td_offsets_t = hash_map<location_idx_t, std::vector<routing::td_offset>>;
 
 struct query {
   void flip_dir();
-  void sanitize(timetable const&);
+  query& sanitize(timetable const&);
   bool operator==(query const& o) const;
 
   start_time_t start_time_{};
@@ -116,7 +116,6 @@ struct query {
       nigiri::routing::location_match_mode::kExact};
   location_match_mode dest_match_mode_{
       nigiri::routing::location_match_mode::kExact};
-  bool use_start_footpaths_{false};
   std::vector<offset> start_{}, destination_{};
   td_offsets_t td_start_{}, td_dest_{};
   duration_t max_start_offset_{kMaxTravelTime};
