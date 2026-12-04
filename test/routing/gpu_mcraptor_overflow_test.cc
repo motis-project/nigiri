@@ -215,7 +215,7 @@ TEST(gpu_mcraptor, capacity_overflows_throw) {
             {},
             "route_bag=true",
             4U,
-            "65 boardings at S, sequential route bag of 64"}}) {
+            "65 boardings at S, the pairwise scan holds 64 per stop"}}) {
     auto const f = fixture{c.per_stop_};
     ASSERT_EQ(f.n_, run_cpu(f.tt_, f.query(f.n_)).size()) << c.what_;
 
