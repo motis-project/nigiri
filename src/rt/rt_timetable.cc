@@ -173,6 +173,37 @@ rt_transport_idx_t rt_timetable::add_rt_transport(
   return rt_transport_idx_t{rt_t_idx};
 }
 
+bool rt_timetable::update_time(rt_transport_idx_t const rt_t,
+                               stop_idx_t const stop_idx,
+                               event_type const ev_type,
+                               unixtime_t const new_time,
+                               rt_data_state const state) {
+  if (!rt_interval().contains(new_time)) {
+    return false;
+  }
+
+  auto const ev_idx = event_idx(rt_t, stop_idx, ev_type);
+  auto const d = unix_to_delta(new_time);
+
+  log(log_lvl::info, "nigiri.rt.update_time",
+      "Time update stop {} new state {} old state {}", stop_idx, int(state),
+      int(rt_transport_data_states_[rt_t][ev_idx]));
+
+  if (rt_transport_data_states_[rt_t][ev_idx] > state) {
+    log(log_lvl::info, "nigiri.rt.update_time",
+        "ignored time update, because it had lower accuracy");
+    std::cerr << "old " << int(rt_transport_data_states_[rt_t][ev_idx])
+              << ", new: " << int(state) << std::endl;
+    return false;
+  }
+
+  rt_transport_stop_times_[rt_t][ev_idx] = d;
+  rt_transport_data_states_[rt_t][ev_idx] = state;
+
+  coverage_.extend(delta_to_unix(base_day_, d));
+  return true;
+}
+
 void rt_timetable::set_track(rt_transport_idx_t const rt_t,
                              stop_idx_t const stop_idx,
                              event_type const ev_type,

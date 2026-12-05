@@ -25,12 +25,13 @@
 
 namespace nigiri {
 
+// order decides if data will be replaced or not
 enum class rt_data_state : std::uint8_t {
   kNoRtData,
   kInconsistent,
-  kObserved,
   kPropagated,
-  kPredicted
+  kPredicted,
+  kObserved,
 };
 
 // If set, the bitfield has to be looked up in the RT timetable.
@@ -110,17 +111,7 @@ struct rt_timetable {
                    stop_idx_t const stop_idx,
                    event_type const ev_type,
                    unixtime_t const new_time,
-                   rt_data_state const state = rt_data_state::kPredicted) {
-    if (!rt_interval().contains(new_time)) {
-      return false;
-    }
-    auto const ev_idx = event_idx(rt_t, stop_idx, ev_type);
-    auto const d = unix_to_delta(new_time);
-    rt_transport_stop_times_[rt_t][ev_idx] = d;
-    rt_transport_data_states_[rt_t][ev_idx] = state;
-    coverage_.extend(delta_to_unix(base_day_, d));
-    return true;
-  }
+                   rt_data_state const state = rt_data_state::kPredicted);
 
   void set_data_state(rt_transport_idx_t const rt_t,
                       stop_idx_t const stop_idx,

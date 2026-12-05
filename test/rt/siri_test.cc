@@ -1028,6 +1028,130 @@ constexpr auto const kMultipleMatchesMsg2 =
   </ServiceDelivery>
 </Siri>)";
 
+constexpr auto const kPartial =
+    R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Siri xmlns:datex="http://datex2.eu/schema/2_0RC1/2_0" xmlns="http://www.siri.org.uk/siri" xmlns:acsb="http://www.ifopt.org.uk/acsb" xmlns:ifopt="http://www.ifopt.org.uk/ifopt" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xs="http://www.w3.org/2001/XMLSchema" version="2.0">
+  <ServiceDelivery>
+    <ResponseTimestamp>2025-07-21T12:58:55.126Z</ResponseTimestamp>
+    <ProducerRef>rcsued-siri-spnv</ProducerRef>
+    <RequestMessageRef>49758e6c-ac3b-4778-aaca-5921ef0834d2</RequestMessageRef>
+    <EstimatedTimetableDelivery version="2.0">
+      <ResponseTimestamp>2025-07-21T12:58:55.126Z</ResponseTimestamp>
+      <RequestMessageRef>49758e6c-ac3b-4778-aaca-5921ef0834d2</RequestMessageRef>
+      <EstimatedJourneyVersionFrame>
+        <EstimatedVehicleJourney>
+          <LineRef>1</LineRef>
+          <DirectionRef>Rostock Hbf#Warnemünde</DirectionRef>
+          <FramedVehicleJourneyRef>
+            <DataFrameRef>2025-07-21</DataFrameRef>
+            <DatedVehicleJourneyRef>33374-800156-8010304-142600_x35__x33_ADD_x33__x35_DB-s</DatedVehicleJourneyRef>
+          </FramedVehicleJourneyRef>
+          <PublishedLineName>S1</PublishedLineName>
+          <DirectionName>Warnemünde</DirectionName>
+          <OriginRef>8010304</OriginRef>
+          <OriginName>Rostock Hbf</OriginName>
+          <DestinationRef>8013236</DestinationRef>
+          <OperatorRef>800156</OperatorRef>
+          <ProductCategoryRef>S</ProductCategoryRef>
+          <Monitored>true</Monitored>
+          <PredictionInaccurate>false</PredictionInaccurate>
+          <VehicleJourneyRef>33374-800156-8010304-142600#!ADD!#DB-s</VehicleJourneyRef>
+          <RecordedCalls>
+            <!-- first two calls missing -->
+            <RecordedCall>
+              <StopPointRef>8012805</StopPointRef>
+              <VisitNumber>100</VisitNumber>
+              <PredictionInaccurate>false</PredictionInaccurate>
+              <AimedArrivalTime>2025-07-21T14:31:00+02:00</AimedArrivalTime>
+              <ExpectedArrivalTime>2025-07-21T14:35:00+02:00</ExpectedArrivalTime>
+              <ArrivalPlatformName>1</ArrivalPlatformName>
+              <AimedDepartureTime>2025-07-21T14:32:00+02:00</AimedDepartureTime>
+              <ExpectedDepartureTime>2025-07-21T14:36:00+02:00</ExpectedDepartureTime>
+              <DeparturePlatformName>1</DeparturePlatformName>
+            </RecordedCall>
+            <RecordedCall>
+              <StopPointRef>8012803</StopPointRef>
+              <VisitNumber>100</VisitNumber>
+              <PredictionInaccurate>false</PredictionInaccurate>
+              <AimedArrivalTime>2025-07-21T14:35:00+02:00</AimedArrivalTime>
+              <ExpectedArrivalTime>2025-07-21T14:38:00+02:00</ExpectedArrivalTime>
+              <ArrivalPlatformName>1</ArrivalPlatformName>
+              <AimedDepartureTime>2025-07-21T14:36:00+02:00</AimedDepartureTime>
+              <ExpectedDepartureTime>2025-07-21T14:39:00+02:00</ExpectedDepartureTime>
+              <DeparturePlatformName>1</DeparturePlatformName>
+            </RecordedCall>
+            <RecordedCall>
+              <StopPointRef>8012807</StopPointRef>
+              <VisitNumber>100</VisitNumber>
+              <PredictionInaccurate>false</PredictionInaccurate>
+              <AimedArrivalTime>2025-07-21T14:37:00+02:00</AimedArrivalTime>
+              <ExpectedArrivalTime>2025-07-21T14:40:00+02:00</ExpectedArrivalTime>
+              <ArrivalPlatformName>1</ArrivalPlatformName>
+              <AimedDepartureTime>2025-07-21T14:38:00+02:00</AimedDepartureTime>
+              <ExpectedDepartureTime>2025-07-21T14:41:00+02:00</ExpectedDepartureTime>
+              <DeparturePlatformName>1</DeparturePlatformName>
+            </RecordedCall>
+            <RecordedCall>
+              <StopPointRef>8011523</StopPointRef>
+              <VisitNumber>100</VisitNumber>
+              <PredictionInaccurate>false</PredictionInaccurate>
+              <AimedArrivalTime>2025-07-21T14:41:00+02:00</AimedArrivalTime>
+              <ExpectedArrivalTime>2025-07-21T14:43:00+02:00</ExpectedArrivalTime>
+              <ArrivalPlatformName>1</ArrivalPlatformName>
+              <AimedDepartureTime>2025-07-21T14:41:00+02:00</AimedDepartureTime>
+              <ExpectedDepartureTime>2025-07-21T14:45:00+02:00</ExpectedDepartureTime>
+              <DeparturePlatformName>1</DeparturePlatformName>
+            </RecordedCall>
+            <RecordedCall>
+              <StopPointRef>8012271</StopPointRef>
+              <VisitNumber>100</VisitNumber>
+              <PredictionInaccurate>false</PredictionInaccurate>
+              <AimedArrivalTime>2025-07-21T14:42:00+02:00</AimedArrivalTime>
+              <ExpectedArrivalTime>2025-07-21T14:46:00+02:00</ExpectedArrivalTime>
+              <ArrivalPlatformName>1</ArrivalPlatformName>
+              <AimedDepartureTime>2025-07-21T14:43:00+02:00</AimedDepartureTime>
+              <ExpectedDepartureTime>2025-07-21T14:47:00+02:00</ExpectedDepartureTime>
+              <DeparturePlatformName>1</DeparturePlatformName>
+            </RecordedCall>
+            <RecordedCall>
+              <StopPointRef>8012221</StopPointRef>
+              <VisitNumber>100</VisitNumber>
+              <PredictionInaccurate>false</PredictionInaccurate>
+              <AimedArrivalTime>2025-07-21T14:44:00+02:00</AimedArrivalTime>
+              <ExpectedArrivalTime>2025-07-21T14:49:00+02:00</ExpectedArrivalTime>
+              <ArrivalPlatformName>1</ArrivalPlatformName>
+              <AimedDepartureTime>2025-07-21T14:45:00+02:00</AimedDepartureTime>
+              <ExpectedDepartureTime>2025-07-21T14:50:00+02:00</ExpectedDepartureTime>
+              <DeparturePlatformName>1</DeparturePlatformName>
+            </RecordedCall>
+            <RecordedCall>
+              <StopPointRef>8013237</StopPointRef>
+              <VisitNumber>100</VisitNumber>
+              <PredictionInaccurate>false</PredictionInaccurate>
+              <AimedArrivalTime>2025-07-21T14:48:00+02:00</AimedArrivalTime>
+              <ExpectedArrivalTime>2025-07-21T14:53:00+02:00</ExpectedArrivalTime>
+              <ArrivalPlatformName>1</ArrivalPlatformName>
+              <AimedDepartureTime>2025-07-21T14:48:00+02:00</AimedDepartureTime>
+              <ExpectedDepartureTime>2025-07-21T14:54:00+02:00</ExpectedDepartureTime>
+              <DeparturePlatformName>1</DeparturePlatformName>
+            </RecordedCall>
+            <RecordedCall>
+              <StopPointRef>8013236</StopPointRef>
+              <VisitNumber>100</VisitNumber>
+              <PredictionInaccurate>false</PredictionInaccurate>
+              <AimedArrivalTime>2025-07-21T14:50:00+02:00</AimedArrivalTime>
+              <ExpectedArrivalTime>2025-07-21T14:55:00+02:00</ExpectedArrivalTime>
+              <ArrivalPlatformName>3</ArrivalPlatformName>
+            </RecordedCall>
+          </RecordedCalls>
+          <EstimatedCalls/>
+          <IsCompleteStopSequence>true</IsCompleteStopSequence>
+        </EstimatedVehicleJourney>
+      </EstimatedJourneyVersionFrame>
+    </EstimatedTimetableDelivery>
+  </ServiceDelivery>
+</Siri>)";
+
 }  // namespace
 
 TEST(siri_update, matching) {
@@ -1250,4 +1374,91 @@ TEST(siri_update, matching_multiple) {
     auto const fr = rt::frun{tt, &rtt, r};
     EXPECT_EQ(1, fr[0].delay(nigiri::event_type::kDep).count());
   }
+}
+
+#include "nigiri/rt/gtfsrt_resolve_run.h"
+#include "nigiri/rt/gtfsrt_update.h"
+#include "nigiri/rt/util.h"
+
+#include <chrono>
+
+TEST(siri_update, gtfsrt_single_prediction_preserves_siri) {
+  using namespace std::chrono_literals;
+
+  auto const src_idx = source_idx_t{0};
+  auto tt =
+      loader::load(siri_test_files(), {2025_y / July / 1, 2025_y / July / 31});
+
+  auto rtt = rt::create_rt_timetable(tt, date::sys_days{2025_y / July / 21});
+
+  auto u = rt::vdv_aus::updater{tt, src_idx,
+                                rt::vdv_aus::updater::xml_format::kSiri};
+
+  {
+    auto doc = pugi::xml_document{};
+    doc.load_string(kPartial);
+    u.update(rtt, doc);
+  }
+
+  auto td = transit_realtime::TripDescriptor{};
+  td.set_trip_id("2879065600");
+  td.set_start_date("20250721");
+  td.set_start_time("14:26:00");
+
+  auto const [r, t] = rt::gtfsrt_resolve_run(date::sys_days{2025_y / July / 21},
+                                             tt, &rtt, src_idx, td);
+
+  ASSERT_TRUE(r.valid());
+  ASSERT_TRUE(r.is_rt());
+
+  auto const fr = rt::frun{tt, &rtt, r};
+  ASSERT_GT(fr.size(), 2U);
+
+  auto const third_arr = fr[2].time(event_type::kArr);
+
+  auto const gtfsrt_json = R"({
+    "header": {
+      "gtfsRealtimeVersion": "2.0",
+      "incrementality": "FULL_DATASET"
+    },
+    "entity": [{
+      "id": "single-prediction",
+      "tripUpdate": {
+        "trip": {
+          "tripId": "2879065600",
+          "startDate": "20250721",
+          "startTime": "14:26:00"
+        },
+        "stopTimeUpdate": [
+          {
+            "stopId": "de:13003:1489:2:2",
+            "stopSequence": 0,
+            "departure": {
+              "delay": 120
+            }
+          },
+          {
+            "stopId": "de:13003:853:3:1",
+            "stopSequence": 1,
+            "departure": {
+              "delay": 60
+            }
+          }
+        ]
+      }
+    }]
+  })";
+
+  auto const msg = rt::json_to_protobuf(gtfsrt_json);
+  auto const stats = rt::gtfsrt_update_buf(tt, rtt, src_idx, "", msg);
+  EXPECT_EQ(stats.total_entities_, 1);
+  EXPECT_EQ(stats.total_entities_success_, 1);
+
+  auto const updated_fr = rt::frun{tt, &rtt, r};
+
+  EXPECT_EQ(std::chrono::seconds{120}, updated_fr[0].delay(event_type::kDep));
+  EXPECT_EQ(std::chrono::seconds{60}, updated_fr[1].delay(event_type::kDep));
+
+  // events after the GTFS-RT section keep the SIRI data
+  EXPECT_EQ(third_arr, updated_fr[2].time(event_type::kArr));
 }

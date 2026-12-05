@@ -487,6 +487,7 @@ void update_event(rt_timetable& rtt,
             rs.get_loc(), et == event_type::kArr ? "ARR" : "DEP",
             rs.scheduled_time(et), delay.count() >= 0 ? "+" : "",
             delay.count());
+
   if (!rtt.update_time(rs.fr_->rt_, rs.stop_idx_, et, new_time, state)) {
     return;
   }
