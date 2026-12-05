@@ -85,6 +85,14 @@ struct journey {
   };
 
   bool dominates(journey const& o) const {
+    return tuple_dominates(o) &&
+           non_transit_minutes_ <= o.non_transit_minutes_ &&
+           uses_avoided_mode_ <= o.uses_avoided_mode_ &&
+           mode_switches_ <= o.mode_switches_;
+  }
+
+  // (start, dest, transfers) only: for counting connections
+  bool tuple_dominates(journey const& o) const {
     auto const is_fwd = start_time_ != dest_time_
                             ? start_time_ <= dest_time_
                             : o.start_time_ <= o.dest_time_;
@@ -125,6 +133,10 @@ struct journey {
   unixtime_t dest_time_{};
   location_idx_t dest_{};
   std::uint8_t transfers_{0U};
+  // extra criteria, only set by algorithms optimizing them
+  std::uint16_t non_transit_minutes_{0U};  // walks, each floored to 5 minutes
+  bool uses_avoided_mode_{false};  // rides a query::avoided_claszes_ class
+  std::uint8_t mode_switches_{0U};  // vehicle-class switches
   bool error_{false};
   bool is_reconstructed_{false};
 };
