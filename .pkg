@@ -9,7 +9,7 @@
 [date]
   url=git@github.com:motis-project/date.git
   branch=master
-  commit=ce88cc33b5551f66655614eeebb7c5b7189025fb
+  commit=27f0901418510a852a5bcb1d9c72a485698d0c19
 [fmt]
   url=git@github.com:motis-project/fmt.git
   branch=master
