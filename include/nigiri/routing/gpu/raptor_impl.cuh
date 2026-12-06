@@ -608,27 +608,30 @@ struct raptor_impl {
     auto const target = to_idx(target_l);
     auto const fp_target_time = clamp(tmp_time + dir(duration));
 
-    if constexpr (!WithBounds) {
-      // Required for pong search. Target pruning to save writes.
-      if (is_better(fp_target_time, best_.get(target_l, Vias))) {
-        round_times_.update_min(k, target_l, Vias, fp_target_time, bc);
-        touch_round(k, target_l);
-      }
-    }
-
-    if (!is_better_loose(fp_target_time, t_at_dest)) {
+    // one best_ read, one round_times_ atomic: the ping writes every label
+    // better than best_ (the pong needs complete bounds), the pong only those
+    // it keeps; bookkeeping only if this write improved the cell
+    if (!is_better(fp_target_time, best_.get(target_l, Vias))) {
       return;
     }
-
-    if (is_better(fp_target_time, best_.get(target_l, Vias)) &&
-        within_bounds(k, target_l, fp_target_time)) {
-      round_times_.update_min(k, target_l, Vias, fp_target_time, bc);
-      touch_round(k, target_l);
-      best_.update_min(target_l, Vias, fp_target_time);
-      station_mark_.mark(target);
-      if (is_dest_[target]) {
-        update_time_at_dest(k, fp_target_time);
+    auto const keep = is_better_loose(fp_target_time, t_at_dest) &&
+                      within_bounds(k, target_l, fp_target_time);
+    if constexpr (WithBounds) {
+      if (!keep) {
+        return;
       }
+    }
+    if (!round_times_.update_min(k, target_l, Vias, fp_target_time, bc)) {
+      return;
+    }
+    touch_round(k, target_l);
+    if (!keep) {
+      return;
+    }
+    best_.update_min(target_l, Vias, fp_target_time);
+    station_mark_.mark(target);
+    if (is_dest_[target]) {
+      update_time_at_dest(k, fp_target_time);
     }
   }
 
