@@ -7,7 +7,6 @@
 
 namespace nigiri::routing::gpu {
 
-// td egress offsets on the device, indexed by position in the location set.
 using td_dest_group_idx_t = cista::strong<std::uint32_t, struct td_dest_group_>;
 using td_dest_offsets_t = vecvec<td_dest_group_idx_t, td_offset>;
 struct d_td_result {
