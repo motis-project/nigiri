@@ -24,10 +24,12 @@ std::pair<int, int> launch_dims(Kernel kernel) {
       });
 }
 
-template <typename Kernel, typename... Args>
+// Threads != 0: blocks of Threads threads (kernels whose blocks cooperate)
+template <int Threads = 0, typename Kernel, typename... Args>
 void launch(Kernel kernel, cudaStream_t stream, Args&&... args) {
   auto const [blocks, threads] = launch_dims(kernel);
-  kernel<<<blocks, threads, 0, stream>>>(std::forward<Args>(args)...);
+  auto const t = Threads != 0 ? Threads : threads;
+  kernel<<<blocks * threads / t, t, 0, stream>>>(std::forward<Args>(args)...);
 }
 
 }  // namespace nigiri::routing::gpu

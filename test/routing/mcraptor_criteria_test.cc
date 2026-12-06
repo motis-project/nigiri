@@ -483,7 +483,7 @@ TEST(mcraptor_criteria, ride_has_the_route_class) {
   check(&rtt, "10:10 10:40 t0 c0 f0 s0", "10:10 10:40 t0 c0 f1 s0");
 }
 
-// An rt run is a single trip: its route bag holds the carried extras alone.
+// An rt run is a single trip: its route bag holds the carried criteria alone.
 // From a fixed start time, XA (20 min walk, a bus: the run's group), XB (5 min,
 // a flight) and XC (10 min, rail) reach X0, X1, X2 in time for the late run
 // X_RUN. Before the run, the different groups keep all three apart; at X9 all

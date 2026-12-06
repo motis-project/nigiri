@@ -23,4 +23,16 @@ __device__ __forceinline__ unsigned get_global_stride() {
   return get_block_stride() * gridDim.x * gridDim.y;
 }
 
+__device__ __forceinline__ unsigned get_lane_id() {
+  return get_global_thread_id() % kWarpSize;
+}
+
+__device__ __forceinline__ unsigned get_global_warp_id() {
+  return get_global_thread_id() / kWarpSize;
+}
+
+__device__ __forceinline__ unsigned get_global_warp_stride() {
+  return get_global_stride() / kWarpSize;
+}
+
 }  // namespace nigiri::routing::gpu

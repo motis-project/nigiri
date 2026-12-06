@@ -32,6 +32,12 @@ constexpr auto const kNoTransferAllowedMinutes =
 // operator==, copies) would have to exist in device memory
 #define kIntermodalTarget (get_special_station(special_station::kEnd))
 
+struct et_task {
+  route_idx_t r_;
+  stop_idx_t stop_idx_;
+  delta_t time_;
+};
+
 template <direction SearchDir, bool WithBounds>
 struct raptor_impl {
   static constexpr via_offset_t Vias = 0U;
@@ -116,25 +122,17 @@ struct raptor_impl {
     auto const global_t_id = get_global_thread_id();
 
     if (has_reusable_round_times_ != 0U) {
-      auto const lane = global_t_id % kWarpSize;
-      auto const warp_id = global_t_id / kWarpSize;
-      auto const n_warps = get_global_stride() / kWarpSize;
-      auto const* row = &round_touched_[k * round_touched_stride_];
-
-      for (auto w = warp_id; w < round_touched_stride_; w += n_warps) {
-        auto const bits = row[w];
-        if (bits == 0U) {
-          continue;
-        }
-
-        auto const my_i = w * kWarpSize + lane;
-        if (((bits >> lane) & 1U) != 0U && my_i < tt_.n_locations_) {
-          auto const l = location_idx_t{my_i};
-          for (auto v = 0U; v != Vias + 1; ++v) {
-            best_.update_min(l, v, round_times_.get(k, l, v));
-          }
-        }
-      }
+      for_each_marked_bit(round_touched_.subspan(k * round_touched_stride_,
+                                                 round_touched_stride_),
+                          false, [&](unsigned const i) {
+                            if (i < tt_.n_locations_) {
+                              auto const l = location_idx_t{i};
+                              for (auto v = 0U; v != Vias + 1; ++v) {
+                                best_.update_min(l, v,
+                                                 round_times_.get(k, l, v));
+                              }
+                            }
+                          });
 
       for (auto d = global_t_id; d < n_dest_locs_; d += get_global_stride()) {
         update_time_at_dest(k, round_times_.get(k, dest_locs_[d], Vias));
@@ -154,9 +152,17 @@ struct raptor_impl {
 
   // any_marked_: no route at the stations means convergence
   // (begin_transit_phase_kernel)
-  __device__ void mark_routes(unsigned const) {
-    mark_from_locations(station_mark_, tt_.location_routes_, route_mark_,
-                        any_marked_);
+  // a route only for a station where it may board (else no task there)
+  __device__ void mark_routes(unsigned const k) {
+    mark_from_locations(
+        station_mark_, tt_.location_routes_, route_mark_, any_marked_,
+        [&](unsigned const l, route_idx_t const r) {
+          if (route_mark_[to_idx(r)]) {
+            return false;  // already marked (from another station)
+          }
+          auto const t = round_times_.get(k - 1, location_idx_t{l}, 0U);
+          return t != kInvalid && may_board(k, r, t);
+        });
   }
 
   __device__ void mark_rt_transports(unsigned const) {
@@ -356,16 +362,16 @@ struct raptor_impl {
     // One warp per route:
     // - lanes cooperate on the route's stops via update_route_warp
     // - all lanes share warp_id for the warp shuffles and __any_sync
-    auto const lane = get_global_thread_id() % kWarpSize;
-    auto const warp_id = get_global_thread_id() / kWarpSize;
-    auto const n_warps = get_global_stride() / kWarpSize;
+    auto const lane = get_lane_id();
 
     auto const n_marked = *route_list_count_;
-    for (auto idx = warp_id; idx < n_marked; idx += n_warps) {
+    for (auto idx = get_global_warp_id(); idx < n_marked;
+         idx += get_global_warp_stride()) {
       auto const i = route_list_[idx];
       auto const r = route_idx_t{i};
       if constexpr (WithClaszFilter) {
         if (!is_allowed(allowed_claszes_, tt_.route_clasz_[r])) {
+          reset_et_results(r, lane);
           continue;
         }
       }
@@ -373,6 +379,7 @@ struct raptor_impl {
       if constexpr (WithFilters) {
         auto section_mask = 0U;
         if (!transport_allowed<IsWheelchair>(*tt_.filters_, i, section_mask)) {
+          reset_et_results(r, lane);
           continue;
         }
         auto const marked =
@@ -392,47 +399,59 @@ struct raptor_impl {
     }
   }
 
+  // et_result_ is all-invalid between rounds: a route the scan skips resets
+  // its stops' results itself
+  __device__ void reset_et_results(route_idx_t const r, unsigned const lane) {
+    auto const from = tt_.route_stop_offset(r);
+    auto const n = static_cast<unsigned>(tt_.route_location_seq_[r].size());
+    for (auto s = lane; s < n; s += kWarpSize) {
+      et_result_[from + static_cast<stop_idx_t>(s)] = kEtInvalid;
+    }
+  }
+
   template <bool WithClaszFilter, bool IsWheelchair, bool WithFilters>
   __device__ void update_rt_transports(unsigned const k) {
     // one warp per marked rt transport: lanes cooperate over the stop
     // sequence (coalesced stop-time loads; boarding chain = warp prefix-max)
-    auto const lane = get_global_thread_id() % kWarpSize;
-    auto const warp_id = get_global_thread_id() / kWarpSize;
-    auto const n_warps = get_global_stride() / kWarpSize;
-    for (auto i = warp_id; i < rtt_.n_rt_transports_; i += n_warps) {
-      if (!rt_transport_mark_.test(i)) {
-        continue;
-      }
+    auto const lane = get_lane_id();
+    for_each_marked_word(
+        rt_transport_mark_.blocks_,
+        [&](unsigned const w, std::uint32_t const bits) {
+          for_each_set_bit(bits, [&](unsigned const b) {
+            auto const i = w * kWarpSize + b;
 
-      if constexpr (WithClaszFilter) {
-        if (!is_allowed(allowed_claszes_,
-                        rtt_.rt_transport_clasz_[rt_transport_idx_t{i}])) {
-          continue;
-        }
-      }
+            if constexpr (WithClaszFilter) {
+              if (!is_allowed(
+                      allowed_claszes_,
+                      rtt_.rt_transport_clasz_[rt_transport_idx_t{i}])) {
+                return;
+              }
+            }
 
-      if constexpr (WithFilters) {
-        auto section_mask = 0U;
-        if (!transport_allowed<IsWheelchair>(*rtt_.filters_, i, section_mask)) {
-          continue;
-        }
-        auto const marked =
-            section_mask != 0U
-                ? update_rt_transport_warp<IsWheelchair, true>(
-                      k, rt_transport_idx_t{i}, lane, section_mask)
-                : update_rt_transport_warp<IsWheelchair, false>(
-                      k, rt_transport_idx_t{i}, lane, 0U);
-        if (marked && lane == 0U && !*any_marked_) {
-          atomicOr(any_marked_, 1U);
-        }
-      } else {
-        if (update_rt_transport_warp<false, false>(k, rt_transport_idx_t{i},
-                                                   lane, 0U) &&
-            lane == 0U && !*any_marked_) {
-          atomicOr(any_marked_, 1U);
-        }
-      }
-    }
+            if constexpr (WithFilters) {
+              auto section_mask = 0U;
+              if (!transport_allowed<IsWheelchair>(*rtt_.filters_, i,
+                                                   section_mask)) {
+                return;
+              }
+              auto const marked =
+                  section_mask != 0U
+                      ? update_rt_transport_warp<IsWheelchair, true>(
+                            k, rt_transport_idx_t{i}, lane, section_mask)
+                      : update_rt_transport_warp<IsWheelchair, false>(
+                            k, rt_transport_idx_t{i}, lane, 0U);
+              if (marked && lane == 0U && !*any_marked_) {
+                atomicOr(any_marked_, 1U);
+              }
+            } else {
+              if (update_rt_transport_warp<false, false>(
+                      k, rt_transport_idx_t{i}, lane, 0U) &&
+                  lane == 0U && !*any_marked_) {
+                atomicOr(any_marked_, 1U);
+              }
+            }
+          });
+        });
   }
 
   template <bool IsWheelchair, bool WithSections>
@@ -540,11 +559,12 @@ struct raptor_impl {
             auto const board_stop = static_cast<stop_idx_t>(
                 kFwd ? static_cast<unsigned>(board)
                      : n - 1U - static_cast<unsigned>(board));
-            tmp_.update_min(
-                l, 0U, by_transport,
-                make_transport_payload(encode_rt_bc_transport(to_idx(rt_t)),
-                                       board_stop, stop_idx));
-            station_mark_.mark(to_idx(l));
+            if (tmp_.update_min(
+                    l, 0U, by_transport,
+                    make_transport_payload(encode_rt_bc_transport(to_idx(rt_t)),
+                                           board_stop, stop_idx))) {
+              station_mark_.mark(to_idx(l));  // only a strict improvement
+            }
             local_marked = true;
           }
         }
@@ -664,12 +684,8 @@ struct raptor_impl {
   template <bool WithTdDest, bool WithTdFootpaths>
   __device__ void update_transfers_and_footpaths(unsigned const k) {
     constexpr auto const kWarpFpThreshold = 8U;
-    auto const lane = get_global_thread_id() % kWarpSize;
-    auto const warp_id = get_global_thread_id() / kWarpSize;
-    auto const n_warps = get_global_stride() / kWarpSize;
+    auto const lane = get_lane_id();
     auto const intermodal = is_intermodal_dest();
-    auto const n_blocks =
-        static_cast<unsigned>(prev_station_mark_.blocks_.size());
 
     if constexpr (WithTdDest) {
       if (intermodal && !td_dest_locs_.empty()) {
@@ -677,122 +693,120 @@ struct raptor_impl {
       }
     }
 
-    for (auto w = warp_id; w < n_blocks; w += n_warps) {
-      auto const bits = prev_station_mark_.blocks_[w];
-      if (bits == 0U) {  // uniform: all lanes read the same word
-        continue;
-      }
+    for_each_marked_word(
+        prev_station_mark_.blocks_,
+        [&](unsigned const w, std::uint32_t const bits) {
+          auto const base = w * kWarpSize;  // lane i <-> bit i of the mark word
+          auto const my_i = base + lane;
+          auto const my_marked = test_bit(&bits, lane);
 
-      auto const base = w * kWarpSize;  // lane i <-> bit i of the mark word
-      auto const my_i = base + lane;
-      auto const my_marked = ((bits >> lane) & 1U) != 0U;
+          // per-lane state; sourced via shuffle by the cooperative hub path
+          auto tmp_time = kInvalid;
+          auto bc = breadcrumb_t{0U};
+          auto n_fps = 0U;
+          auto defer = false;
+          auto use_td_fps = false;
 
-      // per-lane state; sourced via shuffle by the cooperative hub path
-      auto tmp_time = kInvalid;
-      auto bc = breadcrumb_t{0U};
-      auto n_fps = 0U;
-      auto defer = false;
-      auto use_td_fps = false;
+          auto const t_at_dest = time_at_dest_.get(k);
 
-      auto const t_at_dest = time_at_dest_.get(k);
+          if (my_marked) {
+            auto const l = location_idx_t{my_i};
+            tmp_time = tmp_.get(l, Vias);
+            if (tmp_time != kInvalid) {
+              bc = tmp_.get_bc(0U, l, Vias);
 
-      if (my_marked) {
-        auto const l = location_idx_t{my_i};
-        tmp_time = tmp_.get(l, Vias);
-        if (tmp_time != kInvalid) {
-          bc = tmp_.get_bc(0U, l, Vias);
-
-          // same-station transfer
-          auto const stop = intermodal ? l : tt_.base_of(rtt_, l);
-          auto const is_dest_arrival = !intermodal && is_dest_[to_idx(stop)];
-          if (is_dest_arrival) {
-            relax_fp_target(k, l, 0, tmp_time, bc, t_at_dest);
-            if (stop != l && is_better(tmp_time, best_.get(stop, Vias)) &&
-                is_better_loose(tmp_time, t_at_dest)) {
-              round_times_.update_min(k, stop, Vias, tmp_time, bc);
-              touch_round(k, stop);
-              best_.update_min(stop, Vias, tmp_time);
-              update_time_at_dest(k, tmp_time);
-            }
-          } else if (auto const transfer_time = tt_.transfer_time(rtt_, l);
-                     transfer_time != kNoTransferAllowedMinutes) {
-            relax_fp_target(
-                k, l,
-                adjusted_transfer_time(transfer_time_settings_, transfer_time),
-                tmp_time, bc, t_at_dest);
-          }
-
-          // intermodal egress
-          if (intermodal && dist_to_end_[my_i] != kUnreachable) {
-            auto const end_time = clamp(tmp_time + dir(dist_to_end_[my_i]));
-            if (is_better_loose(end_time, t_at_dest)) {
-              round_times_.update_min(
-                  k, kIntermodalTarget, Vias, end_time,
-                  bc /* write breadcrumb of last arriving transport */);
-              touch_round(k, location_idx_t{kIntermodalTarget});
-              best_.update_min(kIntermodalTarget, Vias, end_time);
-              update_time_at_dest(k, end_time);
-            }
-          }
-
-          // footpaths: short lists inline, hubs deferred to the whole warp
-          use_td_fps = has_td_fps<WithTdFootpaths>(l, kFwd);
-          if (use_td_fps) {
-            if constexpr (WithTdFootpaths) {
-              auto const td_fps = kFwd ? rtt_.td_->out_[prf_idx_][l]
-                                       : rtt_.td_->in_[prf_idx_][l];
-              d_for_each_td_footpath<SearchDir>(
-                  td_fps, tt_.to_unix(base_, tmp_time),
-                  [&](location_idx_t const target, duration_t const d,
-                      duration_t) {
-                    relax_fp_target(k, target, static_cast<int>(d.count()),
-                                    tmp_time, bc, t_at_dest);
-                  });
-            }
-          }
-          auto const& static_fps =
-              kFwd ? tt_.footpaths_out_[prf_idx_] : tt_.footpaths_in_[prf_idx_];
-          if ((!kFwd || !use_td_fps) && my_i < static_fps.size()) {
-            auto const fps = static_fps[l];
-            n_fps = static_cast<unsigned>(fps.size());
-            if (n_fps <= kWarpFpThreshold) {
-              for (auto j = 0U; j != n_fps; ++j) {
-                if (!kFwd && use_td_fps &&
-                    has_td_fps<WithTdFootpaths>(fps[j].target(), true)) {
-                  continue;
+              // same-station transfer
+              auto const stop = intermodal ? l : tt_.base_of(rtt_, l);
+              auto const is_dest_arrival =
+                  !intermodal && is_dest_[to_idx(stop)];
+              if (is_dest_arrival) {
+                relax_fp_target(k, l, 0, tmp_time, bc, t_at_dest);
+                if (stop != l && is_better(tmp_time, best_.get(stop, Vias)) &&
+                    is_better_loose(tmp_time, t_at_dest)) {
+                  round_times_.update_min(k, stop, Vias, tmp_time, bc);
+                  touch_round(k, stop);
+                  best_.update_min(stop, Vias, tmp_time);
+                  update_time_at_dest(k, tmp_time);
                 }
-                relax_footpath(k, fps[j], tmp_time, bc, t_at_dest);
+              } else if (auto const transfer_time = tt_.transfer_time(rtt_, l);
+                         transfer_time != kNoTransferAllowedMinutes) {
+                relax_fp_target(k, l,
+                                adjusted_transfer_time(transfer_time_settings_,
+                                                       transfer_time),
+                                tmp_time, bc, t_at_dest);
               }
-            } else {
-              defer = true;
+
+              // intermodal egress
+              if (intermodal && dist_to_end_[my_i] != kUnreachable) {
+                auto const end_time = clamp(tmp_time + dir(dist_to_end_[my_i]));
+                if (is_better_loose(end_time, t_at_dest)) {
+                  round_times_.update_min(
+                      k, kIntermodalTarget, Vias, end_time,
+                      bc /* write breadcrumb of last arriving transport */);
+                  touch_round(k, location_idx_t{kIntermodalTarget});
+                  best_.update_min(kIntermodalTarget, Vias, end_time);
+                  update_time_at_dest(k, end_time);
+                }
+              }
+
+              // footpaths: short lists inline, hubs deferred to the whole warp
+              use_td_fps = has_td_fps<WithTdFootpaths>(l, kFwd);
+              if (use_td_fps) {
+                if constexpr (WithTdFootpaths) {
+                  auto const td_fps = kFwd ? rtt_.td_->out_[prf_idx_][l]
+                                           : rtt_.td_->in_[prf_idx_][l];
+                  d_for_each_td_footpath<SearchDir>(
+                      td_fps, tt_.to_unix(base_, tmp_time),
+                      [&](location_idx_t const target, duration_t const d,
+                          duration_t) {
+                        relax_fp_target(k, target, static_cast<int>(d.count()),
+                                        tmp_time, bc, t_at_dest);
+                      });
+                }
+              }
+              auto const& static_fps = kFwd ? tt_.footpaths_out_[prf_idx_]
+                                            : tt_.footpaths_in_[prf_idx_];
+              if ((!kFwd || !use_td_fps) && my_i < static_fps.size()) {
+                auto const fps = static_fps[l];
+                n_fps = static_cast<unsigned>(fps.size());
+                if (n_fps <= kWarpFpThreshold) {
+                  for (auto j = 0U; j != n_fps; ++j) {
+                    if (!kFwd && use_td_fps &&
+                        has_td_fps<WithTdFootpaths>(fps[j].target(), true)) {
+                      continue;
+                    }
+                    relax_footpath(k, fps[j], tmp_time, bc, t_at_dest);
+                  }
+                } else {
+                  defer = true;
+                }
+              }
             }
           }
-        }
-      }
 
-      // hubs: all 32 lanes stride one deferred location's footpath list
-      auto const deferred = __ballot_sync(kAllLanes, defer);
-      for_each_set_bit(deferred, [&](unsigned const b) {
-        auto const l = location_idx_t{base + b};
-        auto const l_tmp = static_cast<delta_t>(__shfl_sync(
-            kAllLanes, static_cast<int>(tmp_time), static_cast<int>(b)));
-        auto const l_bc = __shfl_sync(kAllLanes, bc, static_cast<int>(b));
-        auto const l_n = __shfl_sync(kAllLanes, n_fps, static_cast<int>(b));
-        auto const l_use_td_fps =
-            WithTdFootpaths && !kFwd &&
-            __shfl_sync(kAllLanes, static_cast<int>(use_td_fps),
-                        static_cast<int>(b)) != 0;
-        auto const fps = kFwd ? tt_.footpaths_out_[prf_idx_][l]
-                              : tt_.footpaths_in_[prf_idx_][l];
-        for (auto j = lane; j < l_n; j += kWarpSize) {
-          if (l_use_td_fps &&
-              has_td_fps<WithTdFootpaths>(fps[j].target(), true)) {
-            continue;
-          }
-          relax_footpath(k, fps[j], l_tmp, l_bc, t_at_dest);
-        }
-      });
-    }
+          // hubs: all 32 lanes stride one deferred location's footpath list
+          auto const deferred = __ballot_sync(kAllLanes, defer);
+          for_each_set_bit(deferred, [&](unsigned const b) {
+            auto const l = location_idx_t{base + b};
+            auto const l_tmp = static_cast<delta_t>(__shfl_sync(
+                kAllLanes, static_cast<int>(tmp_time), static_cast<int>(b)));
+            auto const l_bc = __shfl_sync(kAllLanes, bc, static_cast<int>(b));
+            auto const l_n = __shfl_sync(kAllLanes, n_fps, static_cast<int>(b));
+            auto const l_use_td_fps =
+                WithTdFootpaths && !kFwd &&
+                __shfl_sync(kAllLanes, static_cast<int>(use_td_fps),
+                            static_cast<int>(b)) != 0;
+            auto const fps = kFwd ? tt_.footpaths_out_[prf_idx_][l]
+                                  : tt_.footpaths_in_[prf_idx_][l];
+            for (auto j = lane; j < l_n; j += kWarpSize) {
+              if (l_use_td_fps &&
+                  has_td_fps<WithTdFootpaths>(fps[j].target(), true)) {
+                continue;
+              }
+              relax_footpath(k, fps[j], l_tmp, l_bc, t_at_dest);
+            }
+          });
+        });
 
     // rt footpaths: expand all at once
     for (auto i = get_global_thread_id(); i < rtt_.rt_footpaths_.size();
@@ -851,6 +865,7 @@ struct raptor_impl {
         auto const et = et_result_[route_stop_offset + stop_idx];
         if (et != kEtInvalid) {
           my_key = (static_cast<std::uint64_t>(et) << 32U) | i;
+          et_result_[route_stop_offset + stop_idx] = kEtInvalid;  // consumed
         }
 
         if constexpr (WithSections) {
@@ -924,10 +939,11 @@ struct raptor_impl {
               within_bounds(k, l, by_transport)) {
             auto const board_stop = static_cast<stop_idx_t>(
                 kFwd ? et_board_i : n - 1U - et_board_i);
-            tmp_.update_min(
-                l, 0U, by_transport,
-                make_transport_payload(t.t_idx_.v_, board_stop, stop_idx));
-            station_mark_.mark(l_idx);
+            if (tmp_.update_min(l, 0U, by_transport,
+                                make_transport_payload(t.t_idx_.v_, board_stop,
+                                                       stop_idx))) {
+              station_mark_.mark(l_idx);  // only a strict improvement
+            }
             local_marked = true;
           }
         }
@@ -970,27 +986,55 @@ struct raptor_impl {
                        any_marked_);
   }
 
+  // false: a lookup of r at t returns no trip (as get_earliest_transport):
+  // t is worse than time_at_dest(k) (every event gives up), or r runs on none
+  // of the days it would iterate up to time_at_dest's day (events on later
+  // days give up)
+  __device__ bool may_board(unsigned const k,
+                            route_idx_t const r,
+                            delta_t const t) {
+    auto const t_dest = time_at_dest_.get(k);
+    if (is_better(t_dest, t)) {
+      return false;
+    }
+    constexpr auto kNDays =
+        static_cast<int>(kMaxTravelTime / date::days{1}) + 1;
+    auto const day_of = [&](delta_t const x) {
+      return static_cast<int>(split_day_mam(base_, x).first.v_);
+    };
+    auto const d0 = day_of(t);
+    auto const d_dest = t_dest == kInvalid ? (kFwd ? d0 + kNDays : d0 - kNDays)
+                                           : day_of(t_dest);
+    return tt_.route_active_on_any_day(
+        r,
+        kFwd ? interval<int>{d0, cuda::std::min(d_dest + 1, d0 + kNDays)}
+             : interval<int>{cuda::std::max(d_dest, d0 - kNDays + 1), d0 + 1});
+  }
+
   // et phase 2: the route stops boarding (fwd) / alighting
   // (bwd) a round-(k-1) arrival; IsWheelchair: kernel-level (see loop_routes),
   // so can_start constant-folds
   template <bool IsWheelchair>
   __device__ void et_collect_tasks(unsigned const k) {
-    collect_route_stop_tasks(
+    collect_route_stop_tasks<et_task>(
         tt_, route_list_.first(*route_list_count_), et_task_count_,
-        [&](route_idx_t, auto const& seq, unsigned const s,
-            route_stop_idx_t const route_stop) {
-          et_result_[route_stop] = kEtInvalid;
+        [&](route_idx_t const r, auto const& seq, unsigned const s,
+            route_stop_idx_t, et_task& task) {
           if (kFwd ? s + 1U == seq.size() : s == 0U) {
             return false;
           }
           auto const stp = stop{seq[s]};
           auto const l = stp.location_idx();
-          return stp.can_start<SearchDir>(IsWheelchair) &&
-                 prev_station_mark_[l] &&
-                 round_times_.get(k - 1, l, 0U) != kInvalid;
+          if (!stp.can_start<SearchDir>(IsWheelchair) ||
+              !prev_station_mark_[l]) {
+            return false;
+          }
+          auto const t = round_times_.get(k - 1, l, 0U);
+          task = {r, static_cast<stop_idx_t>(s), t};
+          return t != kInvalid;
         },
-        [&](unsigned const pos, route_stop_idx_t const route_stop) {
-          et_task_list_[pos] = route_stop;
+        [&](unsigned const pos, et_task const& task) {
+          et_task_list_[pos] = task;
         });
   }
 
@@ -1000,17 +1044,15 @@ struct raptor_impl {
     auto const stride = get_global_stride();
     auto const n_tasks = *et_task_count_;
     for (auto i = gid; i < n_tasks; i += stride) {
-      auto const route_stop = et_task_list_[i];
-      auto const r = tt_.route_of_stop_[route_stop];
-      auto const stop_idx = static_cast<stop_idx_t>(
-          to_idx(route_stop - tt_.route_stop_offset(r)));
-      auto const stop_seq = tt_.route_location_seq_[r];
-      auto const stp = stop{stop_seq[stop_idx]};
-      auto const l = stp.location_idx();
-      auto const [day, mam] =
-          split_day_mam(base_, round_times_.get(k - 1, l, 0U));
-      et_result_[route_stop] = tt_.pack_et<SearchDir>(
-          r, get_earliest_transport(k, r, stop_idx, day, mam), base_);
+      auto const task = et_task_list_[i];
+      auto const r = task.r_;
+      auto const stop_idx = task.stop_idx_;
+      auto const [day, mam] = split_day_mam(base_, task.time_);
+      auto const et = get_earliest_transport(k, r, stop_idx, day, mam);
+      if (et.is_valid()) {  // else stays invalid (see et_result_)
+        et_result_[tt_.route_stop_offset(r) + stop_idx] =
+            tt_.pack_et<SearchDir>(r, et, base_);
+      }
     }
   }
 
@@ -1059,9 +1101,10 @@ struct raptor_impl {
   cuda::std::span<location_idx_t const> dest_locs_;
   std::uint32_t n_dest_locs_{0U};
 
-  // earliest transports per route stop
+  // earliest transports per route stop; all-invalid between rounds (written by
+  // et_run_lookups, reset by loop_routes)
   d_vecmap_view<route_stop_idx_t, packed_trip_t> et_result_;
-  cuda::std::span<route_stop_idx_t> et_task_list_;
+  cuda::std::span<et_task> et_task_list_;  // this round's lookups
   std::uint32_t* et_task_count_;  // number of tasks this round
 
   // marked routes this round

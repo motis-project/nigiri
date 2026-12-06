@@ -271,8 +271,8 @@ bool basic_mcraptor<SearchDir, Criteria>::alight(unsigned const k,
     ++stats_.route_update_prevented_by_lower_bound_;
     return false;
   }
-  auto const post_crit =
-      mc_value{clamp(by_transport + transfer_buffer(l_idx)), ride_crit.extras_};
+  auto const post_crit = mc_value{clamp(by_transport + transfer_buffer(l_idx)),
+                                  ride_crit.criteria_};
   if (!merge_round(l_idx, post_crit,
                    {.transport_ = transport,
                     .parent_ = rl.parent_,
@@ -423,7 +423,7 @@ bool basic_mcraptor<SearchDir, Criteria>::update_route(unsigned const k,
           stop_idx_t const stop_idx, location_idx_t const l) {
         // skip the lookup if a boarded trip already dominates
         for (auto const& rl : route_bag_) {
-          if (Criteria::dominates(rl.carried_, crit.extras_) &&
+          if (Criteria::dominates(rl.carried_, crit.criteria_) &&
               is_better(time_at_stop(r, rl.t_, stop_idx, kDepEv), crit.arr_)) {
             return;
           }
@@ -431,7 +431,7 @@ bool basic_mcraptor<SearchDir, Criteria>::update_route(unsigned const k,
         auto const [day, mam] = split(crit.arr_);
         auto const et = get_earliest_transport(r, stop_idx, day, mam, l);
         if (et.is_valid()) {
-          board(trip_order_key(r, et), et, stop_idx, parent, crit.extras_);
+          board(trip_order_key(r, et), et, stop_idx, parent, crit.criteria_);
         }
       });
 }
@@ -482,7 +482,7 @@ bool basic_mcraptor<SearchDir, Criteria>::update_rt_transport(
           stop_idx_t const stop_idx, location_idx_t) {
         if (is_better_or_eq(crit.arr_,
                             rt_time_at_stop(rt_t, stop_idx, kDepEv))) {
-          board(0U, transport{}, stop_idx, parent, crit.extras_);
+          board(0U, transport{}, stop_idx, parent, crit.criteria_);
         }
       });
 }
@@ -561,7 +561,7 @@ void basic_mcraptor<SearchDir, Criteria>::update_footpaths(unsigned const k) {
                                   std::uint16_t const walk) {
       auto const end_crit =
           mc_value{clamp(te.crit_.arr_ + dir(duration)),
-                   Criteria::after_walk(te.crit_.extras_, walk)};
+                   Criteria::after_walk(te.crit_.criteria_, walk)};
       if (!is_better(end_crit.arr_, worst_at_dest_)) {
         return;
       }
@@ -580,7 +580,7 @@ void basic_mcraptor<SearchDir, Criteria>::update_footpaths(unsigned const k) {
             std::uint16_t const duration, std::uint16_t const walk) {
           auto const fp_crit =
               mc_value{clamp(te.crit_.arr_ + dir(duration)),
-                       Criteria::after_walk(te.crit_.extras_, walk)};
+                       Criteria::after_walk(te.crit_.criteria_, walk)};
           if (!is_better(fp_crit.arr_, worst_at_dest_)) {
             return;
           }
@@ -753,7 +753,7 @@ void basic_mcraptor<SearchDir, Criteria>::collect_dest_journeys(
                      j.dest_time_ = to_unix(e_crit.arr_);
                      j.dest_ = location_idx_t{i};
                      j.transfers_ = static_cast<std::uint8_t>(k - 1U);
-                     Criteria::to_journey(e_crit.extras_, j);
+                     Criteria::to_journey(e_crit.criteria_, j);
                      if (!results.is_dominated(j)) {
                        chain_.clear();
                        for (auto li = static_cast<std::uint32_t>(e.breadcrumb_);

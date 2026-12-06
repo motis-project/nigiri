@@ -62,7 +62,7 @@ struct gpu_raptor_state::impl {
     cudaStreamCreate(&stream_);
 
     auto const n_route_stops = tt_.route_of_stop_.data_.size();
-    et_result_.resize(n_route_stops);
+    et_result_.resize(n_route_stops, kEtInvalid);  // all-invalid between rounds
     et_task_list_.resize(n_route_stops);
     et_task_count_.resize(1U);
     route_list_.resize(tt_.n_routes_);
@@ -180,7 +180,7 @@ struct gpu_raptor_state::impl {
   device_timetable tt_;
 
   thrust::device_vector<packed_trip_t> et_result_;
-  thrust::device_vector<route_stop_idx_t> et_task_list_;
+  thrust::device_vector<et_task> et_task_list_;
   thrust::device_vector<std::uint32_t> et_task_count_;
   thrust::device_vector<std::uint32_t> route_list_;
   thrust::device_vector<std::uint32_t> route_list_count_;
@@ -712,13 +712,26 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   }
 }
 
+__global__ void clear_touched_round_times_kernel(
+    cuda::std::span<std::uint32_t> touched,
+    cuda::std::span<std::uint64_t> round_times,
+    std::uint32_t const stride,
+    std::uint32_t const n_locations) {
+  auto const row_bits = stride * 32U;
+  for_each_marked_bit(touched, true, [&](unsigned const i) {
+    round_times[static_cast<std::size_t>(i / row_bits) * n_locations +
+                i % row_bits] = ~std::uint64_t{0U};
+  });
+}
+
 template <direction SearchDir, bool WithBounds>
 void gpu_raptor<SearchDir, WithBounds>::reset_arrivals() {
   auto& s = *state_.impl_;
   async_byte_fill(s.time_at_dest_, 0xFF, s.stream_);
   s.has_reusable_round_times_ = false;
-  async_byte_fill(s.round_touched_, 0x00, s.stream_);
-  async_byte_fill(s.round_times_, 0xFF, s.stream_);
+  launch(clear_touched_round_times_kernel, s.stream_,
+         to_mutable_view(s.round_touched_), to_mutable_view(s.round_times_),
+         s.round_touched_stride_, n_locations_);
 }
 
 template <direction SearchDir, bool WithBounds>

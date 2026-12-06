@@ -87,6 +87,7 @@ struct gpu_mcraptor_state::impl {
     route_list_count_.resize(1U);
     large_routes_.resize(tt_.n_routes_);
     large_route_count_.resize(1U);
+    huge_route_count_.resize(1U);
     auto const n_route_stops = tt_.route_of_stop_.data_.size();
     // tasks and their boardings per round, not per route stop: a round only
     // looks up the boardable stops of its marked routes (see board_ref)
@@ -98,7 +99,7 @@ struct gpu_mcraptor_state::impl {
         std::min<std::size_t>(n_route_stops * kSmallRouteBagSize, boardings);
     board_trips_.resize(n_boardings);
     board_parents_.resize(n_boardings);
-    board_extras_.resize(n_boardings);
+    board_criteria_.resize(n_boardings);
     board_used_size_.resize(1U);
     // the pairwise scan: a buffer per resident warp (the grids are resident)
     auto device = 0;
@@ -175,12 +176,13 @@ struct gpu_mcraptor_state::impl {
   thrust::device_vector<std::uint32_t> route_list_count_;
   thrust::device_vector<std::uint32_t> large_routes_;
   thrust::device_vector<std::uint32_t> large_route_count_;
+  thrust::device_vector<std::uint32_t> huge_route_count_;
   thrust::device_vector<route_stop_idx_t> et_task_list_;
   thrust::device_vector<std::uint32_t> et_task_count_;
   thrust::device_vector<board_ref> board_ref_;
   thrust::device_vector<packed_trip_t> board_trips_;
   thrust::device_vector<breadcrumb_idx_t> board_parents_;
-  thrust::device_vector<stored_criteria_t> board_extras_;
+  thrust::device_vector<stored_criteria_t> board_criteria_;
   thrust::device_vector<pairwise_boarding> pairwise_;
   thrust::device_vector<std::uint32_t> board_used_size_;
   thrust::device_vector<std::uint32_t> any_marked_;
@@ -265,11 +267,14 @@ __global__ void mc_et_run_lookups_kernel(mcraptor_impl<SearchDir, Criteria> r,
   }
 }
 
-template <direction SearchDir, typename Criteria, bool IsWheelchair, bool Large>
+template <direction SearchDir,
+          typename Criteria,
+          bool IsWheelchair,
+          route_size Size>
 __global__ void mc_loop_routes_kernel(mcraptor_impl<SearchDir, Criteria> r,
                                       unsigned const k) {
   if (!*r.done_) {
-    r.template loop_routes<IsWheelchair, Large>(k);
+    r.template loop_routes<IsWheelchair, Size>(k);
   }
 }
 
@@ -438,13 +443,14 @@ mcraptor_impl<SearchDir, Criteria> make_impl(
       .route_list_count_ = ptr(s.route_list_count_),
       .large_routes_ = to_mutable_view(s.large_routes_),
       .large_route_count_ = ptr(s.large_route_count_),
+      .huge_route_count_ = ptr(s.huge_route_count_),
       .et_task_list_ = to_mutable_view(s.et_task_list_),
       .et_task_count_ = ptr(s.et_task_count_),
       .board_ = {.ref_ = {to_mutable_view(s.board_ref_)},
                  .used_size_ = ptr(s.board_used_size_),
                  .trips_ = {to_mutable_view(s.board_trips_)},
                  .parents_ = {to_mutable_view(s.board_parents_)},
-                 .extras_ = {to_mutable_view(s.board_extras_)}},
+                 .criteria_ = {to_mutable_view(s.board_criteria_)}},
       .pairwise_ = to_mutable_view(s.pairwise_)};
 }
 
@@ -521,6 +527,7 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
     r.tt_.transport_traffic_days_ = r.rtt_.transport_traffic_days_;
   }
   auto const with_rt_scan = rt_active && r.rtt_.n_rt_transports_ != 0U;
+  r.start_time_ = unix_to_delta(base(), start_time);
 
   auto const end_k =
       static_cast<std::uint32_t>(std::min(max_transfers, kMaxTransfers) + 2U);
@@ -543,10 +550,16 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
     launch(mc_et_run_lookups_kernel<SearchDir, Criteria>, s.stream_, r, k);
     // route and rt scans read round k - 1 and write round k (any order)
     auto const scans = [&]<bool IsWheelchair>() {
-      launch(mc_loop_routes_kernel<SearchDir, Criteria, IsWheelchair, false>,
+      launch(mc_loop_routes_kernel<SearchDir, Criteria, IsWheelchair,
+                                   route_size::kSmall>,
              s.stream_, r, k);
-      launch(mc_loop_routes_kernel<SearchDir, Criteria, IsWheelchair, true>,
+      launch(mc_loop_routes_kernel<SearchDir, Criteria, IsWheelchair,
+                                   route_size::kLarge>,
              s.stream_, r, k);
+      launch<kLargeRouteWarps * kWarpSize>(
+          mc_loop_routes_kernel<SearchDir, Criteria, IsWheelchair,
+                                route_size::kHuge>,
+          s.stream_, r, k);
       if (with_rt_scan) {
         launch(
             mc_update_rt_transports_kernel<SearchDir, Criteria, IsWheelchair>,
@@ -591,9 +604,9 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
   auto* const rec_count_dev = s.rec_count_.ensure(1U, s.stream_);
 
   // The kernel packs the journeys at the front. The count is not known yet:
-  // copy it together with the first kSpeculativeJourneyCopy journeys
+  // copy it together with the first kNSpeculativeJourneyCopy journeys
   // (usually all of them), so one sync suffices.
-  auto const n_speculative = std::min(total, kSpeculativeJourneyCopy);
+  auto const n_speculative = std::min(total, kNSpeculativeJourneyCopy);
   async_byte_fill(s.rec_count_, 0, s.stream_);
   {
     auto const threads = 128U;
@@ -649,7 +662,7 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
     j.dest_time_ = delta_to_unix(base(), gj.dest_time_);
     j.dest_ = gj.dest_l_;
     j.transfers_ = gj.transfers_;
-    Criteria::to_journey(gj.extras_, j);
+    Criteria::to_journey(gj.criteria_, j);
     mc_add_legs(tt_, rtt_, SearchDir, prf_idx_, base_,
                 s.is_intermodal_dest_[kDirIdx],
                 std::span<mc_breadcrumb const>{gj.chain_, gj.n_rides_}, j);

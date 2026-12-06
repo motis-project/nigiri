@@ -227,6 +227,28 @@ struct device_timetable {
            bitfields_[route_traffic_days_[r]].test(static_cast<std::size_t>(d));
   }
 
+  __device__ bool route_active_on_any_day(route_idx_t const r,
+                                          interval<int> const days) const {
+    auto const lo = cuda::std::max(days.from_, 0);
+    auto const hi = cuda::std::min(days.to_, static_cast<int>(kMaxDays));
+    if (lo >= hi) {
+      return false;
+    }
+    auto const& traffic_days = bitfields_[route_traffic_days_[r]];
+    using block_t = bitfield::block_t;
+    constexpr auto kBits = static_cast<int>(bitfield::bits_per_block);
+    for (auto w = lo / kBits; w * kBits < hi; ++w) {
+      auto const from = cuda::std::max(lo, w * kBits) - w * kBits;
+      auto const n = cuda::std::min(hi, (w + 1) * kBits) - w * kBits - from;
+      auto const mask =
+          n == kBits ? ~block_t{0U} : ((block_t{1U} << n) - 1U) << from;
+      if ((traffic_days.blocks_[static_cast<unsigned>(w)] & mask) != 0U) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // kRtBitfieldFlag entries resolve into the rt timetable's bitfields (with
   // an rt timetable, transport_traffic_days_ is its copy)
   __device__ __forceinline__ bool is_transport_active(

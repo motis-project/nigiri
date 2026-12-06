@@ -80,11 +80,11 @@ mc_start_label start_label(timetable const& tt,
 // A label's time (arrival; backward: departure) and criteria bits.
 struct mc_value {
   mc_value() = default;
-  mc_value(delta_t const arr, criteria_bits_t const extras)
-      : arr_{arr}, extras_{static_cast<stored_criteria_t>(extras)} {}
+  mc_value(delta_t const arr, criteria_bits_t const criteria)
+      : arr_{arr}, criteria_{static_cast<stored_criteria_t>(criteria)} {}
 
   delta_t arr_;
-  stored_criteria_t extras_{0U};
+  stored_criteria_t criteria_{0U};
 };
 
 // one state serves every criteria set (raptor_search<Criteria>)
@@ -273,11 +273,11 @@ private:
   // as the GPU's: the time, then the criteria field-wise
   static bool dominates(mc_value const& a, mc_value const& b) {
     return is_better_or_eq(a.arr_, b.arr_) &&
-           Criteria::dominates(a.extras_, b.extras_);
+           Criteria::dominates(a.criteria_, b.criteria_);
   }
   static bool finished_dominates(mc_value const& a, mc_value const& b) {
     return is_better_or_eq(a.arr_, b.arr_) &&
-           Criteria::finished_dominates(a.extras_, b.extras_);
+           Criteria::finished_dominates(a.criteria_, b.criteria_);
   }
 
   // route-scan label; key_ orders the trips (trip_order_key, rt: a single trip)
@@ -286,7 +286,7 @@ private:
     std::uint32_t key_;
     stop_idx_t board_;
     std::uint32_t parent_;
-    criteria_bits_t carried_;  // the boarding label's extras_ (not its time)
+    criteria_bits_t carried_;  // the boarding label's criteria_ (not its time)
   };
 
   date::sys_days base() const;
@@ -367,7 +367,7 @@ private:
   bool dest_dominates(unsigned const k,
                       mc_value const& crit,
                       std::uint16_t const lb) const {
-    auto const projected = mc_value{clamp(crit.arr_ + dir(lb)), crit.extras_};
+    auto const projected = mc_value{clamp(crit.arr_ + dir(lb)), crit.criteria_};
     return utl::any_of(dest_bag_, [&](dest_entry const& e) {
       return e.k_ <= k && finished_dominates(e.crit_, projected);
     });
