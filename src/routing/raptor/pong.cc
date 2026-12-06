@@ -328,7 +328,9 @@ routing_result pong(timetable const& tt,
         throw utl::fail(
             "no pong for transfers={}, start_time={} found, journeys={}",
             ping_j.transfers_, ping_j.dest_time_,
-            s_state.results_.els_ | std::views::transform(&journey::criteria));
+            s_state.results_.els_ | std::views::transform([](journey const& j) {
+              return j.criteria();
+            }));
       }
 
       trace_pong("---- HIT [updating ping start time {} -> {}]\n",
@@ -382,7 +384,8 @@ routing_result pong(timetable const& tt,
 
     trace_pong("AFTER {} [next={}]:\n\t{}", start_time, next,
                fmt::join(s_state.results_.els_ |
-                             std::views::transform(&journey::criteria),
+                             std::views::transform(
+                                 [](journey const& j) { return j.criteria(); }),
                          "\n\t"));
 
     start_time = next;
@@ -449,7 +452,8 @@ routing_result pong(timetable const& tt,
 
   trace_pong("RESULT:\n\t{}",
              fmt::join(s_state.results_.els_ |
-                           std::views::transform(&journey::criteria),
+                           std::views::transform(
+                               [](journey const& j) { return j.criteria(); }),
                        "\n\t"));
 
   if constexpr (!kFwd) {

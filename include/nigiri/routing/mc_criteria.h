@@ -254,14 +254,8 @@ using avoided_modes_mode_switches_criteria =
 using non_transit_avoided_modes_mode_switches_criteria =
     mc_criteria<non_transit_dim, avoided_modes_dim, mode_switches_dim>;
 
-struct mc_crits {
-  bool non_transit_{false};
-  bool avoided_modes_{false};
-  bool mode_switches_{false};
-};
-
 template <typename Fn>
-auto with_criteria(mc_crits const c, Fn&& fn) {
+auto with_mc_criteria(mc_crits const c, Fn&& fn) {
   switch ((c.non_transit_ ? 1U : 0U) | (c.avoided_modes_ ? 2U : 0U) |
           (c.mode_switches_ ? 4U : 0U)) {
     case 0U: return fn(mc_criteria<>{});

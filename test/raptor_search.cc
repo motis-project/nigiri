@@ -11,6 +11,8 @@
 
 #include "gtest/gtest.h"
 
+#include "utl/helpers/algorithm.h"
+#include "utl/to_vec.h"
 #include "utl/visit.h"
 
 #include "nigiri/common/parse_time.h"
@@ -75,23 +77,10 @@ std::vector<tuple_t> journey_tuples(pareto_set<routing::journey> const& js) {
 }
 
 #if defined(NIGIRI_CUDA)
-using criteria_tuple_t = std::tuple<unixtime_t,
-                                    unixtime_t,
-                                    std::uint8_t,
-                                    std::uint16_t,
-                                    bool,
-                                    std::uint8_t>;
-
-// ... plus the extra criteria, for engines optimizing the same ones
-std::vector<criteria_tuple_t> criteria_tuples(
-    pareto_set<routing::journey> const& js) {
-  auto v = std::vector<criteria_tuple_t>{};
-  for (auto const& j : js) {
-    v.emplace_back(j.start_time_, j.dest_time_, j.transfers_,
-                   j.non_transit_minutes_, j.uses_avoided_mode_,
-                   j.mode_switches_);
-  }
-  std::sort(begin(v), end(v));
+// ... plus the McRAPTOR criteria, for engines optimizing the same ones
+auto criteria(pareto_set<routing::journey> const& js) {
+  auto v = utl::to_vec(js, [](auto const& j) { return j.criteria(); });
+  utl::sort(v);
   return v;
 }
 #endif
@@ -196,7 +185,7 @@ void expect_legs_match_criteria(timetable const& tt,
   }
 }
 
-// extra criteria keep every raptor journey (or a variant of it)
+// McRAPTOR criteria keep every raptor journey (or a variant of it)
 template <typename Criteria>
 pareto_set<routing::journey> expect_superset(timetable const& tt,
                                              rt_timetable const* rtt,
@@ -230,8 +219,7 @@ void expect_gpu_equal(timetable const& tt,
                       std::string_view const config) {
   auto const gpu = run_search<routing::gpu::gpu_mcraptor_state, Criteria>(
       tt, rtt, q, search_dir, gpu_tt);
-  EXPECT_EQ(criteria_tuples(cpu), criteria_tuples(gpu))
-      << "gpu mcraptor (" << config << ")";
+  EXPECT_EQ(criteria(cpu), criteria(gpu)) << "gpu mcraptor (" << config << ")";
   expect_legs_match_criteria(tt, rtt, gpu, q.avoided_claszes_, crits,
                              fmt::format("gpu {}", config));
 }
@@ -293,7 +281,7 @@ static range_result search_range(timetable const& tt,
 #endif
 
   if (mc) {
-    // without extra criteria, mcraptor is raptor - down to the legs (as
+    // without McRAPTOR criteria, mcraptor is raptor - down to the legs (as
     // found: mcraptor does not run optimize_footpaths)
     auto const mc_plain =
         run_search<routing::mcraptor_state>(tt, rtt, q, search_dir);
@@ -314,7 +302,7 @@ static range_result search_range(timetable const& tt,
     expect_legs_match_criteria(tt, rtt, mc_plain, q.avoided_claszes_, {},
                                "mcraptor");
 
-    // every set of extra criteria: the CPU, then the GPU on its values
+    // every set of McRAPTOR criteria: the CPU, then the GPU on its values
     for (auto i = 1U; i != 8U; ++i) {
       auto const c = mc_crits{.non_transit_ = (i & 1U) != 0U,
                               .avoided_modes_ = (i & 2U) != 0U,
@@ -322,7 +310,7 @@ static range_result search_range(timetable const& tt,
       auto const name =
           fmt::format("non_transit={} avoided_modes={} mode_switches={}",
                       c.non_transit_, c.avoided_modes_, c.mode_switches_);
-      routing::with_criteria(c, [&]<typename Criteria>(Criteria) {
+      routing::with_mc_criteria(c, [&]<typename Criteria>(Criteria) {
         [[maybe_unused]] auto const cpu = expect_superset<Criteria>(
             tt, rtt, q, search_dir, base_tuples, c, name);
 #if defined(NIGIRI_CUDA)

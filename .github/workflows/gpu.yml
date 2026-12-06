@@ -68,7 +68,7 @@ jobs:
         run: |
           ./build/cuda/nigiri-benchmark -p tt.bin \
             --engines cpu gpu \
-            --algo mcraptor-all \
+            --algo mcraptor+nt+am+ms \
             --modes s2s c2c \
             --dirs fwd bwd \
             --threads 8 \

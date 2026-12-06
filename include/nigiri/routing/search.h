@@ -290,11 +290,17 @@ struct search {
       ++stats_.interval_extensions_;
     }
 
+    auto const keep_last_ontrip = [&](journey const& j) {
+      return q_.keep_last_ontrip_ && is_pretrip() &&
+             !search_interval_.contains(j.start_time_);
+    };
+
     if (is_pretrip()) {
       utl::erase_if(state_.results_, [&](journey const& j) {
-        return !search_interval_.contains(j.start_time_) ||
-               j.travel_time() >= fastest_direct_ ||
-               j.travel_time() > q_.max_travel_time_;
+        return !keep_last_ontrip(j) &&
+               (!search_interval_.contains(j.start_time_) ||
+                j.travel_time() >= fastest_direct_ ||
+                j.travel_time() > q_.max_travel_time_);
       });
 
       enrich_with_slow_direct<SearchDir>(tt_, rtt_, q_, search_interval_,
@@ -308,8 +314,9 @@ struct search {
       });
     }
 
-    utl::erase_if(state_.results_,
-                  [&](auto&& j) { return !j.is_reconstructed_; });
+    utl::erase_if(state_.results_, [&](auto&& j) {
+      return !j.is_reconstructed_ && !keep_last_ontrip(j);
+    });
 
     stats_.execute_time_ =
         std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -327,18 +334,19 @@ private:
 
   bool is_pretrip() const { return !is_ontrip(); }
 
-  // Journeys with the same (start, dest, transfers) and other criteria count
-  // once: the first of them is the one left undominated.
-  bool is_tuple_dominated(journey const& j) const {
+  // Journeys with the same (start, dest, transfers) and different McRAPTOR
+  // criteria count once: the first of them is the one left undominated.
+  bool is_dominated_without_mc_criteria(journey const& j) const {
     return utl::any_of(state_.results_, [&](journey const& o) {
-      return o.tuple_dominates(j) && (!j.tuple_dominates(o) || &o < &j);
+      return o.dominates_without_mc_criteria(j) &&
+             (!j.dominates_without_mc_criteria(o) || &o < &j);
     });
   }
   unsigned n_results_in_interval() const {
     auto count = utl::count_if(state_.results_, [&](journey const& j) {
       return (!holds_alternative<interval<unixtime_t>>(q_.start_time_) ||
               search_interval_.contains(j.start_time_)) &&
-             !is_tuple_dominated(j);
+             !is_dominated_without_mc_criteria(j);
     });
     return static_cast<unsigned>(count);
   }
