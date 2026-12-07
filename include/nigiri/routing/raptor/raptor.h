@@ -10,6 +10,7 @@
 #include "nigiri/location_routes.h"
 #include "nigiri/routing/journey.h"
 #include "nigiri/routing/limits.h"
+#include "nigiri/routing/mc_context.h"
 #include "nigiri/routing/pareto_set.h"
 #include "nigiri/routing/raptor/debug.h"
 #include "nigiri/routing/raptor/raptor_state.h"
@@ -80,12 +81,10 @@ struct raptor {
       std::vector<via_stop> const& via_stops,
       day_idx_t const base,
       clasz_mask_t const allowed_claszes,
-      bool const require_bike_transport,
-      bool const require_car_transport,
-      bool const is_wheelchair,
-      bool const no_compulsory_reservation,
+      filter_mask_t const required_filters,
       transfer_time_settings const& tts,
-      profile_idx_t const prf_idx)
+      profile_idx_t const prf_idx,
+      mc_context const& = {})
       : tt_{tt},
         rtt_{rtt},
         n_days_{tt_.internal_interval_days().size().count()},
@@ -106,10 +105,7 @@ struct raptor {
         bounds_{std::as_const(state_).template get_bounds<Vias>()},
         prf_idx_{prf_idx},
         allowed_claszes_{allowed_claszes},
-        require_bike_transport_{require_bike_transport},
-        require_car_transport_{require_car_transport},
-        no_compulsory_reservation_{no_compulsory_reservation},
-        is_wheelchair_{is_wheelchair},
+        required_filters_{required_filters},
         transfer_time_settings_{tts} {
     assert(Vias == via_stops_.size());
 
@@ -275,123 +271,25 @@ struct raptor {
       std::swap(state_.prev_station_mark_, state_.station_mark_);
       utl::fill(state_.station_mark_.blocks_, 0U);
 
-      bool const clasz_filter = allowed_claszes_ != all_clasz_allowed();
-      uint8_t const filters =
-          static_cast<uint8_t>(clasz_filter << 4) |
-          static_cast<uint8_t>(require_bike_transport_ << 3) |
-          static_cast<uint8_t>(require_car_transport_ << 2) |
-          static_cast<uint8_t>(is_wheelchair_ << 1) |
-          static_cast<uint8_t>(no_compulsory_reservation_ << 0);
-
-      any_marked |= [&]() {
-        switch (filters) {
-          case 0b00000:
-            return loop_routes<false, false, false, false, false>(k);
-          case 0b00001: return loop_routes<false, false, false, false, true>(k);
-          case 0b00010: return loop_routes<false, false, false, true, false>(k);
-          case 0b00011: return loop_routes<false, false, false, true, true>(k);
-          case 0b00100: return loop_routes<false, false, true, false, false>(k);
-          case 0b00101: return loop_routes<false, false, true, false, true>(k);
-          case 0b00110: return loop_routes<false, false, true, true, false>(k);
-          case 0b00111: return loop_routes<false, false, true, true, true>(k);
-          case 0b01000: return loop_routes<false, true, false, false, false>(k);
-          case 0b01001: return loop_routes<false, true, false, false, true>(k);
-          case 0b01010: return loop_routes<false, true, false, true, false>(k);
-          case 0b01011: return loop_routes<false, true, false, true, true>(k);
-          case 0b01100: return loop_routes<false, true, true, false, false>(k);
-          case 0b01101: return loop_routes<false, true, true, false, true>(k);
-          case 0b01110: return loop_routes<false, true, true, true, false>(k);
-          case 0b01111: return loop_routes<false, true, true, true, true>(k);
-          case 0b10000: return loop_routes<true, false, false, false, false>(k);
-          case 0b10001: return loop_routes<true, false, false, false, true>(k);
-          case 0b10010: return loop_routes<true, false, false, true, false>(k);
-          case 0b10011: return loop_routes<true, false, false, true, true>(k);
-          case 0b10100: return loop_routes<true, false, true, false, false>(k);
-          case 0b10101: return loop_routes<true, false, true, false, true>(k);
-          case 0b10110: return loop_routes<true, false, true, true, false>(k);
-          case 0b10111: return loop_routes<true, false, true, true, true>(k);
-          case 0b11000: return loop_routes<true, true, false, false, false>(k);
-          case 0b11001: return loop_routes<true, true, false, false, true>(k);
-          case 0b11010: return loop_routes<true, true, false, true, false>(k);
-          case 0b11011: return loop_routes<true, true, false, true, true>(k);
-          case 0b11100: return loop_routes<true, true, true, false, false>(k);
-          case 0b11101: return loop_routes<true, true, true, false, true>(k);
-          case 0b11110: return loop_routes<true, true, true, true, false>(k);
-          case 0b11111: return loop_routes<true, true, true, true, true>(k);
-          default: std::unreachable();
+      auto const dispatch_filtered = [&](auto&& fn) {
+        switch ((static_cast<unsigned>(allowed_claszes_ != all_clasz_allowed())
+                 << 1U) |
+                static_cast<unsigned>(required_filters_ != 0U)) {
+          case 0b00: return fn.template operator()<false, false>();
+          case 0b01: return fn.template operator()<false, true>();
+          case 0b10: return fn.template operator()<true, false>();
+          default: return fn.template operator()<true, true>();
         }
-      }();
-
+      };
+      any_marked |=
+          dispatch_filtered([&]<bool WithClaszFilter, bool WithFilters>() {
+            return loop_routes<WithClaszFilter, WithFilters>(k);
+          });
       if constexpr (Rt) {
-        any_marked |= [&]() {
-          switch (filters) {
-            case 0b00000:
-              return loop_rt_routes<false, false, false, false, false>(k);
-            case 0b00001:
-              return loop_rt_routes<false, false, false, false, true>(k);
-            case 0b00010:
-              return loop_rt_routes<false, false, false, true, false>(k);
-            case 0b00011:
-              return loop_rt_routes<false, false, false, true, true>(k);
-            case 0b00100:
-              return loop_rt_routes<false, false, true, false, false>(k);
-            case 0b00101:
-              return loop_rt_routes<false, false, true, false, true>(k);
-            case 0b00110:
-              return loop_rt_routes<false, false, true, true, false>(k);
-            case 0b00111:
-              return loop_rt_routes<false, false, true, true, true>(k);
-            case 0b01000:
-              return loop_rt_routes<false, true, false, false, false>(k);
-            case 0b01001:
-              return loop_rt_routes<false, true, false, false, true>(k);
-            case 0b01010:
-              return loop_rt_routes<false, true, false, true, false>(k);
-            case 0b01011:
-              return loop_rt_routes<false, true, false, true, true>(k);
-            case 0b01100:
-              return loop_rt_routes<false, true, true, false, false>(k);
-            case 0b01101:
-              return loop_rt_routes<false, true, true, false, true>(k);
-            case 0b01110:
-              return loop_rt_routes<false, true, true, true, false>(k);
-            case 0b01111:
-              return loop_rt_routes<false, true, true, true, true>(k);
-            case 0b10000:
-              return loop_rt_routes<true, false, false, false, false>(k);
-            case 0b10001:
-              return loop_rt_routes<true, false, false, false, true>(k);
-            case 0b10010:
-              return loop_rt_routes<true, false, false, true, false>(k);
-            case 0b10011:
-              return loop_rt_routes<true, false, false, true, true>(k);
-            case 0b10100:
-              return loop_rt_routes<true, false, true, false, false>(k);
-            case 0b10101:
-              return loop_rt_routes<true, false, true, false, true>(k);
-            case 0b10110:
-              return loop_rt_routes<true, false, true, true, false>(k);
-            case 0b10111:
-              return loop_rt_routes<true, false, true, true, true>(k);
-            case 0b11000:
-              return loop_rt_routes<true, true, false, false, false>(k);
-            case 0b11001:
-              return loop_rt_routes<true, true, false, false, true>(k);
-            case 0b11010:
-              return loop_rt_routes<true, true, false, true, false>(k);
-            case 0b11011:
-              return loop_rt_routes<true, true, false, true, true>(k);
-            case 0b11100:
-              return loop_rt_routes<true, true, true, false, false>(k);
-            case 0b11101:
-              return loop_rt_routes<true, true, true, false, true>(k);
-            case 0b11110:
-              return loop_rt_routes<true, true, true, true, false>(k);
-            case 0b11111:
-              return loop_rt_routes<true, true, true, true, true>(k);
-            default: std::unreachable();
-          }
-        }();
+        any_marked |=
+            dispatch_filtered([&]<bool WithClaszFilter, bool WithFilters>() {
+              return loop_rt_routes<WithClaszFilter, WithFilters>(k);
+            });
       }
 
       if (!any_marked) {
@@ -524,11 +422,7 @@ private:
                                dir(via_stays(l)));
   }
 
-  template <bool WithClaszFilter,
-            bool WithBikeFilter,
-            bool WithCarFilter,
-            bool WithWheelchairFilter,
-            bool WithReservationNotRequiredFilter>
+  template <bool WithClaszFilter, bool WithFilters>
   bool loop_routes(unsigned const k) {
     auto any_marked = false;
     state_.route_mark_.for_each_set_bit([&](auto const r_idx) {
@@ -540,81 +434,26 @@ private:
         }
       }
 
-      auto filters = static_cast<uint8_t>(0);
-
-      auto const apply_filter = [&](route_flag const f) {
-        auto const flag_set_on_all_sections =
-            tt_.route_flags_[f].test(r_idx * 2);
-        if (!flag_set_on_all_sections) {
-          auto const flag_set_on_some_sections =
-              tt_.route_flags_[f].test(r_idx * 2 + 1);
-          if (!flag_set_on_some_sections) {
-            return false;
-          }
-          filters |=
-              static_cast<uint8_t>(1 << (route_flag::kNumRouteFlags - f - 1));
-          return true;
-        }
-        return true;
-      };
-
-      if constexpr (WithBikeFilter) {
-        if (!apply_filter(route_flag::kBikesAllowed)) {
-          return;
-        }
-      }
-
-      if constexpr (WithCarFilter) {
-        if (!apply_filter(route_flag::kCarsAllowed)) {
-          return;
-        }
-      }
-
-      if constexpr (WithWheelchairFilter) {
-        if (!apply_filter(route_flag::kWheelchairAccessible)) {
-          return;
-        }
-      }
-
-      if constexpr (WithReservationNotRequiredFilter) {
-        if (!apply_filter(route_flag::kReservationNotRequired)) {
-          return;
-        }
+      // a required filter on no section -> skip, on some -> kill sections
+      auto const section_mask =
+          WithFilters ? get_section_mask(static_cast<std::uint32_t>(r_idx),
+                                         required_filters_, tt_.route_flags_)
+                      : filter_mask_t{0U};
+      if ((section_mask & kNotAllowed) != 0U) {
+        return;
       }
 
       ++stats_.n_routes_visited_;
       trace("┊ ├k={} updating route {}\n", k, r);
 
-      any_marked |= [&]() {
-        switch (filters) {
-          case 0b0000: return update_route<false, false, false, false>(k, r);
-          case 0b0001: return update_route<false, false, false, true>(k, r);
-          case 0b0010: return update_route<false, false, true, false>(k, r);
-          case 0b0011: return update_route<false, false, true, true>(k, r);
-          case 0b0100: return update_route<false, true, false, false>(k, r);
-          case 0b0101: return update_route<false, true, false, true>(k, r);
-          case 0b0110: return update_route<false, true, true, false>(k, r);
-          case 0b0111: return update_route<false, true, true, true>(k, r);
-          case 0b1000: return update_route<true, false, false, false>(k, r);
-          case 0b1001: return update_route<true, false, false, true>(k, r);
-          case 0b1010: return update_route<true, false, true, false>(k, r);
-          case 0b1011: return update_route<true, false, true, true>(k, r);
-          case 0b1100: return update_route<true, true, false, false>(k, r);
-          case 0b1101: return update_route<true, true, false, true>(k, r);
-          case 0b1110: return update_route<true, true, true, false>(k, r);
-          case 0b1111: return update_route<true, true, true, true>(k, r);
-          default: std::unreachable();
-        }
-      }();
+      any_marked |= section_mask != 0U
+                        ? update_route<WithFilters, true>(k, r, section_mask)
+                        : update_route<WithFilters, false>(k, r, section_mask);
     });
     return any_marked;
   }
 
-  template <bool WithClaszFilter,
-            bool WithBikeFilter,
-            bool WithCarFilter,
-            bool WithWheelchairFilter,
-            bool WithReservationNotRequiredFilter>
+  template <bool WithClaszFilter, bool WithFilters>
   bool loop_rt_routes(unsigned const k) {
     auto any_marked = false;
     state_.rt_transport_mark_.for_each_set_bit([&](auto const rt_t_idx) {
@@ -627,88 +466,23 @@ private:
         }
       }
 
-      auto filters = static_cast<uint8_t>(0);
-
-      auto const apply_filter = [&](route_flag const f) {
-        auto const flag_set_on_all_sections =
-            rtt_->rt_transport_flags_[f].test(rt_t_idx * 2);
-        if (!flag_set_on_all_sections) {
-          auto const flag_set_on_some_sections =
-              rtt_->rt_transport_flags_[f].test(rt_t_idx * 2 + 1);
-          if (!flag_set_on_some_sections) {
-            return false;
-          }
-          filters |=
-              static_cast<uint8_t>(1 << (route_flag::kNumRouteFlags - f - 1));
-          return true;
-        }
-        return true;
-      };
-
-      if constexpr (WithBikeFilter) {
-        if (!apply_filter(route_flag::kBikesAllowed)) {
-          return;
-        }
-      }
-
-      if constexpr (WithCarFilter) {
-        if (!apply_filter(route_flag::kCarsAllowed)) {
-          return;
-        }
-      }
-
-      if constexpr (WithWheelchairFilter) {
-        if (!apply_filter(route_flag::kWheelchairAccessible)) {
-          return;
-        }
-      }
-
-      if constexpr (WithReservationNotRequiredFilter) {
-        if (!apply_filter(route_flag::kReservationNotRequired)) {
-          return;
-        }
+      // a required filter on no section -> skip, on some -> kill sections
+      auto const section_mask =
+          WithFilters
+              ? get_section_mask(static_cast<std::uint32_t>(rt_t_idx),
+                                 required_filters_, rtt_->rt_transport_flags_)
+              : filter_mask_t{0U};
+      if ((section_mask & kNotAllowed) != 0U) {
+        return;
       }
 
       ++stats_.n_routes_visited_;
       trace("┊ ├k={} updating rt transport {}\n", k, rt_t);
 
-      any_marked |= [&]() {
-        switch (filters) {
-          case 0b0000:
-            return update_rt_transport<false, false, false, false>(k, rt_t);
-          case 0b0001:
-            return update_rt_transport<false, false, false, true>(k, rt_t);
-          case 0b0010:
-            return update_rt_transport<false, false, true, false>(k, rt_t);
-          case 0b0011:
-            return update_rt_transport<false, false, true, true>(k, rt_t);
-          case 0b0100:
-            return update_rt_transport<false, true, false, false>(k, rt_t);
-          case 0b0101:
-            return update_rt_transport<false, true, false, true>(k, rt_t);
-          case 0b0110:
-            return update_rt_transport<false, true, true, false>(k, rt_t);
-          case 0b0111:
-            return update_rt_transport<false, true, true, true>(k, rt_t);
-          case 0b1000:
-            return update_rt_transport<true, false, false, false>(k, rt_t);
-          case 0b1001:
-            return update_rt_transport<true, false, false, true>(k, rt_t);
-          case 0b1010:
-            return update_rt_transport<true, false, true, false>(k, rt_t);
-          case 0b1011:
-            return update_rt_transport<true, false, true, true>(k, rt_t);
-          case 0b1100:
-            return update_rt_transport<true, true, false, false>(k, rt_t);
-          case 0b1101:
-            return update_rt_transport<true, true, false, true>(k, rt_t);
-          case 0b1110:
-            return update_rt_transport<true, true, true, false>(k, rt_t);
-          case 0b1111:
-            return update_rt_transport<true, true, true, true>(k, rt_t);
-          default: std::unreachable();
-        }
-      }();
+      any_marked |=
+          section_mask != 0U
+              ? update_rt_transport<WithFilters, true>(k, rt_t, section_mask)
+              : update_rt_transport<WithFilters, false>(k, rt_t, section_mask);
     });
     return any_marked;
   }
@@ -1176,11 +950,19 @@ private:
     });
   }
 
-  template <bool WithSectionBikeFilter,
-            bool WithSectionCarFilter,
-            bool WithSectionWheelchairFilter,
-            bool WithSectionReservationNotRequiredFilter>
-  bool update_rt_transport(unsigned const k, rt_transport_idx_t const rt_t) {
+  template <bool WithFilters>
+  bool wheelchair() const {
+    if constexpr (WithFilters) {
+      return (required_filters_ & kWheelchairSections) != 0U;
+    } else {
+      return false;
+    }
+  }
+
+  template <bool WithFilters, bool WithSectionFilter>
+  bool update_rt_transport(unsigned const k,
+                           rt_transport_idx_t const rt_t,
+                           filter_mask_t const section_mask) {
     auto const stop_seq = rtt_->rt_transport_location_seq_[rt_t];
     auto const rt_stop_virts = profile_uses_rt_virts(prf_idx_)
                                    ? rtt_->rt_stop_virts(rt_t)
@@ -1203,28 +985,13 @@ private:
       auto const is_first = i == 0U;
       auto const is_last = i == n_stops - 1U;
 
-      auto const apply_filter = [&](route_flag const f) {
-        if (!is_first &&
-            !rtt_->rt_flags_per_section_[f][rt_t]
-                                        [kFwd ? stop_idx - 1 : stop_idx]) {
+      if constexpr (WithSectionFilter) {
+        if (!is_first && section_killed(rt_t, section_mask,
+                                        static_cast<unsigned>(
+                                            kFwd ? stop_idx - 1 : stop_idx),
+                                        rtt_->rt_flags_per_section_)) {
           et.fill(false);
         }
-      };
-
-      if constexpr (WithSectionBikeFilter) {
-        apply_filter(route_flag::kBikesAllowed);
-      }
-
-      if constexpr (WithSectionCarFilter) {
-        apply_filter(route_flag::kCarsAllowed);
-      }
-
-      if constexpr (WithSectionWheelchairFilter) {
-        apply_filter(route_flag::kWheelchairAccessible);
-      }
-
-      if constexpr (WithSectionReservationNotRequiredFilter) {
-        apply_filter(route_flag::kReservationNotRequired);
       }
 
       if ((kFwd && stop_idx != 0U) || (kBwd && stop_idx != n_stops - 1U)) {
@@ -1243,7 +1010,7 @@ private:
             rt_t, stop_idx, kFwd ? event_type::kArr : event_type::kDep);
         for (auto j = 0U; j != Vias + 1; ++j) {
           auto const v = Vias - j;
-          if (et[v] && stp.can_finish<SearchDir>(is_wheelchair_)) {
+          if (et[v] && stp.can_finish<SearchDir>(wheelchair<WithFilters>())) {
             auto current_best = get_best(round_times_[k - 1][l_idx][v],
                                          tmp_[l_idx][v], best_[l_idx][v]);
 
@@ -1279,7 +1046,7 @@ private:
         break;
       }
 
-      if (is_last || !(stp.can_start<SearchDir>(is_wheelchair_)) ||
+      if (is_last || !(stp.can_start<SearchDir>(wheelchair<WithFilters>())) ||
           !state_.prev_station_mark_[l_idx]) {
         continue;
       }
@@ -1296,11 +1063,10 @@ private:
     return any_marked;
   }
 
-  template <bool WithSectionBikeFilter,
-            bool WithSectionCarFilter,
-            bool WithSectionWheelchairFilter,
-            bool WithSectionReservationNotRequiredFilter>
-  bool update_route(unsigned const k, route_idx_t const r) {
+  template <bool WithFilters, bool WithSectionFilter>
+  bool update_route(unsigned const k,
+                    route_idx_t const r,
+                    filter_mask_t const section_mask) {
     auto const stop_seq = tt_.route_location_seq_[r];
     bool any_marked = false;
 
@@ -1337,27 +1103,13 @@ private:
       auto const is_first = i == 0U;
       auto const is_last = i == n_stops - 1U;
 
-      auto const apply_filter = [&](route_flag const f) {
-        if (!is_first && !tt_.route_flags_per_section_[f][r][kFwd ? stop_idx - 1
-                                                                  : stop_idx]) {
+      if constexpr (WithSectionFilter) {
+        if (!is_first && section_killed(r, section_mask,
+                                        static_cast<unsigned>(
+                                            kFwd ? stop_idx - 1 : stop_idx),
+                                        tt_.route_flags_per_section_)) {
           et = {};
         }
-      };
-
-      if constexpr (WithSectionBikeFilter) {
-        apply_filter(route_flag::kBikesAllowed);
-      }
-
-      if constexpr (WithSectionCarFilter) {
-        apply_filter(route_flag::kCarsAllowed);
-      }
-
-      if constexpr (WithSectionWheelchairFilter) {
-        apply_filter(route_flag::kWheelchairAccessible);
-      }
-
-      if constexpr (WithSectionReservationNotRequiredFilter) {
-        apply_filter(route_flag::kReservationNotRequired);
       }
 
       if constexpr (Vias != 0U) {
@@ -1393,7 +1145,7 @@ private:
           if (!ride.is_valid()) {
             continue;
           }
-          if (!stp.can_finish<SearchDir>(is_wheelchair_)) {
+          if (!stp.can_finish<SearchDir>(wheelchair<WithFilters>())) {
             trace(
                 "┊ │k={} cs={}    *** NO UPD: in_allowed={}, "
                 "out_allowed={}, label_allowed={}\n",
@@ -1446,7 +1198,7 @@ private:
         }
       }
 
-      if (is_last || !stp.can_start<SearchDir>(is_wheelchair_) ||
+      if (is_last || !stp.can_start<SearchDir>(wheelchair<WithFilters>()) ||
           !state_.prev_station_mark_[l_idx]) {
         continue;
       }
@@ -1658,10 +1410,7 @@ private:
   unsigned bounds_last_k_{0U};
   profile_idx_t prf_idx_{0U};
   clasz_mask_t allowed_claszes_;
-  bool require_bike_transport_;
-  bool require_car_transport_;
-  bool no_compulsory_reservation_;
-  bool is_wheelchair_;
+  filter_mask_t required_filters_;
   transfer_time_settings transfer_time_settings_;
 };
 

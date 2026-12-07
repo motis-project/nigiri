@@ -190,21 +190,17 @@ hash_set<location_idx_t> collect_locations(timetable const& tt,
   return locs;
 }
 
-bool sections_violate_constraints(
-    rt::frun const& fr,
-    unsigned const from_section_idx,
-    unsigned const to_section_idx,
-    std::array<bool, kNumRouteFlags> const flags) {
-  if (utl::none_of(flags, [](auto f) { return f; })) {
-    return false;
-  }
-  for (auto i = from_section_idx; i != to_section_idx; ++i) {
+bool sections_violate_constraints(rt::frun const& fr,
+                                  unsigned const from_section_idx,
+                                  unsigned const to_section_idx,
+                                  filter_mask_t const required_filters) {
+  for (auto i = from_section_idx; required_filters != 0U && i != to_section_idx;
+       ++i) {
     auto const section_start = static_cast<stop_idx_t>(i);
-    for (auto f = 0U; f < kNumRouteFlags; ++f) {
-      if (flags[f] && !fr[section_start].is_flag_set(static_cast<route_flag>(f),
-                                                     event_type::kDep)) {
-        return true;
-      }
+    if (any_filter(required_filters, [&](route_flag const f) {
+          return !fr[section_start].is_flag_set(f, event_type::kDep);
+        })) {
+      return true;
     }
   }
   return false;
@@ -421,9 +417,7 @@ utl::generator<std::vector<journey::leg>> get_direct_journeys(
     unixtime_t const time) {
   auto const q = q_in;
   constexpr auto kFwd = Dir == direction::kForward;
-  bool const is_wheelchair = q.prf_idx_ == kWheelchairProfile;
-  auto flags = std::array{q.require_bike_transport_, q.require_car_transport_,
-                          is_wheelchair, q.no_compulsory_reservation_};
+  auto const required_filters = routing::required_filters(q);
 
   // Storage for generators and their current head.
   auto gens = std::vector<utl::generator<std::vector<journey::leg>>>{};
@@ -456,13 +450,9 @@ utl::generator<std::vector<journey::leg>> get_direct_journeys(
           [](utl::op, route_idx_t) {},
           [&](route_idx_t const r, route_idx_t) {
             if (!is_allowed(q.allowed_claszes_, tt.route_clasz_[r]) ||
-                (q.require_bike_transport_ &&
-                 !tt.is_flag_set(kBikesAllowed, r)) ||
-                (q.require_car_transport_ &&
-                 !tt.is_flag_set(kCarsAllowed, r)) ||
-                (is_wheelchair && !tt.is_flag_set(kWheelchairAccessible, r)) ||
-                (q.no_compulsory_reservation_ &&
-                 !tt.is_flag_set(kReservationNotRequired, r))) {
+                any_filter(required_filters, [&](route_flag const f) {
+                  return !tt.is_flag_set(f, r);
+                })) {
               return;
             }
 
@@ -476,7 +466,8 @@ utl::generator<std::vector<journey::leg>> get_direct_journeys(
             for_each_pair(tt.route_location_seq_[r], {}, boarding_locs,
                           alighting_locs, q.prf_idx_,
                           [&](stop_idx_t const a, stop_idx_t const b) {
-                            if (sections_violate_constraints(fr, a, b, flags)) {
+                            if (sections_violate_constraints(
+                                    fr, a, b, required_filters)) {
                               return;
                             }
                             add_gen(route_gen<Dir>(tt, rtt, r, a, b, q, time));
@@ -506,14 +497,9 @@ utl::generator<std::vector<journey::leg>> get_direct_journeys(
             [&](rt_transport_idx_t const x, rt_transport_idx_t) {
               if (!is_allowed(q.allowed_claszes_,
                               rtt->rt_transport_section_clasz_[x].front()) ||
-                  (q.require_bike_transport_ &&
-                   !rtt->is_flag_set(kBikesAllowed, x)) ||
-                  (q.require_car_transport_ &&
-                   !rtt->is_flag_set(kCarsAllowed, x)) ||
-                  (is_wheelchair &&
-                   !rtt->is_flag_set(kWheelchairAccessible, x)) ||
-                  (q.no_compulsory_reservation_ &&
-                   !rtt->is_flag_set(kReservationNotRequired, x))) {
+                  any_filter(required_filters, [&](route_flag const f) {
+                    return !rtt->is_flag_set(f, x);
+                  })) {
                 return;
               }
 
@@ -524,18 +510,18 @@ utl::generator<std::vector<journey::leg>> get_direct_journeys(
                           {0U, static_cast<stop_idx_t>(
                                    rtt->rt_transport_location_seq_[x].size())},
                       .rt_ = x}};
-              for_each_pair(
-                  rtt->rt_transport_location_seq_[x],
-                  profile_uses_rt_virts(q.prf_idx_)
-                      ? rtt->rt_stop_virts(x)
-                      : std::span<location_idx_t const>{},
-                  boarding_locs, alighting_locs, q.prf_idx_,
-                  [&](stop_idx_t const a, stop_idx_t const b) {
-                    if (sections_violate_constraints(fr, a, b, flags)) {
-                      return;
-                    }
-                    add_gen(rt_gen<Dir>(tt, *rtt, x, a, b, q, time));
-                  });
+              for_each_pair(rtt->rt_transport_location_seq_[x],
+                            profile_uses_rt_virts(q.prf_idx_)
+                                ? rtt->rt_stop_virts(x)
+                                : std::span<location_idx_t const>{},
+                            boarding_locs, alighting_locs, q.prf_idx_,
+                            [&](stop_idx_t const a, stop_idx_t const b) {
+                              if (sections_violate_constraints(
+                                      fr, a, b, required_filters)) {
+                                return;
+                              }
+                              add_gen(rt_gen<Dir>(tt, *rtt, x, a, b, q, time));
+                            });
             }});
   }
 
