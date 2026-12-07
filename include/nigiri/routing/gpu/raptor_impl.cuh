@@ -29,10 +29,6 @@ constexpr auto const kNoTransferAllowedMinutes =
 #define debug(...) printf(__VA_ARGS__)
 #endif
 
-// a macro: a constexpr location_idx_t member bound to a reference (strong's
-// operator==, copies) would have to exist in device memory
-#define kIntermodalTarget (get_special_station(special_station::kEnd))
-
 struct et_task {
   route_idx_t r_;
   stop_idx_t stop_idx_;
@@ -45,6 +41,8 @@ struct raptor_impl {
   static constexpr auto kFwd = SearchDir == direction::kForward;
   static constexpr auto kBwd = SearchDir == direction::kBackward;
   static constexpr auto kInvalid = kInvalidDelta<SearchDir>;
+  static constexpr auto kIntermodalTarget =
+      get_special_station(special_station::kEnd);
 
   __device__ __forceinline__ bool is_better(auto a, auto b) {
     return kFwd ? a < b : a > b;
@@ -1102,5 +1100,3 @@ struct raptor_impl {
 };
 
 }  // namespace nigiri::routing::gpu
-
-#undef kIntermodalTarget
