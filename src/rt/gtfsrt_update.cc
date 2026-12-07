@@ -1,6 +1,5 @@
 #include "nigiri/rt/gtfsrt_update.h"
 
-#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -572,26 +571,24 @@ bool update_run(source_idx_t const src,
   return true;
 }
 
-// A trip descriptor without a start_date does not say which day's instance of
-// the trip is meant. The UTC date of the feed is not always the service date:
-// not for trips after midnight, nor in time zones where the local date differs
-// from the UTC date. Take the instance whose scheduled run is closest to a time
-// the message states for it. If no instance is close to it, keep `today`.
+// Without a start_date the UTC date of the feed is not always the service date:
+// not west of UTC in the evening, nor for trips running past midnight. Take the
+// instance whose scheduled run is closest to the time of the feed (within 12
+// hours); keep `today` if there is none.
 date::sys_days guess_start_date(timetable const& tt,
                                 source_idx_t const src,
                                 gtfsrt::TripDescriptor const& td,
                                 date::sys_days const today,
-                                unixtime_t const reference) {
-  constexpr auto const kMaxDistance = i32_minutes{12 * 60};
-
+                                date::sys_seconds const message_time) {
   if (td.has_start_date() || !td.has_trip_id()) {
     return today;
   }
 
+  auto const now =
+      std::chrono::time_point_cast<unixtime_t::duration>(message_time);
   auto best_day = today;
-  auto best_distance = kMaxDistance;
-  // `today` first: it wins a tie. -2 for trips with stop times beyond 48:00.
-  for (auto const offset : {0, -1, 1, -2}) {
+  auto best_distance = i32_minutes{12 * 60};
+  for (auto const offset : {0, -1, 1}) {  // `today` first: it wins a tie
     auto const day = today + date::days{offset};
     resolve_static(day, tt, src, td, [&](run const& r, trip_idx_t) {
       auto const first_dep =
@@ -599,9 +596,9 @@ date::sys_days guess_start_date(timetable const& tt,
       auto const last_arr =
           tt.event_time(r.t_, static_cast<stop_idx_t>(r.stop_range_.to_ - 1U),
                         event_type::kArr);
-      auto const distance = reference < first_dep  ? first_dep - reference
-                            : reference > last_arr ? reference - last_arr
-                                                   : i32_minutes{0};
+      auto const distance = now < first_dep  ? first_dep - now
+                            : now > last_arr ? now - last_arr
+                                             : i32_minutes{0};
       if (distance < best_distance) {
         best_distance = distance;
         best_day = day;
@@ -610,28 +607,6 @@ date::sys_days guess_start_date(timetable const& tt,
     });
   }
   return best_day;
-}
-
-unixtime_t to_unixtime(std::int64_t const posix_seconds) {
-  return unixtime_t{std::chrono::duration_cast<i32_minutes>(
-      std::chrono::seconds{posix_seconds})};
-}
-
-// The first predicted time of the trip update. Without one (only delays, or a
-// cancellation) nothing says which instance is meant: the time of the feed does
-// not, the update may be about a run many hours ahead.
-std::optional<unixtime_t> predicted_time(
-    gtfsrt::TripUpdate const& trip_update) {
-  for (auto const& stu : trip_update.stop_time_update()) {
-    // some feeds write 0 or -1 for "no time"
-    if (stu.has_departure() && stu.departure().time() > 0) {
-      return to_unixtime(stu.departure().time());
-    }
-    if (stu.has_arrival() && stu.arrival().time() > 0) {
-      return to_unixtime(stu.arrival().time());
-    }
-  }
-  return std::nullopt;
 }
 
 void handle_vehicle_position(timetable const& tt,
@@ -648,12 +623,8 @@ void handle_vehicle_position(timetable const& tt,
     auto const& vp = entity.vehicle();
     auto const& td = vp.trip();
 
-    auto const position_time =
-        vp.has_timestamp()
-            ? to_unixtime(static_cast<std::int64_t>(vp.timestamp()))
-            : std::chrono::time_point_cast<unixtime_t::duration>(message_time);
     auto [r, trip_idx] =
-        gtfsrt_resolve_run(guess_start_date(tt, src, td, today, position_time),
+        gtfsrt_resolve_run(guess_start_date(tt, src, td, today, message_time),
                            tt, &rtt, src, td, std::string_view{td.trip_id()});
 
     if (!r.is_scheduled()) {
@@ -703,12 +674,17 @@ void handle_vehicle_position(timetable const& tt,
     auto const fr = frun::from_t(tt, &rtt_const, r.t_);
 
     // get delay
+    auto const vp_ts =
+        vp.has_timestamp()
+            ? unixtime_t{std::chrono::duration_cast<i32_minutes>(
+                  std::chrono::seconds{vp.timestamp()})}
+            : std::chrono::time_point_cast<unixtime_t::duration>(message_time);
     auto const ev_time =
         stopped_at_idx == 0
             ? tt.event_time(r.t_, stopped_at_idx, event_type::kDep)
             : tt.event_time(r.t_, stopped_at_idx, event_type::kArr);
     auto const delay_cast =
-        std::chrono::duration_cast<i32_minutes>(position_time - ev_time);
+        std::chrono::duration_cast<i32_minutes>(vp_ts - ev_time);
 
     // update delay for remaining stops
     auto const stops_after = interval{stopped_at_idx, fr.stop_range_.to_};
@@ -896,12 +872,8 @@ statistics gtfsrt_update_msg(timetable const& tt,
                                      .trip_id()}
               : std::string_view{};
 
-      auto const reference = predicted_time(entity.trip_update());
-      auto const day = reference.has_value()
-                           ? guess_start_date(tt, src, td, today, *reference)
-                           : today;
-
       auto is_resolved_static = false;
+      auto const day = guess_start_date(tt, src, td, today, message_time);
       resolve_static(day, tt, src, td, [&](run r, trip_idx_t const trip) {
         is_resolved_static = true;
 
