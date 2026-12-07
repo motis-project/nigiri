@@ -95,7 +95,7 @@ private:
   raptor_stats stats_;
   clasz_mask_t allowed_claszes_;
   mc_context ctx_;
-  filter_mask_t required_filters_;  // bike/car/wheelchair/reservation
+  filter_mask_t required_filters_;
   transfer_time_settings transfer_time_settings_;
   profile_idx_t prf_idx_;
 

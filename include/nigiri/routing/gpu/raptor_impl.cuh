@@ -1044,7 +1044,7 @@ struct raptor_impl {
   std::uint8_t max_transfers_;
   clasz_mask_t allowed_claszes_;
   profile_idx_t prf_idx_;
-  filter_mask_t required_filters_;  // bike/car/wheelchair/reservation
+  filter_mask_t required_filters_;
   day_idx_t base_;
   cuda::std::span<std::pair<location_idx_t, unixtime_t> const> starts_;
   device_bitvec<std::uint64_t const> is_dest_;
