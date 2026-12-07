@@ -39,7 +39,6 @@ struct gpu_mcraptor {
   using algo_state_t = gpu_mcraptor_state;
   using algo_stats_t = raptor_stats;
 
-  // unlike gpu raptor: without lb pruning the fixed-size device bags overflow
   static constexpr bool kUseLowerBounds = true;
   static constexpr auto const kDirIdx =
       SearchDir == direction::kForward ? 0U : 1U;
