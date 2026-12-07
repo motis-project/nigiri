@@ -86,14 +86,10 @@ d_vecvec_view<Host> to_view(device_vecvec<Host> const& h) {
   return {.data_ = to_view(h.data_), .bucket_starts_ = to_view(h.index_)};
 }
 
-// per-key device data, shallow like span: d_vecmap_view<K, V const> is
-// read-only (timetable), d_vecmap_view<K, V> the state the kernels write
-// (marks, sizes, locks)
 template <typename K, typename V>
 struct d_vecmap_view {
   d_vecmap_view() = default;
   d_vecmap_view(cuda::std::span<V> data) : data_{data} {}
-  // read-only views only (V const)
   d_vecmap_view(thrust::device_vector<std::remove_const_t<V>> const& data)
       : data_{to_view(data)} {}
 
