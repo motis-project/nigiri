@@ -115,7 +115,7 @@ struct gpu_raptor_state::impl {
       hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest) {
     is_intermodal_dest_[dir] = !dist_to_dest.empty();
 
-    td_dest_[dir].upload(td_dist_to_dest, stream_);
+    td_dest_[dir].upload_async(td_dist_to_dest, stream_);
 
     // Copy dense list of destination locations.
     {
@@ -125,15 +125,17 @@ struct gpu_raptor_state::impl {
       });
       n_dest_locs_[dir] = static_cast<std::uint32_t>(dest_locs.size());
       if (!dest_locs.empty()) {
-        dest_locs_pin_[dir].upload(dest_locs_dev_[dir], dest_locs, stream_);
+        dest_locs_pin_[dir].upload_async(dest_locs_dev_[dir], dest_locs,
+                                         stream_);
       }
     }
 
     // Copy is_dest.
-    is_dest_pin_[dir].upload(is_dest_[dir], is_dest.blocks_, stream_);
+    is_dest_pin_[dir].upload_async(is_dest_[dir], is_dest.blocks_, stream_);
 
     // Copy dist_to_dest.
-    dist_to_dest_[dir].upload(dist_to_dest_dev_[dir], dist_to_dest, stream_);
+    dist_to_dest_[dir].upload_async(dist_to_dest_dev_[dir], dist_to_dest,
+                                    stream_);
   }
 
   bool is_intermodal_dest_[2];  // per direction: [0]=fwd, [1]=bwd
@@ -453,7 +455,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   }
 
   // Copy starts.
-  s.starts_.upload(s.starts_dev_, starts_, s.stream_);
+  s.starts_.upload_async(s.starts_dev_, starts_, s.stream_);
   auto const starts = to_view(s.starts_dev_);
 
   CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
@@ -563,7 +565,8 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
              s.stream_, r, k);
     }
     if (k + 1U != end_k) {
-      auto const* const done = s.done_pin_.download(s.done_, 1U, s.stream_);
+      auto const* const done =
+          s.done_pin_.download_async(s.done_, 1U, s.stream_);
       CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
       if (*done != 0U) {
         break;
@@ -593,7 +596,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   auto const total = n_dest * end_k;
 
   auto* const dest_dev =
-      s.rec_dest_pin_.upload(s.rec_dest_, dest_list, s.stream_);
+      s.rec_dest_pin_.upload_async(s.rec_dest_, dest_list, s.stream_);
   auto* const rec_out_dev = s.rec_out_.ensure(total, s.stream_);
 
   {
@@ -604,7 +607,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
                                             rec_out_dev);
   }
   auto const* const rec_host =
-      s.rec_host_out_.download(s.rec_out_, total, s.stream_);
+      s.rec_host_out_.download_async(s.rec_out_, total, s.stream_);
   CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
 
   // === CONVERT DEVICE JOURNEYS TO HOST JOURNEYS ===

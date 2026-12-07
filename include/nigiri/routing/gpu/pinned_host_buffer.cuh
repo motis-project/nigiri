@@ -42,12 +42,10 @@ struct pinned_host_buffer {
     return ptr_;
   }
 
-  // src -> this staging buffer -> dev (sized to src), async: this buffer must
-  // outlive the copy
   template <typename Range>
-  T* upload(device_buffer<T>& dev,
-            Range const& src,
-            cudaStream_t const stream) {
+  T* upload_async(device_buffer<T>& dev,
+                  Range const& src,
+                  cudaStream_t const stream) {
     auto* const d = dev.ensure(src.size(), stream);
     if (!src.empty()) {
       auto* const p = ensure(src.size());
@@ -58,12 +56,10 @@ struct pinned_host_buffer {
     return d;
   }
 
-  // the first n elements of dev (device_buffer, thrust::device_vector) -> this
-  // buffer, async: read it after the stream synchronized
   template <typename DeviceVec>
-  T* download(DeviceVec const& dev,
-              std::size_t const n,
-              cudaStream_t const stream) {
+  T* download_async(DeviceVec const& dev,
+                    std::size_t const n,
+                    cudaStream_t const stream) {
     T const* const src = thrust::raw_pointer_cast(dev.data());
     auto* const p = ensure(n);
     CUDA_CHECK(

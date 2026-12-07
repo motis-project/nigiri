@@ -136,16 +136,16 @@ struct gpu_mcraptor_state::impl {
       std::vector<std::uint16_t> const& lb) {
     is_intermodal_dest_[dir] = !dist_to_dest.empty();
 
-    td_dest_[dir].upload(td_dist_to_dest, stream_);
+    td_dest_[dir].upload_async(td_dist_to_dest, stream_);
 
-    is_dest_pin_[dir].upload(is_dest_[dir], is_dest.blocks_, stream_);
-    dist_to_dest_pin_[dir].upload(dist_to_dest_dev_[dir], dist_to_dest,
-                                  stream_);
+    is_dest_pin_[dir].upload_async(is_dest_[dir], is_dest.blocks_, stream_);
+    dist_to_dest_pin_[dir].upload_async(dist_to_dest_dev_[dir], dist_to_dest,
+                                        stream_);
 
     if (lb.empty()) {
       async_byte_fill(lb_dev_[dir], 0, stream_);
     } else {
-      lb_pin_[dir].upload(lb_dev_[dir], lb, stream_);
+      lb_pin_[dir].upload_async(lb_dev_[dir], lb, stream_);
     }
   }
 
@@ -505,7 +505,7 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
     return start_label<SearchDir>(tt_, rtt_, start_, base(), start_time,
                                   st.first, st.second);
   };
-  auto* const starts_dev = s.starts_pin_.upload(
+  auto* const starts_dev = s.starts_pin_.upload_async(
       s.starts_dev_, starts_ | std::views::transform(to_label), s.stream_);
 
   auto r = make_impl<SearchDir, Criteria>(
@@ -566,7 +566,8 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
     launch(mc_begin_footpath_phase_kernel<SearchDir, Criteria>, s.stream_, r);
     launch(mc_footpaths_kernel<SearchDir, Criteria>, s.stream_, r, k);
     if (k + 1U != end_k) {
-      auto const* const done = s.done_pin_.download(s.done_, 1U, s.stream_);
+      auto const* const done =
+          s.done_pin_.download_async(s.done_, 1U, s.stream_);
       CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
       if (*done != 0U) {
         break;
@@ -591,7 +592,7 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
   auto const total = n_dest * kMaxBagSlots;
 
   auto* const dest_dev =
-      s.rec_dest_pin_.upload(s.rec_dest_, dest_list, s.stream_);
+      s.rec_dest_pin_.upload_async(s.rec_dest_, dest_list, s.stream_);
   auto* const rec_out_dev = s.rec_out_.ensure(total, s.stream_);
   auto* const rec_count_dev = s.rec_count_.ensure(1U, s.stream_);
 
@@ -605,11 +606,11 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
                                             rec_count_dev);
   }
   auto const* const rec_count_pin =
-      s.rec_count_pin_.download(s.rec_count_, 1U, s.stream_);
+      s.rec_count_pin_.download_async(s.rec_count_, 1U, s.stream_);
   auto const* rec_host =
-      s.rec_host_out_.download(s.rec_out_, n_speculative, s.stream_);
+      s.rec_host_out_.download_async(s.rec_out_, n_speculative, s.stream_);
   auto const* const counters =
-      s.counters_pin_.download(s.counters_, kNCounters, s.stream_);
+      s.counters_pin_.download_async(s.counters_, kNCounters, s.stream_);
   CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
 
   // capacity canaries: a lossy search must never go unnoticed
@@ -624,7 +625,7 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
 
   auto const n_rec = *rec_count_pin;
   if (n_rec > n_speculative) {  // rare: all of them again
-    rec_host = s.rec_host_out_.download(s.rec_out_, n_rec, s.stream_);
+    rec_host = s.rec_host_out_.download_async(s.rec_out_, n_rec, s.stream_);
     CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
   }
 
