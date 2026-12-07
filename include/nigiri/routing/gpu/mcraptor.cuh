@@ -555,18 +555,20 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
   }
 
   auto const n_dest = static_cast<std::uint32_t>(dest_list.size());
-  auto const total = n_dest * kMaxBagSlots;
+  auto const max_dest_labels = n_dest * kMaxBagSlots;
 
   auto* const dest_dev =
       s.rec_dest_pin_.upload_async(s.rec_dest_, dest_list, s.stream_);
-  auto* const rec_out_dev = s.rec_out_.ensure(total, s.stream_);
+  auto* const rec_out_dev = s.rec_out_.ensure(max_dest_labels, s.stream_);
   auto* const rec_count_dev = s.rec_count_.ensure(1U, s.stream_);
 
-  auto const n_speculative = std::min(total, kNSpeculativeJourneyCopy);
+  // optimistic guess:
+  // copy 64 journeys right away, more need a second round trip (below)
+  auto const n_speculative = std::min(max_dest_labels, std::uint32_t{64U});
   async_byte_fill(s.rec_count_, 0, s.stream_);
   {
     auto const threads = 128U;
-    auto const blocks = (total + threads - 1U) / threads;
+    auto const blocks = (max_dest_labels + threads - 1U) / threads;
     mc_reconstruct_kernel<SearchDir, Criteria>
         <<<blocks, threads, 0, s.stream_>>>(dest_dev, n_dest, r, rec_out_dev,
                                             rec_count_dev);

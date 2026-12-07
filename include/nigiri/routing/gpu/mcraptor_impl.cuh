@@ -29,10 +29,6 @@ namespace nigiri::routing::gpu {
 
 // ---- result --------------------------------------------------------
 
-// For reconstruction: always copy 64 journeys as optimistic guess
-// -> if the real number is higher: do a second round trip to copy all.
-inline constexpr auto kNSpeculativeJourneyCopy = std::uint32_t{64U};
-
 // Result of the GPU device-side reconstruction: breadcrumb chain
 inline constexpr auto kMaxRides = kMaxTransfers + 1U;
 struct gpu_mc_journey {
