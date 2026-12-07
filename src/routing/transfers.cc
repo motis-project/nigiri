@@ -5,6 +5,13 @@
 
 namespace nigiri::routing {
 
+bool has_transfer_uncertainty(rt_timetable const* rtt,
+                              transfer_time_settings const& settings) {
+  return (settings.use_arrival_uncertainty_ ||
+          settings.use_departure_uncertainty_) &&
+         rtt != nullptr && rtt->has_uncertainty();
+}
+
 std::optional<duration_t> shortest_transfer(timetable const& tt,
                                             rt_timetable const* rtt,
                                             profile_idx_t const prf_idx,

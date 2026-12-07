@@ -459,7 +459,15 @@ void optimize_transfers(timetable const& tt,
         auto const arr = stp_from.time(event_type::kArr);
         auto const dep = stp_to.time(event_type::kDep);
         auto const arr_fp = arr + fp_dur;
-        if (arr_fp > dep) {
+        auto const arr_margin =
+            q.transfer_time_settings_.use_arrival_uncertainty_
+                ? uncertainty_margin(stp_from.uncertainty(event_type::kArr))
+                : i32_minutes{0};
+        auto const dep_margin =
+            q.transfer_time_settings_.use_departure_uncertainty_
+                ? uncertainty_margin(stp_to.uncertainty(event_type::kDep))
+                : i32_minutes{0};
+        if (dep - arr_fp < arr_margin + dep_margin) {
           continue;
         }
         auto const to_trip = trip_at(stp_to, event_type::kDep);
