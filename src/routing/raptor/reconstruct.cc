@@ -283,7 +283,7 @@ void reconstruct_journey_with_vias(timetable const& tt,
   auto const find_start_in_prev_round =
       [&](unsigned const k, rt::run const& r, stop_idx_t const finish_stop_idx,
           delta_t,
-          filter_mask_t const section_flags) -> std::optional<journey::leg> {
+          filter_mask_t const section_mask) -> std::optional<journey::leg> {
     auto const fr = rt::frun{tt, rtt, r};
     auto const n_stops =
         kFwd ? finish_stop_idx + 1U : fr.size() - finish_stop_idx;
@@ -332,7 +332,7 @@ void reconstruct_journey_with_vias(timetable const& tt,
         auto const stp = fr[stop_idx];
         auto const l = stp.get_location_idx();
 
-        if (any_filter(section_flags, [&](route_flag const f) {
+        if (any_filter(section_mask, [&](route_flag const f) {
               return !stp.is_flag_set(
                   f, kFwd ? event_type::kDep : event_type::kArr);
             })) {
@@ -394,7 +394,7 @@ void reconstruct_journey_with_vias(timetable const& tt,
 
   auto const get_route_transport =
       [&](unsigned const k, delta_t const time, route_idx_t const r,
-          stop_idx_t const stop_idx, filter_mask_t const section_flags,
+          stop_idx_t const stop_idx, filter_mask_t const section_mask,
           bool const is_td_footpath) -> std::optional<journey::leg> {
     auto const [day, mam] = split_day_mam(base_day_idx, time);
 
@@ -453,7 +453,7 @@ void reconstruct_journey_with_vias(timetable const& tt,
            .stop_range_ =
                interval<stop_idx_t>{0, static_cast<stop_idx_t>(
                                            tt.route_location_seq_[r].size())}},
-          stop_idx, unix_to_delta(base, ev_time), section_flags);
+          stop_idx, unix_to_delta(base, ev_time), section_mask);
       if (leg.has_value()) {
         return leg;
       }
@@ -463,7 +463,7 @@ void reconstruct_journey_with_vias(timetable const& tt,
     return std::nullopt;
   };
 
-  auto const required = required_filters(q);
+  auto const required_filters = routing::required_filters(q);
 
   auto const get_transport =
       [&](unsigned const k, location_idx_t const l, delta_t const time,
@@ -478,9 +478,9 @@ void reconstruct_journey_with_vias(timetable const& tt,
           continue;
         }
 
-        auto const section_flags =
-            get_section_mask(rt_t.v_, required, rtt->rt_transport_flags_);
-        if ((section_flags & kNotAllowed) != 0U) {
+        auto const section_mask = get_section_mask(rt_t.v_, required_filters,
+                                                   rtt->rt_transport_flags_);
+        if ((section_mask & kNotAllowed) != 0U) {
           continue;
         }
 
@@ -501,7 +501,7 @@ void reconstruct_journey_with_vias(timetable const& tt,
           }
 
           auto leg =
-              find_start_in_prev_round(k, fr, stop_idx, time, section_flags);
+              find_start_in_prev_round(k, fr, stop_idx, time, section_mask);
           if (leg.has_value()) {
             return leg;
           }
@@ -514,9 +514,9 @@ void reconstruct_journey_with_vias(timetable const& tt,
         continue;
       }
 
-      auto const section_flags =
-          get_section_mask(r.v_, required, tt.route_flags_);
-      if ((section_flags & kNotAllowed) != 0U) {
+      auto const section_mask =
+          get_section_mask(r.v_, required_filters, tt.route_flags_);
+      if ((section_mask & kNotAllowed) != 0U) {
         continue;
       }
 
@@ -531,7 +531,7 @@ void reconstruct_journey_with_vias(timetable const& tt,
         }
 
         auto leg = get_route_transport(k, time, r, static_cast<stop_idx_t>(i),
-                                       section_flags, is_td_footpath);
+                                       section_mask, is_td_footpath);
         if (leg.has_value()) {
           return leg;
         }

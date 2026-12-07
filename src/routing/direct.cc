@@ -193,10 +193,11 @@ hash_set<location_idx_t> collect_locations(timetable const& tt,
 bool sections_violate_constraints(rt::frun const& fr,
                                   unsigned const from_section_idx,
                                   unsigned const to_section_idx,
-                                  filter_mask_t const filters) {
-  for (auto i = from_section_idx; filters != 0U && i != to_section_idx; ++i) {
+                                  filter_mask_t const required_filters) {
+  for (auto i = from_section_idx; required_filters != 0U && i != to_section_idx;
+       ++i) {
     auto const section_start = static_cast<stop_idx_t>(i);
-    if (any_filter(filters, [&](route_flag const f) {
+    if (any_filter(required_filters, [&](route_flag const f) {
           return !fr[section_start].is_flag_set(f, event_type::kDep);
         })) {
       return true;
@@ -416,7 +417,7 @@ utl::generator<std::vector<journey::leg>> get_direct_journeys(
     unixtime_t const time) {
   auto const q = q_in;
   constexpr auto kFwd = Dir == direction::kForward;
-  auto const flags = required_filters(q);
+  auto const required_filters = routing::required_filters(q);
 
   // Storage for generators and their current head.
   auto gens = std::vector<utl::generator<std::vector<journey::leg>>>{};
@@ -449,7 +450,7 @@ utl::generator<std::vector<journey::leg>> get_direct_journeys(
           [](utl::op, route_idx_t) {},
           [&](route_idx_t const r, route_idx_t) {
             if (!is_allowed(q.allowed_claszes_, tt.route_clasz_[r]) ||
-                any_filter(flags, [&](route_flag const f) {
+                any_filter(required_filters, [&](route_flag const f) {
                   return !tt.is_flag_set(f, r);
                 })) {
               return;
@@ -465,7 +466,8 @@ utl::generator<std::vector<journey::leg>> get_direct_journeys(
             for_each_pair(tt.route_location_seq_[r], {}, boarding_locs,
                           alighting_locs, q.prf_idx_,
                           [&](stop_idx_t const a, stop_idx_t const b) {
-                            if (sections_violate_constraints(fr, a, b, flags)) {
+                            if (sections_violate_constraints(
+                                    fr, a, b, required_filters)) {
                               return;
                             }
                             add_gen(route_gen<Dir>(tt, rtt, r, a, b, q, time));
@@ -495,7 +497,7 @@ utl::generator<std::vector<journey::leg>> get_direct_journeys(
             [&](rt_transport_idx_t const x, rt_transport_idx_t) {
               if (!is_allowed(q.allowed_claszes_,
                               rtt->rt_transport_section_clasz_[x].front()) ||
-                  any_filter(flags, [&](route_flag const f) {
+                  any_filter(required_filters, [&](route_flag const f) {
                     return !rtt->is_flag_set(f, x);
                   })) {
                 return;
@@ -508,18 +510,18 @@ utl::generator<std::vector<journey::leg>> get_direct_journeys(
                           {0U, static_cast<stop_idx_t>(
                                    rtt->rt_transport_location_seq_[x].size())},
                       .rt_ = x}};
-              for_each_pair(
-                  rtt->rt_transport_location_seq_[x],
-                  profile_uses_rt_virts(q.prf_idx_)
-                      ? rtt->rt_stop_virts(x)
-                      : std::span<location_idx_t const>{},
-                  boarding_locs, alighting_locs, q.prf_idx_,
-                  [&](stop_idx_t const a, stop_idx_t const b) {
-                    if (sections_violate_constraints(fr, a, b, flags)) {
-                      return;
-                    }
-                    add_gen(rt_gen<Dir>(tt, *rtt, x, a, b, q, time));
-                  });
+              for_each_pair(rtt->rt_transport_location_seq_[x],
+                            profile_uses_rt_virts(q.prf_idx_)
+                                ? rtt->rt_stop_virts(x)
+                                : std::span<location_idx_t const>{},
+                            boarding_locs, alighting_locs, q.prf_idx_,
+                            [&](stop_idx_t const a, stop_idx_t const b) {
+                              if (sections_violate_constraints(
+                                      fr, a, b, required_filters)) {
+                                return;
+                              }
+                              add_gen(rt_gen<Dir>(tt, *rtt, x, a, b, q, time));
+                            });
             }});
   }
 

@@ -29,12 +29,12 @@
 #include "nigiri/logging.h"
 #include "nigiri/routing/gpu/cuda_check.cuh"
 #include "nigiri/routing/gpu/device_buffer.cuh"
+#include "nigiri/routing/gpu/device_query.cuh"
 #include "nigiri/routing/gpu/device_timetable.cuh"
 #include "nigiri/routing/gpu/launch.cuh"
 #include "nigiri/routing/gpu/mcraptor.h"
 #include "nigiri/routing/gpu/pinned_host_buffer.cuh"
 #include "nigiri/routing/gpu/raptor_impl.cuh"
-#include "nigiri/routing/gpu/td_dest_buffers.cuh"
 #include "nigiri/routing/gpu/timetable_impl.cuh"
 #include "nigiri/routing/gpu/types.cuh"
 #include "nigiri/routing/raptor/reconstruct.h"
@@ -94,8 +94,8 @@ struct gpu_raptor_state::impl {
         static_cast<std::size_t>(tt_.n_locations_) * (kMaxTransfers + 2U),
         stream_);
 
-    // is_dest + dist_to_dest differ between ping vs pong -> handled in
-    // upload_query (called by the gpu_raptor ctor -> one per dir)
+    // is_dest + dist_to_dest differ between ping vs pong -> query_[dir],
+    // uploaded by the gpu_raptor ctor
   }
 
   // Work still queued on the stream (e.g. the selective clears at the end of
@@ -119,29 +119,8 @@ struct gpu_raptor_state::impl {
       std::vector<std::uint16_t> const& dist_to_dest,
       hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest) {
     q_owner_[dir] = owner;
-    is_intermodal_dest_[dir] = !dist_to_dest.empty();
-
-    td_dest_[dir].upload_async(td_dist_to_dest, stream_);
-
-    // Copy dense list of destination locations.
-    {
-      auto dest_locs = std::vector<location_idx_t>{};
-      is_dest.for_each_set_bit([&](std::uint64_t const i) {
-        dest_locs.push_back(location_idx_t{static_cast<std::uint32_t>(i)});
-      });
-      n_dest_locs_[dir] = static_cast<std::uint32_t>(dest_locs.size());
-      if (!dest_locs.empty()) {
-        dest_locs_pin_[dir].upload_async(dest_locs_dev_[dir], dest_locs,
-                                         stream_);
-      }
-    }
-
-    // Copy is_dest.
-    is_dest_pin_[dir].upload_async(is_dest_[dir], is_dest.blocks_, stream_);
-
-    // Copy dist_to_dest.
-    dist_to_dest_[dir].upload_async(dist_to_dest_dev_[dir], dist_to_dest,
-                                    stream_);
+    query_[dir].upload_async(is_dest, dist_to_dest, td_dist_to_dest, {},
+                             stream_);
   }
 
   gpu_timetable const* gtt_;
@@ -149,7 +128,6 @@ struct gpu_raptor_state::impl {
   bool mc_state_failed_{false};  // do not retry a failed allocation
   gpu_mcraptor_limits mc_limits_;
 
-  bool is_intermodal_dest_[2];  // per direction: [0]=fwd, [1]=bwd
   // which gpu_raptor last uploaded into each direction slot
   void const* q_owner_[2]{nullptr, nullptr};
   thrust::device_vector<std::uint32_t> any_marked_;
@@ -172,17 +150,8 @@ struct gpu_raptor_state::impl {
 
   // per-direction query data: [0]=fwd, [1]=bwd (ping/pong interleave on the
   // shared state, each direction uploads its slot once in the ctor)
-  device_buffer<std::uint64_t> is_dest_[2];
-  pinned_host_buffer<std::uint64_t> is_dest_pin_[2];
+  device_query query_[2];
 
-  device_buffer<std::uint16_t> dist_to_dest_dev_[2];
-
-  td_dest_buffers td_dest_[2];  // no locations: no td offsets
-  device_buffer<location_idx_t> dest_locs_dev_[2];
-  pinned_host_buffer<location_idx_t> dest_locs_pin_[2];
-  std::uint32_t n_dest_locs_[2]{0U, 0U};
-
-  pinned_host_buffer<std::uint16_t> dist_to_dest_[2];
   pinned_host_buffer<std::pair<location_idx_t, unixtime_t>> starts_;
   device_buffer<std::pair<location_idx_t, unixtime_t>> starts_dev_;
 
@@ -618,7 +587,8 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
 
   auto const rt_transports_active =
       rt_active && gpu_rtt_->impl_->n_rt_transports_ != 0U;
-  auto const with_td_dest = !s.td_dest_[kDirIdx].locs().empty();
+  auto const& q = s.query_[kDirIdx];
+  auto const with_td_dest = !q.td_dest_.locs().empty();
   auto r = raptor_impl<SearchDir, WithBounds>{
       .start_round_ = start_round_,
       .relax_origin_ =
@@ -636,10 +606,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
       .required_filters_ = required_filters_,
       .base_ = base_,
       .starts_ = starts,
-      .is_dest_ = {to_view(s.is_dest_[kDirIdx])},
-      .dist_to_end_ = to_view(s.dist_to_dest_dev_[kDirIdx]),
-      .td_dest_locs_ = s.td_dest_[kDirIdx].locs(),
-      .td_dest_ = s.td_dest_[kDirIdx].offsets(),
+      .q_ = q.view(),
       .round_times_ = {to_mutable_view(s.round_times_), n_locations_},
       .best_ = {to_mutable_view(s.best_), n_locations_},
       .tmp_ = {to_mutable_view(s.tmp_), n_locations_},
@@ -651,8 +618,6 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
       .round_touched_ = to_mutable_view(s.round_touched_),
       .round_touched_stride_ = s.round_touched_stride_,
       .has_reusable_round_times_ = s.has_reusable_round_times_ ? 1U : 0U,
-      .dest_locs_ = {s.dest_locs_dev_[kDirIdx].data(), s.n_dest_locs_[kDirIdx]},
-      .n_dest_locs_ = s.n_dest_locs_[kDirIdx],
       .et_result_ = {to_mutable_view(s.et_result_)},
       .et_task_list_ = to_mutable_view(s.et_task_list_),
       .et_task_count_ = ptr(s.et_task_count_),
@@ -750,7 +715,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
 
   // === DEVICE RECONSTRUCT ===
   auto dest_list = std::vector<location_idx_t>{};
-  if (s.is_intermodal_dest_[kDirIdx]) {
+  if (s.query_[kDirIdx].is_intermodal_dest_) {
     dest_list.push_back(get_special_station(special_station::kEnd));
   } else {
     is_dest_.for_each_set_bit([&](auto const i) {

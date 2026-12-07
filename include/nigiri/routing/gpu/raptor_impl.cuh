@@ -9,6 +9,7 @@
 #include "nigiri/types.h"
 
 #include "nigiri/routing/gpu/device_bitvec.cuh"
+#include "nigiri/routing/gpu/device_query.cuh"
 #include "nigiri/routing/gpu/device_td.cuh"
 #include "nigiri/routing/gpu/device_times.h"
 #include "nigiri/routing/gpu/device_timetable.cuh"
@@ -133,8 +134,9 @@ struct raptor_impl {
                             }
                           });
 
-      for (auto d = global_t_id; d < n_dest_locs_; d += get_global_stride()) {
-        update_time_at_dest(k, round_times_.get(k, dest_locs_[d], Vias));
+      for (auto d = global_t_id; d < q_.dest_locs_.size();
+           d += get_global_stride()) {
+        update_time_at_dest(k, round_times_.get(k, q_.dest_locs_[d], Vias));
       }
     }
 
@@ -608,7 +610,7 @@ struct raptor_impl {
     }
     best_.update_min(target_l, Vias, fp_target_time);
     station_mark_.mark(target);
-    if (is_dest_[target]) {
+    if (q_.is_dest_[target]) {
       update_time_at_dest(k, fp_target_time);
     }
   }
@@ -616,8 +618,8 @@ struct raptor_impl {
   __device__ void update_td_dest_offsets(unsigned const k) {
     auto const gid = get_global_thread_id();
     auto const stride = get_global_stride();
-    for (auto g = gid; g < td_dest_locs_.size(); g += stride) {
-      auto const l = td_dest_locs_[g];
+    for (auto g = gid; g < q_.td_dest_locs_.size(); g += stride) {
+      auto const l = q_.td_dest_locs_[g];
 
       if (!prev_station_mark_[to_idx(l)]) {
         continue;
@@ -628,7 +630,7 @@ struct raptor_impl {
         continue;
       }
 
-      auto const offsets = td_dest_[td_dest_group_idx_t{g}];
+      auto const offsets = q_.td_dest_[td_dest_group_idx_t{g}];
       auto const r = d_get_td_duration<SearchDir>(
           offsets, 0U, static_cast<std::uint32_t>(offsets.size()),
           tt_.to_unix(base_, tmp_time));
@@ -656,7 +658,7 @@ struct raptor_impl {
     auto const intermodal = is_intermodal_dest();
 
     if constexpr (WithTdDest) {
-      if (intermodal && !td_dest_locs_.empty()) {
+      if (intermodal && !q_.td_dest_locs_.empty()) {
         update_td_dest_offsets(k);
       }
     }
@@ -686,7 +688,7 @@ struct raptor_impl {
               // same-station transfer
               auto const stop = intermodal ? l : tt_.base_of(rtt_, l);
               auto const is_dest_arrival =
-                  !intermodal && is_dest_[to_idx(stop)];
+                  !intermodal && q_.is_dest_[to_idx(stop)];
               if (is_dest_arrival) {
                 relax_fp_target(k, l, 0, tmp_time, bc, t_at_dest);
                 if (stop != l && is_better(tmp_time, best_.get(stop, Vias)) &&
@@ -706,8 +708,10 @@ struct raptor_impl {
               }
 
               // intermodal egress
-              if (intermodal && dist_to_end_[my_i] != kUnreachable) {
-                auto const end_time = clamp(tmp_time + dir(dist_to_end_[my_i]));
+              if (intermodal &&
+                  q_.dist_to_dest_[location_idx_t{my_i}] != kUnreachable) {
+                auto const end_time = clamp(
+                    tmp_time + dir(q_.dist_to_dest_[location_idx_t{my_i}]));
                 if (is_better_loose(end_time, t_at_dest)) {
                   round_times_.update_min(
                       k, kIntermodalTarget, Vias, end_time,
@@ -1023,7 +1027,7 @@ struct raptor_impl {
   }
 
   __device__ __forceinline__ bool is_intermodal_dest() const {
-    return !dist_to_end_.empty();
+    return !q_.dist_to_dest_.empty();
   }
 
   // as raptor::bound_prunes()
@@ -1076,10 +1080,7 @@ struct raptor_impl {
   filter_mask_t required_filters_;
   day_idx_t base_;
   cuda::std::span<std::pair<location_idx_t, unixtime_t> const> starts_;
-  device_bitvec<std::uint64_t const> is_dest_;
-  cuda::std::span<std::uint16_t const> dist_to_end_;
-  cuda::std::span<location_idx_t const> td_dest_locs_;
-  d_vecvec_view<td_dest_offsets_t> td_dest_;
+  device_query_view q_;
   device_times<SearchDir, Vias + 1> round_times_;
   device_times<SearchDir, Vias + 1> best_;
   device_times<SearchDir, Vias + 1> tmp_;
@@ -1095,8 +1096,6 @@ struct raptor_impl {
   // true once a round loop has written round_times_; cleared by
   // reset_arrivals(). Gates the reuse_previous_arrivals kernel.
   std::uint32_t has_reusable_round_times_{0U};
-  cuda::std::span<location_idx_t const> dest_locs_;
-  std::uint32_t n_dest_locs_{0U};
 
   // earliest transports per route stop; all-invalid between rounds (written by
   // et_run_lookups, reset by loop_routes)

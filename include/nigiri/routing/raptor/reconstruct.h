@@ -18,7 +18,6 @@ struct journey;
 
 void map_to_bases(timetable const&, rt_timetable const*, journey&);
 
-// optimize_fps = false: the legs as found (tests compare mcraptor's)
 void finalize_journey(timetable const&,
                       rt_timetable const*,
                       query const&,
@@ -54,12 +53,10 @@ void optimize_footpaths(timetable const&,
                         query const&,
                         journey&);
 
-// Offset legs (intermodal first / last mile, also td) and the start footpath
-// around the chronological transit legs of j, for the engines that rebuild
-// those legs themselves (gpu raptor, mcraptor).
 void add_offset_legs(timetable const&,
                      rt_timetable const*,
                      direction search_dir,
                      query const&,
                      journey&);
+
 }  // namespace nigiri::routing
