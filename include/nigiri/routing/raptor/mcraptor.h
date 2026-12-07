@@ -210,9 +210,6 @@ struct mcraptor_state {
   bitvec rt_transport_mark_;
 };
 
-// As raptor's round times, the bags outlive next_start_time() (rRAPTOR, latest
-// departure first; labels of earlier start times only prune) and
-// reset_arrivals() clears them.
 template <direction SearchDir, typename Criteria>
 struct basic_mcraptor {
   using state_t = mcraptor_state;
@@ -271,7 +268,6 @@ private:
   static bool is_better_or_eq(auto a, auto b) { return kFwd ? a <= b : a >= b; }
   static auto get_best(auto a, auto b) { return is_better(a, b) ? a : b; }
   static auto dir(auto a) { return (kFwd ? 1 : -1) * a; }
-  // as the GPU's: the time, then the criteria field-wise
   static bool dominates(mc_value const& a, mc_value const& b) {
     return is_better_or_eq(a.arr_, b.arr_) &&
            Criteria::dominates(a.criteria_, b.criteria_);
@@ -281,13 +277,12 @@ private:
            Criteria::finished_dominates(a.criteria_, b.criteria_);
   }
 
-  // route-scan label; key_ orders the trips (trip_order_key, rt: a single trip)
   struct route_label {
     transport t_;
     std::uint32_t key_;
     stop_idx_t board_;
     std::uint32_t parent_;
-    criteria_bits_t carried_;  // the boarding label's criteria_ (not its time)
+    criteria_bits_t carried_;
   };
 
   date::sys_days base() const;
@@ -298,7 +293,7 @@ private:
   bool update_rt_transport(unsigned k,
                            rt_transport_idx_t,
                            filter_mask_t section_mask);
-  // virts: the rt virts of the stops (rt_stop_virts), empty: the stops
+
   template <typename Stops, typename Ridable, typename Alight, typename Board>
   bool scan_stops(unsigned k,
                   Stops const&,
@@ -306,25 +301,6 @@ private:
                   Ridable&&,
                   Alight&&,
                   Board&&);
-  void board(std::uint32_t key,
-             transport,
-             stop_idx_t,
-             std::uint32_t parent,
-             criteria_bits_t carried);
-  void update_footpaths(unsigned k);
-  void collect_dest_journeys(unsigned k,
-                             unixtime_t start_time,
-                             pareto_set<journey>& results);
-
-  transport get_earliest_transport(route_idx_t,
-                                   stop_idx_t,
-                                   day_idx_t day_at_stop,
-                                   minutes_after_midnight_t mam_at_stop,
-                                   location_idx_t);
-  std::uint32_t trip_order_key(route_idx_t, transport) const;
-  static bool is_earlier_trip(std::uint32_t a, std::uint32_t b) {
-    return kFwd ? a < b : a > b;
-  }
 
   bool alight(unsigned k,
               std::uint32_t l_idx,
@@ -335,38 +311,58 @@ private:
               std::uint32_t transport,
               day_idx_t day);
 
+  void board(std::uint32_t key,
+             transport,
+             stop_idx_t,
+             std::uint32_t parent,
+             criteria_bits_t carried);
+
+  std::uint32_t trip_order_key(route_idx_t, transport) const;
+  static bool is_earlier_trip(std::uint32_t a, std::uint32_t b) {
+    return kFwd ? a < b : a > b;
+  }
+
+  void update_footpaths(unsigned k);
+  void collect_dest_journeys(unsigned k,
+                             unixtime_t start_time,
+                             pareto_set<journey>& results);
+
+  transport get_earliest_transport(route_idx_t,
+                                   stop_idx_t,
+                                   day_idx_t day_at_stop,
+                                   minutes_after_midnight_t mam_at_stop,
+                                   location_idx_t);
+
   template <typename Fn>
   void for_each_label(std::uint32_t l, unsigned round, Fn&&) const;
+
   bool bag_insert(std::uint32_t l,
                   mc_value const&,
                   std::uint32_t flagged_breadcrumb,
                   unsigned round,
                   bool by_route);
+
   bool merge_round(std::uint32_t l,
                    mc_value const&,
                    mc_breadcrumb const&,
                    unsigned round,
                    bool by_route);
+
   delta_t transfer_time(std::uint64_t l) const;
   location_idx_t base_of(std::uint32_t const l) const {
     return rt::base(tt_, rtt_, location_idx_t{l});
   }
-  // transfer rules ban the same-stop transfer: arrivals by transport only walk
+
   bool no_transfer(std::uint32_t const l) const {
     return get_transfer_time(tt_, rtt_, location_idx_t{l}) ==
            kNoTransferAllowed;
   }
 
-  // Destination pruning: a pareto frontier over (round, criteria); a candidate
-  // is pruned iff its lb projection is dominated by an entry of no more rounds.
-  // Persists across start times.
   struct dest_entry {
     unsigned k_;
     mc_value crit_;
   };
 
-  // with the lower bound lb to the destination (the criteria only grow, so
-  // they are their own lower bound)
   bool dest_dominates(unsigned const k,
                       mc_value const& crit,
                       std::uint16_t const lb) const {
@@ -395,29 +391,27 @@ private:
   }
 
   delta_t time_at_stop(route_idx_t, transport, stop_idx_t, event_type) const;
-  // rt event times are absolute on the rt base day: no traffic-day arithmetic
   delta_t rt_time_at_stop(rt_transport_idx_t, stop_idx_t, event_type) const;
-  // inactive if rt-updated: the rt scan covers it
+
   bool is_transport_active(transport_idx_t, day_idx_t) const;
+
   delta_t to_delta(day_idx_t day, std::int16_t mam) const;
   unixtime_t to_unix(delta_t) const;
   std::pair<day_idx_t, minutes_after_midnight_t> split(delta_t) const;
   bool is_intermodal_dest() const { return !dist_to_end_.empty(); }
-  int as_int(day_idx_t const d) const { return static_cast<int>(d.v_); }
 
   timetable const& tt_;
   rt_timetable const* rtt_{nullptr};
+
   state_t& state_;
   bitvec const& is_dest_;
   std::vector<std::uint16_t> const& dist_to_end_;
   hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_end_;
   mc_start start_;
   std::vector<std::uint16_t> const& lb_;
-  // search-window bound only; dest_bag_ owns destination pruning
   delta_t worst_at_dest_;
   std::vector<dest_entry> dest_bag_;
   delta_t cur_dep_{};
-  // inserted in execute() once the ingress is known
   std::vector<std::pair<location_idx_t, unixtime_t>> starts_;
   day_idx_t base_;
   raptor_stats stats_;
@@ -428,7 +422,6 @@ private:
   transfer_time_settings transfer_time_settings_;
   profile_idx_t prf_idx_;
   std::vector<route_label> route_bag_;
-  // a stop's by-route entries, copied before footpath expansion inserts
   std::vector<typename state_t::label> fp_labels_;
   std::vector<mc_breadcrumb> chain_;
 };

@@ -1623,10 +1623,10 @@ struct mcraptor_impl {
     auto const n_fps = (kFwd && use_td_fps) || !has_static_fps(l)
                            ? 0U
                            : static_cast<unsigned>(fps.size());
-    auto const egress_ok =
+    auto const has_egress =
         is_intermodal_dest() && q_.dist_to_dest_[l] != kUnreachable;
     auto const td_grp = is_intermodal_dest() ? td_dest_group_of(l) : kNoIdx;
-    if (n_fps == 0U && !egress_ok && td_grp == kNoIdx && !use_td_fps) {
+    if (n_fps == 0U && !has_egress && td_grp == kNoIdx && !use_td_fps) {
       return;
     }
     auto const transfer = transfer_time(l);
@@ -1655,7 +1655,7 @@ struct mcraptor_impl {
       auto const te_breadcrumb = static_cast<std::uint32_t>(label.breadcrumb_);
 
       if (lane == 0U) {
-        if (egress_ok) {
+        if (has_egress) {
           relax_egress(k, q_.dist_to_dest_[l], q_.dist_to_dest_[l], te_arr,
                        te_criteria, te_breadcrumb);
         }
