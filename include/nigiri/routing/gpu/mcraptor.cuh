@@ -456,12 +456,13 @@ void gpu_mcraptor<SearchDir, Criteria>::reset_arrivals() {
   async_byte_fill(s.dest_bag_[kDirIdx], 0xFF, s.stream_);
   async_byte_fill(s.dest_best_key_[kDirIdx], 0xFF, s.stream_);
   async_byte_fill(s.dest_best_total_[kDirIdx], 0xFF, s.stream_);
-  async_byte_fill(s.counters_, 0, s.stream_);
-  async_byte_fill(s.done_, 0, s.stream_);
   launch(mc_clear_bags_kernel<SearchDir, Criteria>, s.stream_,
          make_impl<SearchDir, Criteria>(s, kDirIdx, transfer_time_settings_,
                                         allowed_claszes_, required_filters_,
                                         ctx_, 0U, base_, worst_at_dest_, {}));
+  // after the clear kernel: it reads the last search's bag_pool_count_
+  async_byte_fill(s.counters_, 0, s.stream_);
+  async_byte_fill(s.done_, 0, s.stream_);
 }
 
 template <direction SearchDir, typename Criteria>
