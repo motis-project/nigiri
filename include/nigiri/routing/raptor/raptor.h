@@ -435,19 +435,20 @@ private:
       }
 
       // a required filter on no section -> skip, on some -> kill sections
-      auto const mask =
+      auto const section_mask =
           WithFilters ? get_section_mask(static_cast<std::uint32_t>(r_idx),
                                          required_filters_, tt_.route_flags_)
                       : filter_mask_t{0U};
-      if ((mask & kNotAllowed) != 0U) {
+      if ((section_mask & kNotAllowed) != 0U) {
         return;
       }
 
       ++stats_.n_routes_visited_;
       trace("┊ ├k={} updating route {}\n", k, r);
 
-      any_marked |= mask != 0U ? update_route<WithFilters, true>(k, r, mask)
-                               : update_route<WithFilters, false>(k, r, mask);
+      any_marked |= section_mask != 0U
+                        ? update_route<WithFilters, true>(k, r, section_mask)
+                        : update_route<WithFilters, false>(k, r, section_mask);
     });
     return any_marked;
   }
@@ -466,12 +467,12 @@ private:
       }
 
       // a required filter on no section -> skip, on some -> kill sections
-      auto const mask =
+      auto const section_mask =
           WithFilters
               ? get_section_mask(static_cast<std::uint32_t>(rt_t_idx),
                                  required_filters_, rtt_->rt_transport_flags_)
               : filter_mask_t{0U};
-      if ((mask & kNotAllowed) != 0U) {
+      if ((section_mask & kNotAllowed) != 0U) {
         return;
       }
 
@@ -479,8 +480,9 @@ private:
       trace("┊ ├k={} updating rt transport {}\n", k, rt_t);
 
       any_marked |=
-          mask != 0U ? update_rt_transport<WithFilters, true>(k, rt_t, mask)
-                     : update_rt_transport<WithFilters, false>(k, rt_t, mask);
+          section_mask != 0U
+              ? update_rt_transport<WithFilters, true>(k, rt_t, section_mask)
+              : update_rt_transport<WithFilters, false>(k, rt_t, section_mask);
     });
     return any_marked;
   }

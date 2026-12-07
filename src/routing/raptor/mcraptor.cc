@@ -293,14 +293,14 @@ bool basic_mcraptor<SearchDir, Criteria>::loop_routes(unsigned const k) {
   auto any_marked = false;
   state_.route_mark_.for_each_set_bit([&](auto const r_idx) {
     auto const r = route_idx_t{r_idx};
-    auto const mask =
+    auto const section_mask =
         get_section_mask(to_idx(r), required_filters_, tt_.route_flags_);
     if (!is_allowed(allowed_claszes_, tt_.route_clasz_[r]) ||
-        (mask & kNotAllowed) != 0U) {
+        (section_mask & kNotAllowed) != 0U) {
       return;
     }
     ++stats_.n_routes_visited_;
-    any_marked |= update_route(k, r, mask);
+    any_marked |= update_route(k, r, section_mask);
   });
   return any_marked;
 }
@@ -385,12 +385,13 @@ void basic_mcraptor<SearchDir, Criteria>::board(std::uint32_t const key,
 
 template <direction SearchDir, typename Criteria>
 bool basic_mcraptor<SearchDir, Criteria>::update_route(
-    unsigned const k, route_idx_t const r, filter_mask_t const mask) {
+    unsigned const k, route_idx_t const r, filter_mask_t const section_mask) {
   return scan_stops(
       k, tt_.route_location_seq_[r], {},
       [&](stop_idx_t const stop_idx) {
         return !section_killed(
-            r, mask, static_cast<unsigned>(kFwd ? stop_idx - 1 : stop_idx),
+            r, section_mask,
+            static_cast<unsigned>(kFwd ? stop_idx - 1 : stop_idx),
             tt_.route_flags_per_section_);
       },
       [&](route_label const& rl, std::uint32_t const l_idx,
@@ -421,30 +422,33 @@ bool basic_mcraptor<SearchDir, Criteria>::loop_rt_transports(unsigned const k) {
   auto any_marked = false;
   state_.rt_transport_mark_.for_each_set_bit([&](auto const rt_t_idx) {
     auto const rt_t = rt_transport_idx_t{rt_t_idx};
-    auto const mask = get_section_mask(to_idx(rt_t), required_filters_,
-                                       rtt_->rt_transport_flags_);
+    auto const section_mask = get_section_mask(to_idx(rt_t), required_filters_,
+                                               rtt_->rt_transport_flags_);
     if ((allowed_claszes_ != all_clasz_allowed() &&
          !is_allowed(allowed_claszes_,
                      rtt_->rt_transport_section_clasz_[rt_t][0])) ||
-        (mask & kNotAllowed) != 0U) {
+        (section_mask & kNotAllowed) != 0U) {
       return;
     }
     ++stats_.n_routes_visited_;
-    any_marked |= update_rt_transport(k, rt_t, mask);
+    any_marked |= update_rt_transport(k, rt_t, section_mask);
   });
   return any_marked;
 }
 
 template <direction SearchDir, typename Criteria>
 bool basic_mcraptor<SearchDir, Criteria>::update_rt_transport(
-    unsigned const k, rt_transport_idx_t const rt_t, filter_mask_t const mask) {
+    unsigned const k,
+    rt_transport_idx_t const rt_t,
+    filter_mask_t const section_mask) {
   return scan_stops(
       k, rtt_->rt_transport_location_seq_[rt_t],
       profile_uses_rt_virts(prf_idx_) ? rtt_->rt_stop_virts(rt_t)
                                       : std::span<location_idx_t const>{},
       [&](stop_idx_t const stop_idx) {
         return !section_killed(
-            rt_t, mask, static_cast<unsigned>(kFwd ? stop_idx - 1 : stop_idx),
+            rt_t, section_mask,
+            static_cast<unsigned>(kFwd ? stop_idx - 1 : stop_idx),
             rtt_->rt_flags_per_section_);
       },
       [&](route_label const& rl, std::uint32_t const l_idx,

@@ -18,10 +18,10 @@
 #include "nigiri/logging.h"
 #include "nigiri/routing/gpu/cuda_check.cuh"
 #include "nigiri/routing/gpu/device_buffer.cuh"
+#include "nigiri/routing/gpu/device_query.cuh"
 #include "nigiri/routing/gpu/launch.cuh"
 #include "nigiri/routing/gpu/mcraptor_impl.cuh"
 #include "nigiri/routing/gpu/pinned_host_buffer.cuh"
-#include "nigiri/routing/gpu/td_dest_buffers.cuh"
 #include "nigiri/routing/gpu/timetable_impl.cuh"
 #include "nigiri/routing/raptor/mc_reconstruct.h"
 #include "nigiri/routing/raptor/mcraptor.h"
@@ -63,7 +63,6 @@ struct gpu_mcraptor_state::impl {
       dest_best_key_[d].resize(kMaxTransfers + 2U);
       dest_best_total_[d].resize(kMaxTransfers + 2U);
       dest_lock_[d].resize(1U);
-      lb_dev_[d].ensure(n_locations, stream_);
     }
 
     auto const arena_cap =
@@ -128,29 +127,6 @@ struct gpu_mcraptor_state::impl {
     rt_transport_mark_.ensure(n_bitvec_words(n_rt_transports), stream_);
   }
 
-  void upload_query(
-      unsigned const dir,
-      nigiri::bitvec const& is_dest,
-      std::vector<std::uint16_t> const& dist_to_dest,
-      hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest,
-      std::vector<std::uint16_t> const& lb) {
-    is_intermodal_dest_[dir] = !dist_to_dest.empty();
-
-    td_dest_[dir].upload_async(td_dist_to_dest, stream_);
-
-    is_dest_pin_[dir].upload_async(is_dest_[dir], is_dest.blocks_, stream_);
-    dist_to_dest_pin_[dir].upload_async(dist_to_dest_dev_[dir], dist_to_dest,
-                                        stream_);
-
-    if (lb.empty()) {
-      async_byte_fill(lb_dev_[dir], 0, stream_);
-    } else {
-      lb_pin_[dir].upload_async(lb_dev_[dir], lb, stream_);
-    }
-  }
-
-  bool is_intermodal_dest_[2];  // per direction: [0]=fwd, [1]=bwd
-
   device_timetable tt_;
 
   thrust::device_vector<mc_label_t> bags_;
@@ -193,13 +169,7 @@ struct gpu_mcraptor_state::impl {
   pinned_host_buffer<std::uint32_t> done_pin_;
   thrust::device_vector<std::uint32_t> counters_;
 
-  device_buffer<std::uint64_t> is_dest_[2];
-  pinned_host_buffer<std::uint64_t> is_dest_pin_[2];
-  device_buffer<std::uint16_t> dist_to_dest_dev_[2];
-  pinned_host_buffer<std::uint16_t> dist_to_dest_pin_[2];
-  td_dest_buffers td_dest_[2];
-  device_buffer<std::uint16_t> lb_dev_[2];
-  pinned_host_buffer<std::uint16_t> lb_pin_[2];
+  device_query query_[2];
 
   pinned_host_buffer<mc_start_label> starts_pin_;
   device_buffer<mc_start_label> starts_dev_;
@@ -379,8 +349,8 @@ gpu_mcraptor<SearchDir, Criteria>::gpu_mcraptor(
               "gpu mcraptor: lower bounds required (kUseLowerBounds)");
   state_.impl_->resize_rt(rtt == nullptr ? 0U : rtt->n_rt_transports());
   reset_arrivals();
-  state_.impl_->upload_query(kDirIdx, is_dest, dist_to_dest, td_dist_to_dest,
-                             lb);
+  state_.impl_->query_[kDirIdx].upload_async(
+      is_dest, dist_to_dest, td_dist_to_dest, lb, state_.impl_->stream_);
 }
 
 template <direction SearchDir, typename Criteria>
@@ -409,11 +379,7 @@ mcraptor_impl<SearchDir, Criteria> make_impl(
       .base_ = base,
       .worst_at_dest_ = worst_at_dest,
       .starts_ = starts,
-      .is_dest_ = {to_view(s.is_dest_[dir_idx])},
-      .dist_to_end_ = to_view(s.dist_to_dest_dev_[dir_idx]),
-      .td_dest_locs_ = s.td_dest_[dir_idx].locs(),
-      .td_dest_ = s.td_dest_[dir_idx].offsets(),
-      .lb_ = to_view(s.lb_dev_[dir_idx]),
+      .q_ = s.query_[dir_idx].view(),
       .bags_ = to_mutable_view(s.bags_),
       .bag_pool_ = to_mutable_view(s.bag_pool_),
       .bag_chain_head_ = {to_mutable_view(s.bag_chain_head_)},
@@ -577,7 +543,7 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
 
   // === DEVICE RECONSTRUCT ===
   auto dest_list = std::vector<location_idx_t>{};
-  if (s.is_intermodal_dest_[kDirIdx]) {
+  if (s.query_[kDirIdx].is_intermodal_dest_) {
     dest_list.push_back(get_special_station(special_station::kEnd));
   } else {
     is_dest_.for_each_set_bit(
@@ -653,7 +619,7 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
     j.transfers_ = gj.transfers_;
     Criteria::to_journey(gj.criteria_, j);
     mc_add_legs(tt_, rtt_, SearchDir, prf_idx_, base_,
-                s.is_intermodal_dest_[kDirIdx],
+                s.query_[kDirIdx].is_intermodal_dest_,
                 std::span<mc_breadcrumb const>{gj.chain_, gj.n_rides_}, j);
     results.add(std::move(j));
   }
