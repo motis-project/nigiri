@@ -32,8 +32,6 @@
 
 namespace nigiri::routing {
 
-// No via stops, no bike/car/reservation filters; rt, td offsets and transfer
-// rules (virtual locations, rt virts) work.
 bool mcraptor_supported(query const&, rt_timetable const*);
 
 struct mc_start {
@@ -42,9 +40,6 @@ struct mc_start {
   td_offsets_t const* td_{nullptr};
 };
 
-// The label of add_start(l, t) for the query start at start_time: a td start
-// offset may also wait, which is not walking, and a location of a start stop
-// (its base or a virtual location) is reached by a transfer.
 template <direction SearchDir>
 mc_start_label start_label(timetable const& tt,
                            rt_timetable const* rtt,
@@ -56,7 +51,10 @@ mc_start_label start_label(timetable const& tt,
   auto const elapsed = static_cast<std::uint16_t>(
       (SearchDir == direction::kForward ? t - start_time : start_time - t)
           .count());
-  auto label = mc_start_label{l, unix_to_delta(base, t), elapsed};
+  auto label =
+      mc_start_label{.l_ = l, .arr_ = unix_to_delta(base, t), .walk_ = elapsed};
+
+  // Reset walk=0 for station start at one of the equivalent start stops.
   if (start.offsets_ != nullptr &&
       start.mode_ != location_match_mode::kIntermodal) {
     auto const b = rt::base(tt, rtt, l);
@@ -67,6 +65,9 @@ mc_start_label start_label(timetable const& tt,
       return label;
     }
   }
+
+  // For td offsets `elapsed` contains waiting time.
+  // -> count only walk duration
   auto const* const td_start = start.td_;
   if (td_start != nullptr) {
     if (auto const it = td_start->find(l); it != end(*td_start)) {
@@ -76,6 +77,7 @@ mc_start_label start_label(timetable const& tt,
       }
     }
   }
+
   return label;
 }
 
