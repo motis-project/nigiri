@@ -16,7 +16,7 @@ inline constexpr auto kWheelchairSections =
 inline constexpr auto kNoCompulsoryReservationSections =
     1U << route_flag::kReservationNotRequired;
 
-// a required filter passes on no section of the transport: skip it
+// a required filter passes on no section of the route / rt transport: skip it
 inline constexpr auto kNotAllowed = 1U << 31U;
 
 // true if pred(f) holds for one of the filters f in mask

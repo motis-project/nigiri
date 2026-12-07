@@ -279,7 +279,7 @@ private:
 
   struct route_label {
     transport t_;
-    std::uint32_t key_;
+    std::uint32_t trip_order_key_;
     stop_idx_t board_;
     std::uint32_t parent_;
     criteria_bits_t carried_;
