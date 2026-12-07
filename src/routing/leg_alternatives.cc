@@ -37,9 +37,7 @@ query make_alternative_query(timetable const&,
       .destination_ = {{to, 0_minutes, transport_mode_t::payload_t{0}}},
       .prf_idx_ = q.prf_idx_,
       .allowed_claszes_ = q.allowed_claszes_,
-      .require_bike_transport_ = q.require_bike_transport_,
-      .require_car_transport_ = q.require_car_transport_,
-      .no_compulsory_reservation_ = q.no_compulsory_reservation_,
+      .required_filters_ = q.required_filters_,
       .transfer_time_settings_ = q.transfer_time_settings_,
   };
 }

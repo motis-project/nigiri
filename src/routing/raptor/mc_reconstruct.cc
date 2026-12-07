@@ -16,20 +16,20 @@
 
 namespace nigiri::routing {
 
-template <direction SearchDir>
 void mc_add_legs(timetable const& tt,
                  rt_timetable const* rtt,
+                 direction const search_dir,
                  profile_idx_t const prf_idx,
                  day_idx_t const base_day,
                  bool const is_intermodal_dest,
                  std::span<mc_breadcrumb const> chain,
                  journey& j) {
-  constexpr auto const is_fwd = SearchDir == direction::kForward;
-  constexpr auto const kArrEv = is_fwd ? event_type::kArr : event_type::kDep;
-  constexpr auto const kDepEv = is_fwd ? event_type::kDep : event_type::kArr;
+  auto const is_fwd = search_dir == direction::kForward;
+  auto const arr_ev = is_fwd ? event_type::kArr : event_type::kDep;
+  auto const dep_ev = is_fwd ? event_type::kDep : event_type::kArr;
   constexpr auto const kIntermodalTarget =
       get_special_station(special_station::kEnd);
-  auto const dir = [](auto const x) { return is_fwd ? x : -x; };
+  auto const dir = [&](auto const x) { return is_fwd ? x : -x; };
   auto const to_delta = [&](day_idx_t const day, int const mam) {
     return clamp((static_cast<int>(day.v_) - static_cast<int>(base_day.v_)) *
                      1440 +
@@ -72,8 +72,8 @@ void mc_add_legs(timetable const& tt,
       set_stops(rtt->rt_transport_location_seq_[rt_t], [&](stop_idx_t const i) {
         return search_location(*rtt, prf_idx, rt_t, i);
       });
-      train_arr = rt_time_at_stop(rt_t, bc.alight_, kArrEv);
-      dep_at_board = rt_time_at_stop(rt_t, bc.board_, kDepEv);
+      train_arr = rt_time_at_stop(rt_t, bc.alight_, arr_ev);
+      dep_at_board = rt_time_at_stop(rt_t, bc.board_, dep_ev);
       run.t_ = rtt->resolve_static(rt_t);
       run.rt_ = rt_t;
     } else {
@@ -82,8 +82,8 @@ void mc_add_legs(timetable const& tt,
       auto const seq = tt.route_location_seq_[r];
       set_stops(
           seq, [&](stop_idx_t const i) { return stop{seq[i]}.location_idx(); });
-      train_arr = time_at_stop(r, t, bc.alight_, kArrEv);
-      dep_at_board = time_at_stop(r, t, bc.board_, kDepEv);
+      train_arr = time_at_stop(r, t, bc.alight_, arr_ev);
+      dep_at_board = time_at_stop(r, t, bc.board_, dep_ev);
       run.t_ = t;
     }
 
@@ -94,20 +94,20 @@ void mc_add_legs(timetable const& tt,
                train_arr != cur_arr) {
       // footpaths are always emitted, even zero-minute transfers
       j.legs_.emplace_back(journey::leg{
-          SearchDir, alight_loc, cur_l, to_unix(train_arr), to_unix(cur_arr),
+          search_dir, alight_loc, cur_l, to_unix(train_arr), to_unix(cur_arr),
           footpath{cur_l, duration_t{static_cast<duration_t::rep>(
                               static_cast<std::uint16_t>(
                                   dir(cur_arr - train_arr)))}}});
     }
     j.legs_.emplace_back(
-        journey::leg{SearchDir, board_loc, alight_loc, to_unix(dep_at_board),
+        journey::leg{search_dir, board_loc, alight_loc, to_unix(dep_at_board),
                      to_unix(train_arr),
                      journey::run_enter_exit{run, bc.board_, bc.alight_}});
 
     cur_l = board_loc;
   }
 
-  if constexpr (is_fwd) {
+  if (is_fwd) {
     std::reverse(begin(j.legs_), end(j.legs_));
   }
 
@@ -120,45 +120,20 @@ void mc_add_legs(timetable const& tt,
   }
 }
 
-template <direction SearchDir>
 void mc_reconstruct_offsets(timetable const& tt,
                             rt_timetable const* rtt,
+                            direction const search_dir,
                             query const& q,
                             journey& j) {
-  constexpr auto const is_fwd = SearchDir == direction::kForward;
-
-  add_offset_legs<SearchDir>(tt, rtt, q, j);
+  add_offset_legs(tt, rtt, search_dir, q, j);
 
   // the legs as found, placed as raptor places them (no optimize_footpaths:
   // the legs must keep the criteria they were optimized for)
   auto journey_q = q;  // the legs are chronological
-  if constexpr (!is_fwd) {
+  if (search_dir == direction::kBackward) {
     journey_q.flip_dir();
   }
   finalize_journey(tt, rtt, journey_q, j, false);
 }
-
-template void mc_add_legs<direction::kForward>(timetable const&,
-                                               rt_timetable const*,
-                                               profile_idx_t,
-                                               day_idx_t,
-                                               bool,
-                                               std::span<mc_breadcrumb const>,
-                                               journey&);
-template void mc_add_legs<direction::kBackward>(timetable const&,
-                                                rt_timetable const*,
-                                                profile_idx_t,
-                                                day_idx_t,
-                                                bool,
-                                                std::span<mc_breadcrumb const>,
-                                                journey&);
-template void mc_reconstruct_offsets<direction::kForward>(timetable const&,
-                                                          rt_timetable const*,
-                                                          query const&,
-                                                          journey&);
-template void mc_reconstruct_offsets<direction::kBackward>(timetable const&,
-                                                           rt_timetable const*,
-                                                           query const&,
-                                                           journey&);
 
 }  // namespace nigiri::routing

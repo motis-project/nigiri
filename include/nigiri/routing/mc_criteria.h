@@ -30,6 +30,9 @@ namespace nigiri::routing {
 // (narrower costs the GPU ~0.5% with criteria).
 using criteria_bits_t = std::uint32_t;
 
+// criteria_bits_t as labels, boardings and journeys store it
+using stored_criteria_t = std::uint16_t;
+
 struct mc_fields {
   std::uint16_t non_transit_ : 7 {0U};
   std::uint16_t uses_avoided_mode_ : 1 {0U};
@@ -37,7 +40,7 @@ struct mc_fields {
   std::uint16_t switches_ : 4 {0U};
   std::uint16_t spare_ : 1 {0U};
 };
-static_assert(sizeof(mc_fields) == 2U &&
+static_assert(sizeof(mc_fields) == sizeof(stored_criteria_t) &&
                   std::has_unique_object_representations_v<mc_fields>,
               "the label's 16 bits, all of them fields");
 
@@ -55,7 +58,7 @@ struct mc_dim {
 };
 
 // ---- non_transit ------------------------------------------------------------
-// Each walk (offset, footpath; not the same-stop transfer buffer) counts its
+// Each walk (offset, footpath; not the same-stop transfer) counts its
 // minutes floored to whole units of kBin; units are summed and saturate at
 // kMax. Per walk, so the sum is order-independent (forward and backward
 // searches agree).
@@ -178,8 +181,6 @@ struct mode_switches_dim : mc_dim {
 // ordered(a) <= ordered(b), whatever the fields' layout.
 template <typename... Dims>
 struct mc_criteria {
-  static constexpr bool kAny = sizeof...(Dims) != 0U;
-
   CISTA_CUDA_COMPAT static mc_fields fields(criteria_bits_t const x) {
     return std::bit_cast<mc_fields>(static_cast<std::uint16_t>(x));
   }
@@ -254,14 +255,8 @@ using avoided_modes_mode_switches_criteria =
 using non_transit_avoided_modes_mode_switches_criteria =
     mc_criteria<non_transit_dim, avoided_modes_dim, mode_switches_dim>;
 
-struct mc_crits {
-  bool non_transit_{false};
-  bool avoided_modes_{false};
-  bool mode_switches_{false};
-};
-
 template <typename Fn>
-auto with_criteria(mc_crits const c, Fn&& fn) {
+auto with_mc_criteria(mc_crits const c, Fn&& fn) {
   switch ((c.non_transit_ ? 1U : 0U) | (c.avoided_modes_ ? 2U : 0U) |
           (c.mode_switches_ ? 4U : 0U)) {
     case 0U: return fn(mc_criteria<>{});

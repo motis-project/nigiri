@@ -97,7 +97,7 @@ S,20240619,1
   }
 
   auto q = routing::query{};
-  q.require_bike_transport_ = true;
+  q.required_filters_ = routing::kBikeSections;
 
   auto const result =
       routing::get_earliest_alternative(tt, &rtt, q, A, C, from_arr, to_dep);
@@ -108,7 +108,7 @@ S,20240619,1
 
 // Per-section cars_allowed on a block trip. Symmetric to the bike test:
 // block trip A→B (cars) → B→C (no cars); journey A→C must be rejected for
-// require_car_transport_=true.
+// required_filters_ = kCarSections.
 TEST(pong, get_earliest_alternative_per_transport_cars_allowed) {
   constexpr auto const kGTFS = R"(
 # agency.txt
@@ -162,7 +162,7 @@ S,20240619,1
   }
 
   auto q = routing::query{};
-  q.require_car_transport_ = true;
+  q.required_filters_ = routing::kCarSections;
 
   auto const result =
       routing::get_earliest_alternative(tt, &rtt, q, A, C, from_arr, to_dep);

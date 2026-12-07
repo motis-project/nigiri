@@ -136,10 +136,7 @@ Algo make_engine(
               kNoViaStops,
               base,
               q.allowed_claszes_,
-              q.require_bike_transport_,
-              q.require_car_transport_,
-              q.prf_idx_ == 2U,
-              q.no_compulsory_reservation_,
+              required_filters(q),
               q.transfer_time_settings_,
               q.prf_idx_,
               mc_context{.avoided_ = q.avoided_claszes_}};

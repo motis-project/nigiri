@@ -396,7 +396,7 @@ std::string cross_linked_duplicates_test_files(unsigned const n) {
   auto stop_times = std::string{};
   auto transfers = std::string{};
   for (auto i = 0U; i <= n; ++i) {
-    stops += fmt::format("S{0},S{0},,{0}.0,{0}.0,,\n", i);
+    stops += fmt::format("S{0},S{0},,{1}.0,{1}.0,,\n", i, i + 10U);
   }
   for (auto i = 0U; i != n; ++i) {
     auto const dep = 360U + 10U * i;
@@ -473,7 +473,8 @@ TEST(join_split, cross_linked_duplicates) {
                    {}, {2026_y / March / 27, 2026_y / March / 28});
 
   // Too many combinations: all trips added without stay-seated transfers.
-  EXPECT_EQ(2U * kN, tt.transport_traffic_days_.size());
+  // The copies a and b are duplicates: merged into one transport each.
+  EXPECT_EQ(kN, tt.transport_traffic_days_.size());
   for (auto const ranges : tt.trip_transport_ranges_) {
     ASSERT_EQ(1U, ranges.size());
     EXPECT_EQ((interval<stop_idx_t>{0U, 2U}), ranges[0].second);

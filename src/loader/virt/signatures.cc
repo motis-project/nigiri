@@ -48,7 +48,7 @@ signatures get_signatures(timetable const& tt) {
       0U, sig_hash{&sigs}, sig_equals{&sigs}};
 
   auto sig = signature_t{};
-  auto rules = std::vector<section_rules>{};
+  auto rules = std::vector<trip_rules>{};
   auto route_sigs = std::vector<std::vector<signature_idx_t>>{};
 
   for (auto r = route_idx_t{0U}; r != tt.n_routes(); ++r) {
@@ -58,35 +58,19 @@ signatures get_signatures(timetable const& tt) {
       auto const t_in_r_idx = to_idx(t - transports.from_);
 
       // Get trip rules.
-      auto const sections = tt.transport_to_trip_section_[t];
-      rules.clear();
-      for (auto const s : sections) {
-        rules.push_back(get_section_rules(tt, s));
-      }
+      get_transport_rules(tt, t, rules);
       if (route_sigs.empty() &&
           utl::all_of(rules, [](auto&& x) { return x.empty(); })) {
         continue;
       }
 
       for (auto i = stop_idx_t{0U}; i != seq.size(); ++i) {
-        auto const stp = stop{seq[i]};
-        auto const base = stp.location_idx();
-
         // Gather all rules that apply to this stop.
-        sig.clear();
-        if (i != 0U && stp.out_allowed()) {
-          auto const& arr_rules = rules[sections.size() == 1U ? 0U : i - 1U];
-          add_stop_rules(tt, arr_rules, event_type::kArr, base, sig);
-        }
-        if (i + 1U != seq.size() && stp.in_allowed()) {
-          auto const& dep_rules = rules[sections.size() == 1U ? 0U : i];
-          add_stop_rules(tt, dep_rules, event_type::kDep, base, sig);
-        }
+        get_stop_signature(tt, t, rules, i, stop{seq[i]}.location_idx(), sig);
 
         // Get or create: rules at stop -> signature_idx
         auto s = kEmptySig;
         if (!sig.empty()) {
-          utl::erase_duplicates(sig);  // sort + unique
           if (auto const it = signature_of.find(sig); it != end(signature_of)) {
             // use existing signature
             s = *it;

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "nigiri/routing/clasz_mask.h"
+#include "nigiri/routing/filter_mask.h"
 #include "nigiri/routing/gpu/raptor.h"
 #include "nigiri/routing/journey.h"
 #include "nigiri/routing/limits.h"
@@ -20,17 +21,12 @@ struct CUstream_st;  // cudaStream_t
 
 namespace nigiri::routing::gpu {
 
-// et tasks (boardable stops of marked routes) per round with a stop bag, the
-// rest falls back to the sequential scan
-inline constexpr auto kMcEtTaskMax = 1U << 22U;  // 4M: 210 MB of stop bags
-
 // labels of one guide copy (take_guide(), one per direction), 6 bytes each
 inline constexpr auto kMcGuideLabels = 1U << 25U;  // 32M: 192 MB
 
-// Capacities, unset: sized from the timetable. Full et task slots slow a round
-// down, anything else full fails the search (it would be lossy).
 struct gpu_mcraptor_limits {
-  std::uint32_t et_tasks_{kMcEtTaskMax};
+  std::optional<std::uint32_t> et_tasks_{};
+  std::optional<std::uint32_t> boardings_{};
   std::optional<std::uint32_t> bag_pool_blocks_{};
   std::optional<std::uint32_t> breadcrumbs_{};
   std::uint32_t guide_labels_{kMcGuideLabels};
@@ -42,10 +38,9 @@ struct gpu_mcraptor_scratch {
   std::uint32_t* et_result_;
   std::uint32_t* et_task_list_;
   CUstream_st* stream_;
+  bool* et_result_dirty_;  // set when this state rewrites et_result_
 };
 
-// scope as mcraptor_supported(); one state serves every criteria set
-// (raptor_search<Criteria>)
 struct gpu_mcraptor_state {
   explicit gpu_mcraptor_state(
       gpu_timetable const&,
@@ -79,10 +74,7 @@ struct gpu_mcraptor {
       std::vector<via_stop> const& via_stops,
       day_idx_t base,
       clasz_mask_t allowed_claszes,
-      bool require_bike_transport,
-      bool require_car_transport,
-      bool is_wheelchair,
-      bool no_compulsory_reservation,
+      filter_mask_t required_filters,
       transfer_time_settings const& tts,
       profile_idx_t prf_idx,
       mc_context const& = {});
@@ -133,11 +125,10 @@ private:
   raptor_stats stats_;
   clasz_mask_t allowed_claszes_;
   mc_context ctx_;
-  bool is_wheelchair_;
+  filter_mask_t required_filters_;
   transfer_time_settings transfer_time_settings_;
   profile_idx_t prf_idx_;
-
-  delta_t worst_at_dest_;  // search window only
+  delta_t worst_at_dest_;
 
   mc_start start_;
   std::vector<std::pair<location_idx_t, unixtime_t>> starts_;

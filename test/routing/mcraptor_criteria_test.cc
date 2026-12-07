@@ -99,6 +99,13 @@ K1,K1,,,,,,
 K2,K2,,,,,,
 K3,K3,,,,,,
 K9,K9,,,,,,
+X0,X0,,,,,,
+X1,X1,,,,,,
+X2,X2,,,,,,
+X9,X9,,,,,,
+XA,XA,,,,,,
+XB,XB,,,,,,
+XC,XC,,,,,,
 
 # routes.txt
 route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
@@ -155,6 +162,10 @@ RAIL,D,K_WALK2,,
 RAIL,D,K_MIX1,,
 BUS,D,K_MIX2,,
 BUS,D,K_LATE,,
+BUS,D,X_RUN,,
+BUS,D,X_A,,
+AIR,D,X_B,,
+RAIL,D,X_C,,
 
 # stop_times.txt
 trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
@@ -251,6 +262,16 @@ K_MIX2,10:35:00,10:35:00,K3,0,0,0
 K_MIX2,11:00:00,11:00:00,K9,1,0,0
 K_LATE,16:00:00,16:00:00,K0,0,0,0
 K_LATE,16:30:00,16:30:00,K9,1,0,0
+X_RUN,10:30:00,10:30:00,X0,0,0,0
+X_RUN,10:32:00,10:32:00,X1,1,0,0
+X_RUN,10:34:00,10:34:00,X2,2,0,0
+X_RUN,11:00:00,11:00:00,X9,3,0,0
+X_A,10:00:00,10:00:00,XA,0,0,0
+X_A,10:20:00,10:20:00,X0,1,0,0
+X_B,10:00:00,10:00:00,XB,0,0,0
+X_B,10:20:00,10:20:00,X1,1,0,0
+X_C,10:00:00,10:00:00,XC,0,0,0
+X_C,10:20:00,10:20:00,X2,1,0,0
 
 # transfers.txt
 from_stop_id,to_stop_id,transfer_type,min_transfer_time
@@ -432,6 +453,36 @@ scenario between(std::string_view const from,
           .arrs_ = arrs};
 }
 
+// the test day's rt timetable: `trip` (first departure `start`) runs `minutes`
+// late from its first stop on
+rt_timetable delayed(std::string const& trip,
+                     std::string const& start,
+                     int const minutes) {
+  auto rtt = rt::create_rt_timetable(test_tt(), sys_days{2024_y / June / 19});
+  auto msg = transit_realtime::FeedMessage{};
+  auto const hdr = msg.mutable_header();
+  hdr->set_gtfs_realtime_version("2.0");
+  hdr->set_incrementality(
+      transit_realtime::FeedHeader_Incrementality_FULL_DATASET);
+  hdr->set_timestamp(static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::seconds>(
+          at(9, 0).time_since_epoch())
+          .count()));
+  auto const e = msg.add_entity();
+  e->set_id("1");
+  auto const t = e->mutable_trip_update()->mutable_trip();
+  t->set_start_time(start);
+  t->set_start_date("20240619");
+  t->set_trip_id(trip);
+  auto const stop_update = e->mutable_trip_update()->add_stop_time_update();
+  stop_update->set_stop_sequence(0U);
+  stop_update->mutable_departure()->set_delay(minutes * 60);
+  EXPECT_EQ(rt::gtfsrt_update_msg(test_tt(), rtt, source_idx_t{0}, "tag", msg)
+                .total_entities_success_,
+            1U);
+  return rtt;
+}
+
 }  // namespace
 
 // footpath W1 -> W2: 11:00 with 10 minutes of walking, 11:10 without
@@ -489,30 +540,37 @@ TEST(mcraptor_criteria, ride_has_the_route_class) {
                                                                   both, rtt);
   };
   check(nullptr, "10:00 10:30 t0 c0 f0 s0", "10:00 10:30 t0 c0 f1 s0");
-
-  auto rtt = rt::create_rt_timetable(test_tt(), sys_days{2024_y / June / 19});
-  auto msg = transit_realtime::FeedMessage{};
-  auto const hdr = msg.mutable_header();
-  hdr->set_gtfs_realtime_version("2.0");
-  hdr->set_incrementality(
-      transit_realtime::FeedHeader_Incrementality_FULL_DATASET);
-  hdr->set_timestamp(static_cast<std::uint64_t>(
-      std::chrono::duration_cast<std::chrono::seconds>(
-          at(9, 0).time_since_epoch())
-          .count()));
-  auto const e = msg.add_entity();
-  e->set_id("1");
-  auto const td = e->mutable_trip_update()->mutable_trip();
-  td->set_start_time("10:00:00");
-  td->set_start_date("20240619");
-  td->set_trip_id("U_AIR");
-  auto const stop_update = e->mutable_trip_update()->add_stop_time_update();
-  stop_update->set_stop_sequence(0U);
-  stop_update->mutable_departure()->set_delay(10 * 60);
-  ASSERT_EQ(rt::gtfsrt_update_msg(test_tt(), rtt, source_idx_t{0}, "tag", msg)
-                .total_entities_success_,
-            1U);
+  auto rtt = delayed("U_AIR", "10:00:00", 10);
   check(&rtt, "10:10 10:40 t0 c0 f0 s0", "10:10 10:40 t0 c0 f1 s0");
+}
+
+// An rt run is a single trip: its route bag holds the carried criteria alone.
+// From a fixed start time, XA (20 min walk, a bus: the run's group), XB (5 min,
+// a flight) and XC (10 min, rail) reach X0, X1, X2 in time for the late run
+// X_RUN. Before the run, the different groups keep all three apart; at X9 all
+// three are pareto. 3 entries: more than the GPU's small route bags, so its rt
+// scan takes the pairwise scan (test::raptor_search compares the GPU's values
+// with the CPU's for every criteria set).
+TEST(mcraptor_criteria, rt_run_route_bag_of_three) {
+  auto const s = scenario{.from_ = {{stop_loc("XA"), 20min, 0U},
+                                    {stop_loc("XB"), 5min, 0U},
+                                    {stop_loc("XC"), 10min, 0U}},
+                          .to_ = {{stop_loc("X9"), 0min, 0U}},
+                          .intermodal_ = true};
+  auto q = s.make(direction::kForward);
+  q.start_time_ = at(9, 30);
+  auto rtt = delayed("X_RUN", "10:30:00", 5);
+  EXPECT_EQ(std::vector<std::string>{"09:30 11:05 t1 c0 f0 s0"},
+            rows(test::raptor_search(test_tt(), &rtt, q, direction::kForward)));
+  auto ss = search_state{};
+  auto state = mcraptor_state{};
+  EXPECT_EQ((std::vector<std::string>{"09:30 11:05 t1 c10 f0 s1",
+                                      "09:30 11:05 t1 c20 f0 s0",
+                                      "09:30 11:05 t1 c5 f1 s1"}),
+            rows(*routing::raptor_search<
+                      non_transit_avoided_modes_mode_switches_criteria>(
+                      test_tt(), &rtt, ss, state, q, direction::kForward)
+                      .journeys_));
 }
 
 // rail + bus arrives at 11:00, bus + bus at 11:10 without changing group

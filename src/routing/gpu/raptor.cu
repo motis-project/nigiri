@@ -2,7 +2,6 @@
 
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -20,7 +19,6 @@
 #include "nigiri/routing/gpu/cccl.cuh"
 
 #include "thrust/device_vector.h"
-#include "thrust/host_vector.h"
 
 #include "utl/helpers/algorithm.h"
 #include "utl/timer.h"
@@ -66,8 +64,8 @@ struct gpu_raptor_state::impl {
       : gtt_{&gtt}, tt_{gtt.impl_->to_device_timetable()} {
     cudaStreamCreate(&stream_);
 
-    auto const n_route_stops = tt_.route_of_stop_.size();
-    et_result_.resize(n_route_stops);
+    auto const n_route_stops = tt_.route_of_stop_.data_.size();
+    et_result_.resize(n_route_stops, kEtInvalid);  // all-invalid between rounds
     et_task_list_.resize(n_route_stops);
     et_task_count_.resize(1U);
     route_list_.resize(tt_.n_routes_);
@@ -123,7 +121,7 @@ struct gpu_raptor_state::impl {
     q_owner_[dir] = owner;
     is_intermodal_dest_[dir] = !dist_to_dest.empty();
 
-    td_dest_[dir].upload(td_dist_to_dest, stream_);
+    td_dest_[dir].upload_async(td_dist_to_dest, stream_);
 
     // Copy dense list of destination locations.
     {
@@ -133,21 +131,17 @@ struct gpu_raptor_state::impl {
       });
       n_dest_locs_[dir] = static_cast<std::uint32_t>(dest_locs.size());
       if (!dest_locs.empty()) {
-        dest_locs_pin_[dir].upload(
-            dest_locs_dev_[dir].ensure(dest_locs.size(), stream_), dest_locs,
-            stream_);
+        dest_locs_pin_[dir].upload_async(dest_locs_dev_[dir], dest_locs,
+                                         stream_);
       }
     }
 
     // Copy is_dest.
-    is_dest_pin_[dir].upload(
-        is_dest_[dir].ensure(is_dest.blocks_.size(), stream_), is_dest.blocks_,
-        stream_);
+    is_dest_pin_[dir].upload_async(is_dest_[dir], is_dest.blocks_, stream_);
 
     // Copy dist_to_dest.
-    dist_to_dest_[dir].upload(
-        dist_to_dest_dev_[dir].ensure(dist_to_dest.size(), stream_),
-        dist_to_dest, stream_);
+    dist_to_dest_[dir].upload_async(dist_to_dest_dev_[dir], dist_to_dest,
+                                    stream_);
   }
 
   gpu_timetable const* gtt_;
@@ -200,8 +194,11 @@ struct gpu_raptor_state::impl {
 
   device_timetable tt_;
 
-  thrust::device_vector<std::uint32_t> et_result_;
-  thrust::device_vector<std::uint32_t> et_task_list_;
+  thrust::device_vector<packed_trip_t> et_result_;
+  // et_result_ is all-invalid between rounds unless the mc state borrowed it
+  // (gpu_mcraptor_scratch)
+  bool et_result_dirty_{false};
+  thrust::device_vector<et_task> et_task_list_;
   thrust::device_vector<std::uint32_t> et_task_count_;
   thrust::device_vector<std::uint32_t> route_list_;
   thrust::device_vector<std::uint32_t> route_list_count_;
@@ -251,9 +248,10 @@ gpu_mcraptor_state* gpu_raptor_state::try_mc_state() {
           *impl_->gtt_, impl_->mc_limits_,
           gpu_mcraptor_scratch{
               .et_result_ = thrust::raw_pointer_cast(impl_->et_result_.data()),
-              .et_task_list_ =
-                  thrust::raw_pointer_cast(impl_->et_task_list_.data()),
-              .stream_ = impl_->stream_});
+              .et_task_list_ = reinterpret_cast<std::uint32_t*>(
+                  thrust::raw_pointer_cast(impl_->et_task_list_.data())),
+              .stream_ = impl_->stream_,
+              .et_result_dirty_ = &impl_->et_result_dirty_});
     } catch (std::exception const& e) {
       impl_->mc_state_failed_ = true;
       log(log_lvl::info, "gpu",
@@ -278,10 +276,7 @@ gpu_raptor<SearchDir, WithBounds>::gpu_raptor(
     std::vector<via_stop> const& via_stops,
     day_idx_t const base,
     clasz_mask_t const allowed_claszes,
-    bool const require_bike_transport,
-    bool const require_car_transport,
-    bool const is_wheelchair,
-    bool const no_compulsory_reservation,
+    filter_mask_t const required_filters,
     transfer_time_settings const& tts,
     profile_idx_t const prf_idx,
     mc_context const&)
@@ -297,10 +292,7 @@ gpu_raptor<SearchDir, WithBounds>::gpu_raptor(
       td_dist_to_dest_{&td_dist_to_dest},
       base_{base},
       allowed_claszes_{allowed_claszes},
-      require_bike_transport_{require_bike_transport},
-      require_car_transport_{require_car_transport},
-      is_wheelchair_{is_wheelchair},
-      no_compulsory_reservation_{no_compulsory_reservation},
+      required_filters_{required_filters},
       transfer_time_settings_{tts},
       prf_idx_{prf_idx},
       bounds_{state.impl_->bounds_dev_.ptr_} {
@@ -350,15 +342,13 @@ __global__ void mark_rt_transports_kernel(raptor_impl<SearchDir, WithBounds> r,
 template <direction SearchDir,
           bool WithBounds,
           bool WithClaszFilter,
-          bool IsWheelchair,
           bool WithFilters>
 __global__ void update_rt_transports_kernel(
     raptor_impl<SearchDir, WithBounds> r, unsigned const k) {
   if (*r.done_) {
     return;
   }
-  r.template update_rt_transports<WithClaszFilter, IsWheelchair, WithFilters>(
-      k);
+  r.template update_rt_transports<WithClaszFilter, WithFilters>(k);
 }
 
 template <direction SearchDir, bool WithBounds>
@@ -385,13 +375,13 @@ __global__ void et_build_route_list_kernel(
   r.et_build_route_list();
 }
 
-template <direction SearchDir, bool WithBounds, bool IsWheelchair>
+template <direction SearchDir, bool WithBounds, bool WithFilters>
 __global__ void et_collect_tasks_kernel(raptor_impl<SearchDir, WithBounds> r,
                                         unsigned const k) {
   if (*r.done_) {
     return;
   }
-  r.template et_collect_tasks<IsWheelchair>(k);
+  r.template et_collect_tasks<WithFilters>(k);
 }
 
 template <direction SearchDir, bool WithBounds>
@@ -406,14 +396,13 @@ __global__ void et_run_lookups_kernel(raptor_impl<SearchDir, WithBounds> r,
 template <direction SearchDir,
           bool WithBounds,
           bool WithClaszFilter,
-          bool IsWheelchair,
           bool WithFilters>
 __global__ void loop_routes_kernel(raptor_impl<SearchDir, WithBounds> r,
                                    unsigned const k) {
   if (*r.done_) {
     return;
   }
-  r.template loop_routes<WithClaszFilter, IsWheelchair, WithFilters>(k);
+  r.template loop_routes<WithClaszFilter, WithFilters>(k);
 }
 
 template <direction SearchDir, bool WithBounds>
@@ -431,16 +420,13 @@ __global__ void begin_footpath_phase_kernel(
   r.begin_footpath_phase();
 }
 
-template <direction SearchDir,
-          bool WithBounds,
-          bool WithTdDest,
-          bool WithTdFootpaths>
+template <direction SearchDir, bool WithBounds, bool WithTdDest>
 __global__ void transfers_footpaths_kernel(raptor_impl<SearchDir, WithBounds> r,
                                            unsigned const k) {
   if (*r.done_) {
     return;
   }
-  r.template update_transfers_and_footpaths<WithTdDest, WithTdFootpaths>(k);
+  r.template update_transfers_and_footpaths<WithTdDest>(k);
   r.route_mark_.reset();
   r.rt_transport_mark_.reset();
 }
@@ -485,28 +471,23 @@ void gpu_raptor<SearchDir, WithBounds>::fill_bounds(std::size_t const n_rows) {
     auto const& blocks = SearchDir == direction::kForward
                              ? gpu_rtt_->impl_->has_td_out_[prf_idx_]
                              : gpu_rtt_->impl_->has_td_in_[prf_idx_];
-    td_stops = {thrust::raw_pointer_cast(blocks.data()), blocks.size()};
+    td_stops = to_view(blocks);
   }
-  launch(fill_bounds_kernel<SearchDir>, s.stream_,
-         thrust::raw_pointer_cast(s.round_times_.data()), s.bounds_dev_.ptr_,
-         s.tt_.n_locations_, static_cast<std::uint32_t>(n_rows), td_stops);
+  launch(fill_bounds_kernel<SearchDir>, s.stream_, ptr(s.round_times_),
+         s.bounds_dev_.ptr_, s.tt_.n_locations_,
+         static_cast<std::uint32_t>(n_rows), td_stops);
 }
 
 template <typename Fn>
 void dispatch_filtered(bool const with_clasz,
-                       bool const is_wheelchair,
                        bool const with_filters,
                        Fn&& fn) {
-  switch ((static_cast<unsigned>(with_clasz) << 2) |
-          (static_cast<unsigned>(is_wheelchair) << 1) |
+  switch ((static_cast<unsigned>(with_clasz) << 1) |
           static_cast<unsigned>(with_filters)) {
-    case 0b000: fn.template operator()<false, false, false>(); break;
-    case 0b001: fn.template operator()<false, false, true>(); break;
-    case 0b011: fn.template operator()<false, true, true>(); break;
-    case 0b100: fn.template operator()<true, false, false>(); break;
-    case 0b101: fn.template operator()<true, false, true>(); break;
-    case 0b111: fn.template operator()<true, true, true>(); break;
-    default: __builtin_unreachable();  // no 010/110 (wheelchair => filters)
+    case 0b00: fn.template operator()<false, false>(); break;
+    case 0b01: fn.template operator()<false, true>(); break;
+    case 0b10: fn.template operator()<true, false>(); break;
+    default: fn.template operator()<true, true>(); break;
   }
 }
 
@@ -628,33 +609,23 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   }
 
   // Copy starts.
-  auto* const starts_pinned = s.starts_.ensure(starts_.size());
-  std::memset(starts_pinned, 0,  // otherwise initcheck flags
-              starts_.size() * sizeof(std::pair<location_idx_t, unixtime_t>));
-  std::copy(starts_.begin(), starts_.end(), starts_pinned);
-  CUDA_CHECK(cudaMemcpyAsync(
-      s.starts_dev_.ensure(starts_.size(), s.stream_), starts_pinned,
-      starts_.size() * sizeof(std::pair<location_idx_t, unixtime_t>),
-      cudaMemcpyHostToDevice, s.stream_));
+  s.starts_.upload_async(s.starts_dev_, starts_, s.stream_);
   auto const starts = to_view(s.starts_dev_);
 
-  cudaStreamSynchronize(s.stream_);
-  CUDA_CHECK(cudaPeekAtLastError());
+  CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
 
   auto const rt_active = gpu_rtt_ != nullptr;
 
   auto const rt_transports_active =
       rt_active && gpu_rtt_->impl_->n_rt_transports_ != 0U;
   auto const with_td_dest = !s.td_dest_[kDirIdx].locs().empty();
-  auto const with_td_fps = rt_active && has_profile_td_footpaths(prf_idx_) &&
-                           gpu_rtt_->impl_->has_td_fps_[prf_idx_];
   auto r = raptor_impl<SearchDir, WithBounds>{
       .start_round_ = start_round_,
       .relax_origin_ =
           relax_on_ ? unix_to_delta(base(), relax_origin_) : delta_t{0},
       .relax_on_ = relax_on_,
-      .any_marked_ = thrust::raw_pointer_cast(s.any_marked_.data()),
-      .done_ = thrust::raw_pointer_cast(s.done_.data()),
+      .any_marked_ = ptr(s.any_marked_),
+      .done_ = ptr(s.done_),
       .tt_ = s.tt_,
       .rtt_ = rt_active ? gpu_rtt_->impl_->to_device_rt_timetable(prf_idx_)
                         : device_rt_timetable{},
@@ -662,9 +633,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
       .max_transfers_ = max_transfers,
       .allowed_claszes_ = allowed_claszes_,
       .prf_idx_ = prf_idx_,
-      .require_bike_transport_ = require_bike_transport_,
-      .require_car_transport_ = require_car_transport_,
-      .no_compulsory_reservation_ = no_compulsory_reservation_,
+      .required_filters_ = required_filters_,
       .base_ = base_,
       .starts_ = starts,
       .is_dest_ = {to_view(s.is_dest_[kDirIdx])},
@@ -684,12 +653,11 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
       .has_reusable_round_times_ = s.has_reusable_round_times_ ? 1U : 0U,
       .dest_locs_ = {s.dest_locs_dev_[kDirIdx].data(), s.n_dest_locs_[kDirIdx]},
       .n_dest_locs_ = s.n_dest_locs_[kDirIdx],
-      .et_result_ = to_mutable_view(s.et_result_),
+      .et_result_ = {to_mutable_view(s.et_result_)},
       .et_task_list_ = to_mutable_view(s.et_task_list_),
-      .et_task_count_ = thrust::raw_pointer_cast(s.et_task_count_.data()),
+      .et_task_count_ = ptr(s.et_task_count_),
       .route_list_ = to_mutable_view(s.route_list_),
-      .route_list_count_ =
-          thrust::raw_pointer_cast(s.route_list_count_.data())};
+      .route_list_count_ = ptr(s.route_list_count_)};
 
   if (rt_active) {
     r.tt_.transport_traffic_days_ = r.rtt_.transport_traffic_days_;
@@ -716,6 +684,10 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
     d_worst_time_at_dest[k] = unix_to_delta(base(), worst_time_at_dest[k]);
   }
   async_byte_fill(s.done_, 0x00, s.stream_);  // this execute's convergence
+  if (s.et_result_dirty_) {
+    async_byte_fill(s.et_result_, 0xFF, s.stream_);  // kEtInvalid
+    s.et_result_dirty_ = false;
+  }
   launch(init_arrivals_kernel<SearchDir, WithBounds>, s.stream_, r,
          d_worst_time_at_dest);
   for (auto k = start_round_ + 1U; k != end_k; ++k) {
@@ -727,7 +699,8 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
     }
     launch(begin_transit_phase_kernel<SearchDir, WithBounds>, s.stream_, r);
     launch(et_build_route_list_kernel<SearchDir, WithBounds>, s.stream_, r);
-    if (is_wheelchair_) {
+    auto const with_filters = r.required_filters_ != 0U;
+    if (with_filters) {
       launch(et_collect_tasks_kernel<SearchDir, WithBounds, true>, s.stream_, r,
              k);
     } else {
@@ -737,53 +710,39 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
     launch(et_run_lookups_kernel<SearchDir, WithBounds>, s.stream_, r, k);
     {
       auto const with_clasz = allowed_claszes_ != all_clasz_allowed();
-      auto const with_filters = is_wheelchair_ || require_bike_transport_ ||
-                                require_car_transport_ ||
-                                no_compulsory_reservation_;
-      dispatch_filtered(
-          with_clasz, is_wheelchair_, with_filters,
-          [&]<bool WithClasz, bool IsWheelchair, bool WithFilters>() {
-            launch(loop_routes_kernel<SearchDir, WithBounds, WithClasz,
-                                      IsWheelchair, WithFilters>,
-                   s.stream_, r, k);
-          });
+      dispatch_filtered(with_clasz, with_filters,
+                        [&]<bool WithClasz, bool WithFilters>() {
+                          launch(loop_routes_kernel<SearchDir, WithBounds,
+                                                    WithClasz, WithFilters>,
+                                 s.stream_, r, k);
+                        });
       if (rt_transports_active) {
         dispatch_filtered(
-            with_clasz, is_wheelchair_, with_filters,
-            [&]<bool WithClasz, bool IsWheelchair, bool WithFilters>() {
-              launch(
-                  update_rt_transports_kernel<SearchDir, WithBounds, WithClasz,
-                                              IsWheelchair, WithFilters>,
-                  s.stream_, r, k);
+            with_clasz, with_filters, [&]<bool WithClasz, bool WithFilters>() {
+              launch(update_rt_transports_kernel<SearchDir, WithBounds,
+                                                 WithClasz, WithFilters>,
+                     s.stream_, r, k);
             });
       }
     }
     launch(begin_footpath_phase_kernel<SearchDir, WithBounds>, s.stream_, r);
-    if (!with_td_dest && !with_td_fps) {
-      launch(transfers_footpaths_kernel<SearchDir, WithBounds, false, false>,
-             s.stream_, r, k);
-    } else if (with_td_dest && !with_td_fps) {
-      launch(transfers_footpaths_kernel<SearchDir, WithBounds, true, false>,
-             s.stream_, r, k);
-    } else if (!with_td_dest && with_td_fps) {
-      launch(transfers_footpaths_kernel<SearchDir, WithBounds, false, true>,
-             s.stream_, r, k);
+    if (with_td_dest) {
+      launch(transfers_footpaths_kernel<SearchDir, WithBounds, true>, s.stream_,
+             r, k);
     } else {
-      launch(transfers_footpaths_kernel<SearchDir, WithBounds, true, true>,
+      launch(transfers_footpaths_kernel<SearchDir, WithBounds, false>,
              s.stream_, r, k);
     }
     if (k + 1U != end_k) {
-      auto* done_host = s.done_pin_.ensure(1U);
-      cudaMemcpyAsync(done_host, thrust::raw_pointer_cast(s.done_.data()),
-                      sizeof(std::uint32_t), cudaMemcpyDeviceToHost, s.stream_);
-      cudaStreamSynchronize(s.stream_);
-      if (*done_host != 0U) {
+      auto const* const done =
+          s.done_pin_.download_async(s.done_, 1U, s.stream_);
+      CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
+      if (*done != 0U) {
         break;
       }
     }
   }
-  cudaStreamSynchronize(s.stream_);
-  CUDA_CHECK(cudaPeekAtLastError());
+  CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
 
   // round_times_ now holds this start time's results, so the next execute()
   // has something to fold; cleared again by reset_arrivals()
@@ -805,10 +764,9 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   auto const n_dest = static_cast<std::uint32_t>(dest_list.size());
   auto const total = n_dest * end_k;
 
-  auto* const dest_dev = s.rec_dest_.ensure(dest_list.size(), s.stream_);
-  s.rec_dest_pin_.upload(dest_dev, dest_list, s.stream_);
+  auto* const dest_dev =
+      s.rec_dest_pin_.upload_async(s.rec_dest_, dest_list, s.stream_);
   auto* const rec_out_dev = s.rec_out_.ensure(total, s.stream_);
-  auto* const rec_host = s.rec_host_out_.ensure(total);
 
   {
     auto const threads = 128U;
@@ -816,12 +774,10 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
     reconstruct_kernel<SearchDir, WithBounds>
         <<<blocks, threads, 0, s.stream_>>>(dest_dev, n_dest, end_k, r,
                                             rec_out_dev);
-    CUDA_CHECK(cudaMemcpyAsync(rec_host, rec_out_dev,
-                               total * sizeof(gpu_journey),
-                               cudaMemcpyDeviceToHost, s.stream_));
-    cudaStreamSynchronize(s.stream_);
   }
-  CUDA_CHECK(cudaPeekAtLastError());
+  auto const* const rec_host =
+      s.rec_host_out_.download_async(s.rec_out_, total, s.stream_);
+  CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
 
   // === CONVERT DEVICE JOURNEYS TO HOST JOURNEYS ===
   for (auto idx = std::uint32_t{0U}; idx != total; ++idx) {
@@ -896,13 +852,26 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   }
 }
 
+__global__ void clear_touched_round_times_kernel(
+    cuda::std::span<std::uint32_t> touched,
+    cuda::std::span<std::uint64_t> round_times,
+    std::uint32_t const stride,
+    std::uint32_t const n_locations) {
+  auto const row_bits = stride * 32U;
+  for_each_marked_bit(touched, true, [&](unsigned const i) {
+    round_times[static_cast<std::size_t>(i / row_bits) * n_locations +
+                i % row_bits] = ~std::uint64_t{0U};
+  });
+}
+
 template <direction SearchDir, bool WithBounds>
 void gpu_raptor<SearchDir, WithBounds>::reset_arrivals() {
   auto& s = *state_.impl_;
   async_byte_fill(s.time_at_dest_, 0xFF, s.stream_);
   s.has_reusable_round_times_ = false;
-  async_byte_fill(s.round_touched_, 0x00, s.stream_);
-  async_byte_fill(s.round_times_, 0xFF, s.stream_);
+  launch(clear_touched_round_times_kernel, s.stream_,
+         to_mutable_view(s.round_touched_), to_mutable_view(s.round_times_),
+         s.round_touched_stride_, n_locations_);
 }
 
 template <direction SearchDir, bool WithBounds>
@@ -924,7 +893,7 @@ void gpu_raptor<SearchDir, WithBounds>::reconstruct(query const& q,
                                                     journey& j) {
   // The core legs (boarding station -> alighting station) come from the GPU
   // kernel (breadcrumb pointer chase), chronological.
-  add_offset_legs<SearchDir>(tt_, rtt_, q, j);
+  add_offset_legs(tt_, rtt_, SearchDir, q, j);
   constexpr auto const is_fwd = SearchDir == direction::kForward;
 
   // The journey's legs are chronological, but q is in search direction.

@@ -6,10 +6,12 @@
 
 #include "geo/box.h"
 
+#include "nigiri/loader/apply_transfer_rules.h"
 #include "nigiri/loader/build_footpaths.h"
 #include "nigiri/loader/build_lb_graph.h"
 #include "nigiri/loader/compress_stop_times.h"
 #include "nigiri/loader/import_context.h"
+#include "nigiri/loader/merge_duplicates.h"
 #include "nigiri/loader/register.h"
 #include "nigiri/flex.h"
 #include "nigiri/special_stations.h"
@@ -260,7 +262,14 @@ void finalize(timetable& tt,
                        std::tie(tt.providers_[b].src_, tt.providers_[b].id_);
               });
   }
-  build_footpaths(tt, ctx, opt, shapes);
+  if (opt.merge_dupes_intra_src_ || opt.merge_dupes_inter_src_ ||
+      opt.merge_identical_) {
+    merge_duplicates(tt, ctx, shapes, opt.merge_threshold_,
+                     opt.merge_dupes_intra_src_, opt.merge_dupes_inter_src_,
+                     opt.merge_identical_, opt.merge_stats_dir_, opt.src_tags_);
+  }
+  auto walks = build_footpaths(tt, ctx, opt);
+  apply_transfer_rules(tt, ctx, shapes, walks);
   {
     auto const timer = scoped_timer{"loader.compress_stop_times"};
     compress_stop_times(tt, ctx);
@@ -299,7 +308,9 @@ void finalize(timetable& tt,
               bool const merge_dupes_inter_src,
               std::uint16_t const max_footpath_length) {
   finalize(tt, ctx,
-           {merge_dupes_intra_src, merge_dupes_inter_src, max_footpath_length});
+           {.merge_dupes_intra_src_ = merge_dupes_intra_src,
+            .merge_dupes_inter_src_ = merge_dupes_inter_src,
+            .max_footpath_length_ = max_footpath_length});
 }
 
 }  // namespace nigiri::loader

@@ -57,9 +57,9 @@ void optimize_footpaths(timetable const&,
 // Offset legs (intermodal first / last mile, also td) and the start footpath
 // around the chronological transit legs of j, for the engines that rebuild
 // those legs themselves (gpu raptor, mcraptor).
-template <direction SearchDir>
 void add_offset_legs(timetable const&,
                      rt_timetable const*,
+                     direction search_dir,
                      query const&,
                      journey&);
 }  // namespace nigiri::routing

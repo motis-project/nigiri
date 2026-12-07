@@ -61,14 +61,11 @@ jobs:
             --dirs fwd bwd \
             -n 25
 
-      # GPU mcraptor capacities: twice what the largest of these queries needs
-      # (26.2M breadcrumbs, 1.36M bag pool blocks); the defaults are smaller
-      # (32 breadcrumbs per location: 20.7M, the pool's minimum: 1.05M blocks)
       - name: Validate Germany (all criteria, CPU + GPU)
         run: |
           ./build/cuda/nigiri-benchmark -p tt.bin \
             --engines cpu gpu \
-            --algo mcraptor-all \
+            --algo mcraptor+nt+am+ms \
             --modes s2s c2c \
             --dirs fwd bwd \
             --threads 8 \

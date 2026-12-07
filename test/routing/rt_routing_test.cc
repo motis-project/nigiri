@@ -372,7 +372,7 @@ namespace {
 // LONG: 70 stops P00..P69 (three warp chunks on the GPU), 2 minutes apart from
 // 10:00, delayed by 10 minutes. From X it is boarded at P08 (bus feeder), P20
 // (rail feeders via Y, same departure: one more transfer but no mode switch,
-// a second route bag entry with other extras) or P40 (20 minute walk).
+// a second route bag entry with other criteria) or P40 (20 minute walk).
 mem_dir long_run_files() {
   auto s = std::string{R"(
 # agency.txt
