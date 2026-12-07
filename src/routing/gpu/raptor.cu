@@ -349,16 +349,13 @@ __global__ void begin_footpath_phase_kernel(
   r.begin_footpath_phase();
 }
 
-template <direction SearchDir,
-          bool WithBounds,
-          bool WithTdDest,
-          bool WithTdFootpaths>
+template <direction SearchDir, bool WithBounds, bool WithTdDest>
 __global__ void transfers_footpaths_kernel(raptor_impl<SearchDir, WithBounds> r,
                                            unsigned const k) {
   if (*r.done_) {
     return;
   }
-  r.template update_transfers_and_footpaths<WithTdDest, WithTdFootpaths>(k);
+  r.template update_transfers_and_footpaths<WithTdDest>(k);
   r.route_mark_.reset();
   r.rt_transport_mark_.reset();
 }
@@ -466,8 +463,6 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   auto const rt_transports_active =
       rt_active && gpu_rtt_->impl_->n_rt_transports_ != 0U;
   auto const with_td_dest = !s.td_dest_[kDirIdx].locs().empty();
-  auto const with_td_fps = rt_active && has_profile_td_footpaths(prf_idx_) &&
-                           gpu_rtt_->impl_->has_td_fps_[prf_idx_];
   auto r = raptor_impl<SearchDir, WithBounds>{
       .any_marked_ = ptr(s.any_marked_),
       .done_ = ptr(s.done_),
@@ -560,17 +555,11 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
       }
     }
     launch(begin_footpath_phase_kernel<SearchDir, WithBounds>, s.stream_, r);
-    if (!with_td_dest && !with_td_fps) {
-      launch(transfers_footpaths_kernel<SearchDir, WithBounds, false, false>,
-             s.stream_, r, k);
-    } else if (with_td_dest && !with_td_fps) {
-      launch(transfers_footpaths_kernel<SearchDir, WithBounds, true, false>,
-             s.stream_, r, k);
-    } else if (!with_td_dest && with_td_fps) {
-      launch(transfers_footpaths_kernel<SearchDir, WithBounds, false, true>,
-             s.stream_, r, k);
+    if (with_td_dest) {
+      launch(transfers_footpaths_kernel<SearchDir, WithBounds, true>, s.stream_,
+             r, k);
     } else {
-      launch(transfers_footpaths_kernel<SearchDir, WithBounds, true, true>,
+      launch(transfers_footpaths_kernel<SearchDir, WithBounds, false>,
              s.stream_, r, k);
     }
     if (k + 1U != end_k) {

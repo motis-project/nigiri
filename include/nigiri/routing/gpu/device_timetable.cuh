@@ -83,15 +83,17 @@ struct device_rt_timetable {
   };
   td_footpaths const* td_{nullptr};
 
-  // td footpaths replace the static ones of their source. out: l is such a
-  // source, !out: l is the target of td footpaths
+  // td footpaths replace the static ones of their source.
+  // forward: l is such a source
+  // backward: l is the target of td footpaths
+  template <direction Dir>
   __device__ __forceinline__ bool has_td_fps(profile_idx_t const prf,
-                                             location_idx_t const l,
-                                             bool const out) const {
+                                             location_idx_t const l) const {
     if (td_ == nullptr) {
       return false;
     }
-    auto const& bv = out ? td_->has_out_[prf] : td_->has_in_[prf];
+    auto const& bv =
+        Dir == direction::kForward ? td_->has_out_[prf] : td_->has_in_[prf];
     return !bv.blocks_.empty() && bv[to_idx(l)];
   }
 };
@@ -149,7 +151,6 @@ struct device_timetable {
     return delta_to_unix(to_sys_days(base), t);
   }
 
-  // a virt's (incl. rt virt's) stop, as rt::base()
   __device__ __forceinline__ location_idx_t
   base_of(device_rt_timetable const& rtt, location_idx_t const l) const {
     auto const i = to_idx(l);

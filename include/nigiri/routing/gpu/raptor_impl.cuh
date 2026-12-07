@@ -616,19 +616,6 @@ struct raptor_impl {
     }
   }
 
-  // Footpaths from a source with td footpaths are time-dependent and replace
-  // all its static footpaths. out: l is such a source, !out: l is the target
-  // of td footpaths or of replaced static footpaths.
-  template <bool WithTdFootpaths>
-  __device__ __forceinline__ bool has_td_fps(location_idx_t const l,
-                                             bool const out) const {
-    if constexpr (WithTdFootpaths) {
-      return rtt_.has_td_fps(prf_idx_, l, out);
-    } else {
-      return false;
-    }
-  }
-
   __device__ void update_td_dest_offsets(unsigned const k) {
     auto const gid = get_global_thread_id();
     auto const stride = get_global_stride();
@@ -665,7 +652,7 @@ struct raptor_impl {
     }
   }
 
-  template <bool WithTdDest, bool WithTdFootpaths>
+  template <bool WithTdDest>
   __device__ void update_transfers_and_footpaths(unsigned const k) {
     constexpr auto const kWarpFpThreshold = 8U;
     auto const lane = get_lane_id();
@@ -735,19 +722,17 @@ struct raptor_impl {
               }
 
               // footpaths: short lists inline, hubs deferred to the whole warp
-              use_td_fps = has_td_fps<WithTdFootpaths>(l, kFwd);
+              use_td_fps = rtt_.has_td_fps<SearchDir>(prf_idx_, l);
               if (use_td_fps) {
-                if constexpr (WithTdFootpaths) {
-                  auto const td_fps = kFwd ? rtt_.td_->out_[prf_idx_][l]
-                                           : rtt_.td_->in_[prf_idx_][l];
-                  d_for_each_td_footpath<SearchDir>(
-                      td_fps, tt_.to_unix(base_, tmp_time),
-                      [&](location_idx_t const target, duration_t const d,
-                          duration_t) {
-                        relax_fp_target(k, target, static_cast<int>(d.count()),
-                                        tmp_time, bc, t_at_dest);
-                      });
-                }
+                auto const td_fps = kFwd ? rtt_.td_->out_[prf_idx_][l]
+                                         : rtt_.td_->in_[prf_idx_][l];
+                d_for_each_td_footpath<SearchDir>(
+                    td_fps, tt_.to_unix(base_, tmp_time),
+                    [&](location_idx_t const target, duration_t const d,
+                        duration_t) {
+                      relax_fp_target(k, target, static_cast<int>(d.count()),
+                                      tmp_time, bc, t_at_dest);
+                    });
               }
               auto const& static_fps = kFwd ? tt_.footpaths_out_[prf_idx_]
                                             : tt_.footpaths_in_[prf_idx_];
@@ -757,7 +742,8 @@ struct raptor_impl {
                 if (n_fps <= kWarpFpThreshold) {
                   for (auto j = 0U; j != n_fps; ++j) {
                     if (!kFwd && use_td_fps &&
-                        has_td_fps<WithTdFootpaths>(fps[j].target(), true)) {
+                        rtt_.has_td_fps<direction::kForward>(prf_idx_,
+                                                             fps[j].target())) {
                       continue;
                     }
                     relax_footpath(k, fps[j], tmp_time, bc, t_at_dest);
@@ -778,14 +764,13 @@ struct raptor_impl {
             auto const l_bc = __shfl_sync(kAllLanes, bc, static_cast<int>(b));
             auto const l_n = __shfl_sync(kAllLanes, n_fps, static_cast<int>(b));
             auto const l_use_td_fps =
-                WithTdFootpaths && !kFwd &&
-                __shfl_sync(kAllLanes, static_cast<int>(use_td_fps),
-                            static_cast<int>(b)) != 0;
+                !kFwd && __shfl_sync(kAllLanes, static_cast<int>(use_td_fps),
+                                     static_cast<int>(b)) != 0;
             auto const fps = kFwd ? tt_.footpaths_out_[prf_idx_][l]
                                   : tt_.footpaths_in_[prf_idx_][l];
             for (auto j = lane; j < l_n; j += kWarpSize) {
-              if (l_use_td_fps &&
-                  has_td_fps<WithTdFootpaths>(fps[j].target(), true)) {
+              if (l_use_td_fps && rtt_.has_td_fps<direction::kForward>(
+                                      prf_idx_, fps[j].target())) {
                 continue;
               }
               relax_footpath(k, fps[j], l_tmp, l_bc, t_at_dest);

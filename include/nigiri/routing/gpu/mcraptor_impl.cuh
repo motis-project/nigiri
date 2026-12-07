@@ -1599,11 +1599,6 @@ struct mcraptor_impl {
     return (lo < td_dest_locs_.size() && td_dest_locs_[lo] == l) ? lo : kNoIdx;
   }
 
-  __device__ __forceinline__ bool has_td_fps(location_idx_t const l,
-                                             bool const out) const {
-    return rtt_.has_td_fps(prf_idx_, l, out);
-  }
-
   __device__ __forceinline__ bool has_static_fps(location_idx_t const l) const {
     return to_idx(l) <
            (kFwd ? tt_.footpaths_out_ : tt_.footpaths_in_)[prf_idx_].size();
@@ -1621,7 +1616,7 @@ struct mcraptor_impl {
                                        unsigned const stride) {
     // forward: all of l's static footpaths replaced
     // backward: those from sources with td footpaths (skipped below)
-    auto const use_td_fps = has_td_fps(l, kFwd);
+    auto const use_td_fps = rtt_.has_td_fps<SearchDir>(prf_idx_, l);
     auto const fps = static_fps(l);
     auto const n_fps = (kFwd && use_td_fps) || !has_static_fps(l)
                            ? 0U
@@ -1690,7 +1685,8 @@ struct mcraptor_impl {
       }
 
       for (auto f = lane; f < n_fps; f += stride) {
-        if (!kFwd && use_td_fps && has_td_fps(fps[f].target(), true)) {
+        if (!kFwd && use_td_fps &&
+            rtt_.has_td_fps<direction::kForward>(prf_idx_, fps[f].target())) {
           continue;
         }
         auto const dur = adjusted_transfer_time(transfer_time_settings_,
@@ -1715,7 +1711,8 @@ struct mcraptor_impl {
           }
           auto const l = location_idx_t{w * kWarpSize + lane};
           auto const mine = test_bit(&bits, lane);
-          auto const hub = mine && !has_td_fps(l, kFwd) && has_static_fps(l) &&
+          auto const hub = mine && !rtt_.has_td_fps<SearchDir>(prf_idx_, l) &&
+                           has_static_fps(l) &&
                            static_fps(l).size() > kWarpFpThreshold;
           if (mine && !hub) {
             relax_egress_and_fps(k, l, 0U, 1U);
