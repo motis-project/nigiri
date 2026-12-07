@@ -11,18 +11,6 @@
 #include "nigiri/routing/mc_context.h"
 #include "nigiri/types.h"
 
-// McRAPTOR's criteria besides a label's time.
-//
-// A criterion owns fields of mc_fields, the label's 16 bits. Derived from
-// mc_dim (no-op updates), it defines what applies of
-//
-//   after_ride(f, c, ctx)      after riding a trip of class c
-//   after_walk(f, minutes)     after a walk (offset, footpath)
-//   finish(f)                  drops what only counts while the journey goes on
-//   dominates(a, b)            a is no worse than b, whatever follows
-//   join(prefix, suffix, out)  out: the joined journey's fields
-//   to_journey, of_journey     to / from the journey's field
-
 namespace nigiri::routing {
 
 // The label's criteria as an integer: mc_fields' 16 bits, register-sized
@@ -57,10 +45,6 @@ struct mc_dim {
 };
 
 // ---- non_transit ------------------------------------------------------------
-// Each walk (offset, footpath; not the same-stop transfer) counts its
-// minutes floored to whole units of kBin; units are summed and saturate at
-// kMax. Per walk, so the sum is order-independent (forward and backward
-// searches agree).
 struct non_transit_dim : mc_dim {
   static constexpr std::uint32_t kBin = 5U;
   static constexpr std::uint32_t kMax = 0x7FU;
@@ -91,8 +75,6 @@ struct non_transit_dim : mc_dim {
 };
 
 // ---- avoided_modes ----------------------------------------------------------
-// "Uses an avoided vehicle class" (query::avoided_claszes_) as a Pareto
-// dimension, not a filter.
 struct avoided_modes_dim : mc_dim {
   CISTA_CUDA_COMPAT static void after_ride(mc_fields& f,
                                            clasz const c,
@@ -120,9 +102,6 @@ struct avoided_modes_dim : mc_dim {
 };
 
 // ---- mode switches ----------------------------------------------------------
-// Vehicle class groups; a change of group between trips is a switch.
-// Labels in different groups only dominate with a switch to spare (the next
-// switch may differ); a finished journey has no group and no next switch.
 struct mode_switches_dim : mc_dim {
   static constexpr std::uint32_t kNoGroup = 0U;  // no trip ridden yet
   static constexpr std::uint32_t kMaxSwitches = 0xFU;
@@ -174,10 +153,6 @@ struct mode_switches_dim : mc_dim {
 };
 
 // ---- the criteria set -------------------------------------------------------
-// The criteria Dims on the label's 16 bits as an integer, as both engines store
-// them next to the label's time. The time stays the engines': every scan
-// shifts it, a boarding replaces it. Field-wise (finished) dominance implies
-// ordered(a) <= ordered(b), whatever the fields' layout.
 template <typename... Dims>
 struct mc_criteria {
   CISTA_CUDA_COMPAT static mc_fields fields(criteria_bits_t const x) {
