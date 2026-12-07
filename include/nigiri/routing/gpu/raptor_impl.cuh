@@ -149,9 +149,6 @@ struct raptor_impl {
              std::uint32_t{1U} << (i % 32U));
   }
 
-  // any_marked_: no route at the stations means convergence
-  // (begin_transit_phase_kernel)
-  // a route only for a station where it may board (else no task there)
   __device__ void mark_routes(unsigned const k) {
     mark_from_locations(
         station_mark_, tt_.location_routes_, route_mark_, any_marked_,
