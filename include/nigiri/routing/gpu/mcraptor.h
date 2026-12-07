@@ -98,8 +98,6 @@ private:
   filter_mask_t required_filters_;
   transfer_time_settings transfer_time_settings_;
   profile_idx_t prf_idx_;
-
-  // search-window bound; the device dest frontier owns destination pruning
   delta_t worst_at_dest_;
 
   mc_start start_;
