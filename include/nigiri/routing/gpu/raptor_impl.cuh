@@ -586,15 +586,14 @@ struct raptor_impl {
     auto const target = to_idx(target_l);
     auto const fp_target_time = clamp(tmp_time + dir(duration));
 
-    // one best_ read, one round_times_ atomic: the ping writes every label
-    // better than best_ (the pong needs complete bounds), the pong only those
-    // it keeps; bookkeeping only if this write improved the cell
     if (!is_better(fp_target_time, best_.get(target_l, Vias))) {
       return;
     }
     auto const keep = is_better_loose(fp_target_time, t_at_dest) &&
                       within_bounds(k, target_l, fp_target_time);
     if constexpr (WithBounds) {
+      // can only skip writing in pong
+      // ping has to write it for valid ping bounds
       if (!keep) {
         return;
       }
