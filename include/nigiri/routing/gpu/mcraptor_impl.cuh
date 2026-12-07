@@ -362,6 +362,7 @@ struct mcraptor_impl {
       auto bag = bag_slots(l);
       auto const n_slots = bag.size();
       auto free_slot = kNoIdx;
+
       for (auto i = 0U; i != n_slots; ++i) {
         auto& v = *bag.slot(i);
         if (rejects(v, arr_key, criteria, round, by_route, separate)) {
@@ -374,7 +375,7 @@ struct mcraptor_impl {
           free_slot = i;
         }
       }
-      // grow, appending a pool block when the tail is full
+
       if (free_slot == kNoIdx && n_slots < kMaxBagSlots) {
         if (n_slots < kBagInlineSize ||
             (n_slots - kBagInlineSize) % kBagPoolBlockSize != 0U) {
@@ -390,18 +391,20 @@ struct mcraptor_impl {
           free_slot = n_slots;
         }
       }
+
       if (free_slot == kNoIdx) {
-        // inline + blocks full of non-dominated labels, or pool exhausted
         atomicOr(overflow_, kOverflowBag);
-        return false;
+        return false;  // bag overflow
       }
+
       auto breadcrumb_idx = mc_label::kNoBreadcrumb;
       if (bc != nullptr) {
         breadcrumb_idx = append_breadcrumb(*bc);
         if (breadcrumb_idx == mc_label::kNoBreadcrumb) {
-          return false;  // arena overflow (canary set)
+          return false;  // arena overflow (canary set by append_breadcrumb)
         }
       }
+
       *bag.slot(free_slot) = mc_label{.breadcrumb_ = breadcrumb_idx,
                                       .by_route_ = by_route,
                                       .round_ = round,
@@ -450,7 +453,7 @@ struct mcraptor_impl {
 #endif
   }
 
-  // returns kNoBreadcrumb in case of overflow
+  // returns kNoBreadcrumb and sets the canary in case of overflow
   __device__ breadcrumb_idx_t append_breadcrumb(mc_breadcrumb const& entry) {
     auto const idx = atomicAdd(n_breadcrumbs_, 1U);
     // breadcrumbs_.size() < mc_label::kDemoted (verified on allocation)
@@ -482,6 +485,7 @@ struct mcraptor_impl {
         dest_best_total_[round] > arr_key + Criteria::ordered(criteria)) {
       return false;
     }
+
     for (auto i = 0U; i != kDestBagSize; ++i) {
       auto const raw = dest_bag_[i];
       auto const v = mc_label::of(raw);
@@ -490,6 +494,7 @@ struct mcraptor_impl {
         return true;
       }
     }
+
     return false;
   }
 
@@ -504,20 +509,24 @@ struct mcraptor_impl {
           free_slot = free_slot == kNoIdx ? i : free_slot;
           continue;
         }
+
         auto const v = mc_label::of(raw);
         if (v.round_ <= round &&
             finished_dominates(v.arr_key_, v.criteria_, arr_key, criteria)) {
           return false;
         }
+
         if (v.round_ >= round &&
             finished_dominates(arr_key, criteria, v.arr_key_, v.criteria_)) {
           dest_bag_[i] = mc_label::kEmptySlot;
           free_slot = free_slot == kNoIdx ? i : free_slot;
         }
       }
+
       if (free_slot == kNoIdx) {
         return false;  // full of non-dominated entries: weaker pruning only
       }
+
       dest_bag_[free_slot] = mc_label{.breadcrumb_ = mc_label::kNoBreadcrumb,
                                       .by_route_ = false,
                                       .round_ = round,
@@ -551,7 +560,6 @@ struct mcraptor_impl {
     }
   }
 
-  // the routes / rt transports at last round's improved stops
   __device__ void mark_routes() {
     mark_from_locations(station_mark_, tt_.location_routes_, route_mark_,
                         any_marked_,
@@ -627,7 +635,7 @@ struct mcraptor_impl {
 
   // 0 at a station destination (or a virt of it)
   __device__ __forceinline__ int transfer_time(location_idx_t const l) const {
-    return is_dest_[base_of(l)]
+    return !is_intermodal_dest() && is_dest_[base_of(l)]
                ? 0
                : dir(adjusted_transfer_time(transfer_time_settings_,
                                             get_transfer_time(l)));
@@ -667,10 +675,9 @@ struct mcraptor_impl {
 
     // Count arrival on virt at destination as arrival at destination.
     // Don't count transfer duration (use transport arrival time).
-    auto const dest_l = base_of(l);
+    auto const dest_l = is_intermodal_dest() ? l : base_of(l);
     if (is_dest_[dest_l]) {
       if (dest_l != l) {
-        bc.arr_ = by_transport;
         if (bag_insert(dest_l, ride_key, criteria, k, false, &bc)) {
           touched_.mark(dest_l);
         }
@@ -681,8 +688,8 @@ struct mcraptor_impl {
     return true;
   }
 
-  // Route bag: pareto over (trip order, carried criteria); same trip and
-  // criteria: board closest to the exit.
+  // Route bag: pareto over (trip order, carried criteria)
+  // same trip and criteria: board closest to the exit.
   template <unsigned K>
   struct route_bag {
     static constexpr auto kCapacity = K;
@@ -699,6 +706,7 @@ struct mcraptor_impl {
         unsigned const i) const {
       return board_extras_[i] >> 16U;
     }
+
     // loop bound for i over the slots (callers skip i >= used_size_):
     // - small bags: K, unrolled: constant i keeps the bag in registers
     // - large bags: used_size_, no unroll (in local memory anyway)
@@ -1412,8 +1420,8 @@ struct mcraptor_impl {
   }
 
   // adds each round-(k-1) label at p that catches the run to the bag (a single
-  // trip: only the criteria differ); false if the bag would need more than K
-  // entries
+  // trip: only the criteria differ)
+  // false if the bag would need more than K entries
   template <bool WithFilters, unsigned K>
   __device__ bool rt_board(unsigned const k,
                            rt_transport_idx_t const rt_t,
@@ -1515,11 +1523,11 @@ struct mcraptor_impl {
     if (end_key >= to_key(worst_at_dest_)) {
       return;
     }
-    auto const end_criteria = Criteria::after_walk(te_criteria, walk);
+    auto const criteria = Criteria::after_walk(te_criteria, walk);
     auto const bc = walk_breadcrumb(te_breadcrumb, end_arr);
-    if (bag_insert(kIntermodalTarget, end_key, end_criteria, k, false, &bc)) {
+    if (bag_insert(kIntermodalTarget, end_key, criteria, k, false, &bc)) {
       touched_.mark(kIntermodalTarget);
-      dest_bag_add(k, end_key, end_criteria);
+      dest_bag_add(k, end_key, criteria);
     }
   }
 
@@ -1543,20 +1551,20 @@ struct mcraptor_impl {
         fp_key + target_lb >= worst_key) {
       return;
     }
-    auto const fp_criteria = base_of(source) == base_of(target)
-                                 ? te_criteria
-                                 : Criteria::after_walk(te_criteria, walk);
-    if (dest_dominates(k, fp_key + target_lb, fp_criteria)) {
+    auto const criteria = base_of(source) == base_of(target)
+                              ? te_criteria
+                              : Criteria::after_walk(te_criteria, walk);
+    if (dest_dominates(k, fp_key + target_lb, criteria)) {
       return;
     }
     auto const bc = walk_breadcrumb(te_breadcrumb, fp_arr);
-    if (!bag_insert(target, fp_key, fp_criteria, k, false, &bc)) {
+    if (!bag_insert(target, fp_key, criteria, k, false, &bc)) {
       return;
     }
     touched_.mark(target);
     station_mark_.mark(target);
     if (is_dest_[target]) {
-      dest_bag_add(k, fp_key, fp_criteria);
+      dest_bag_add(k, fp_key, criteria);
     }
   }
 
@@ -1585,11 +1593,13 @@ struct mcraptor_impl {
     return to_idx(l) <
            (kFwd ? tt_.footpaths_out_ : tt_.footpaths_in_)[prf_idx_].size();
   }
+
   __device__ __forceinline__ auto static_fps(location_idx_t const l) const {
     auto const x = has_static_fps(l) ? l : location_idx_t{0U};
     return kFwd ? tt_.footpaths_out_[prf_idx_][x]
                 : tt_.footpaths_in_[prf_idx_][x];
   }
+
   // Egress and footpaths from stop i's round-k by-route arrivals. The static
   // footpaths are strided (first, step) so a warp can share a hub; the rest
   // is done by first == 0.
@@ -1612,6 +1622,7 @@ struct mcraptor_impl {
     }
     auto const transfer = transfer_time(l);
     auto labels = bag_slots(l);
+
     // a hub's lanes share the trip count (by-route labels lie below every
     // lane's n_slots) and reconverge per label, so the label reads coalesce
     auto const warp = step != 1U;
@@ -1621,16 +1632,19 @@ struct mcraptor_impl {
       if (warp) {
         __syncwarp();
       }
+
       auto const raw = labels[sl];
       auto const label = mc_label::of(raw);
       if (raw == mc_label::kEmptySlot || label.round_ != k ||
           !label.by_route_ || label.breadcrumb_ == mc_label::kDemoted) {
         continue;
       }
+
       // without the transfer time
       auto const te_arr = clamp(from_key(label.arr_key_) - transfer);
       auto const te_criteria = static_cast<criteria_bits_t>(label.criteria_);
       auto const te_breadcrumb = static_cast<std::uint32_t>(label.breadcrumb_);
+
       if (first == 0U) {
         if (egress_ok) {
           relax_egress(k, dist_to_end_[l], dist_to_end_[l], te_arr, te_criteria,
@@ -1660,6 +1674,7 @@ struct mcraptor_impl {
               });
         }
       }
+
       for (auto f = first; f < n_fps; f += step) {
         if (!kFwd && use_td_fps && has_td_fps(fps[f].target(), true)) {
           continue;

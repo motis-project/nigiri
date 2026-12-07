@@ -145,7 +145,7 @@ template <direction SearchDir, typename Criteria>
 delta_t basic_mcraptor<SearchDir, Criteria>::transfer_time(
     std::uint64_t const l) const {
   auto const i = static_cast<std::uint32_t>(l);
-  if (is_dest_[to_idx(base_of(i))]) {
+  if (!is_intermodal_dest() && is_dest_[to_idx(base_of(i))]) {
     return 0;
   }
   auto const t = get_transfer_time(tt_, rtt_, location_idx_t{i});
@@ -264,30 +264,24 @@ bool basic_mcraptor<SearchDir, Criteria>::alight(unsigned const k,
   }
   auto const post_crit =
       mc_value{clamp(by_transport + transfer_time(l_idx)), ride_crit.criteria_};
-  if (!merge_round(l_idx, post_crit,
-                   {.transport_ = transport,
-                    .parent_ = rl.parent_,
-                    .day_ = day,
-                    .board_ = rl.board_,
-                    .alight_ = stop_idx,
-                    .arr_ = post_crit.arr_},
-                   k, /*by_route=*/true)) {
+  auto const bc = mc_breadcrumb{.transport_ = transport,
+                                .parent_ = rl.parent_,
+                                .day_ = day,
+                                .board_ = rl.board_,
+                                .alight_ = stop_idx,
+                                .arr_ = post_crit.arr_};
+  if (!merge_round(l_idx, post_crit, bc, k, /*by_route=*/true)) {
     return false;
   }
   ++stats_.n_earliest_arrival_updated_by_route_;
   state_.station_mark_.set(l_idx, true);
   // destinations are marked on bases: a virt's arrival also counts there
-  auto const dest_l = static_cast<std::uint32_t>(to_idx(base_of(l_idx)));
+  auto const dest_l = is_intermodal_dest()
+                          ? l_idx
+                          : static_cast<std::uint32_t>(to_idx(base_of(l_idx)));
   if (is_dest_[dest_l]) {
     if (dest_l != l_idx) {
-      merge_round(dest_l, ride_crit,
-                  {.transport_ = transport,
-                   .parent_ = rl.parent_,
-                   .day_ = day,
-                   .board_ = rl.board_,
-                   .alight_ = stop_idx,
-                   .arr_ = ride_crit.arr_},
-                  k, /*by_route=*/false);
+      merge_round(dest_l, ride_crit, bc, k, /*by_route=*/false);
     }
     dest_bag_add(k, ride_crit);
   }
@@ -542,19 +536,19 @@ void basic_mcraptor<SearchDir, Criteria>::update_footpaths(unsigned const k) {
     auto const relax_egress = [&](typename state_t::label const& te,
                                   std::uint16_t const duration,
                                   std::uint16_t const walk) {
-      auto const end_crit =
+      auto const crit =
           mc_value{clamp(te.crit_.arr_ + dir(duration)),
                    Criteria::after_walk(te.crit_.criteria_, walk)};
-      if (!is_better(end_crit.arr_, worst_at_dest_)) {
+      if (!is_better(crit.arr_, worst_at_dest_)) {
         return;
       }
       auto bc = state_.breadcrumbs_[te.breadcrumb_];
-      bc.arr_ = end_crit.arr_;
-      if (!merge_round(to_idx(kIntermodalTarget), end_crit, bc, k,
+      bc.arr_ = crit.arr_;
+      if (!merge_round(to_idx(kIntermodalTarget), crit, bc, k,
                        /*by_route=*/false)) {
         return;
       }
-      dest_bag_add(k, end_crit);
+      dest_bag_add(k, crit);
     };
 
     // duration: incl. td waiting
@@ -562,31 +556,31 @@ void basic_mcraptor<SearchDir, Criteria>::update_footpaths(unsigned const k) {
     auto const relax_fp =
         [&](typename state_t::label const& te, std::uint32_t const target,
             std::uint16_t const duration, std::uint16_t const walk) {
-          auto const fp_crit =
+          auto const crit =
               mc_value{clamp(te.crit_.arr_ + dir(duration)),
                        base_of(target) == from_base
                            ? te.crit_.criteria_
                            : Criteria::after_walk(te.crit_.criteria_, walk)};
-          if (!is_better(fp_crit.arr_, worst_at_dest_)) {
+          if (!is_better(crit.arr_, worst_at_dest_)) {
             return;
           }
           auto const lb = lb_[target];
           if (lb == kUnreachable ||
-              !is_better(fp_crit.arr_ + dir(lb), worst_at_dest_) ||
-              dest_dominates(k, fp_crit, lb)) {
+              !is_better(crit.arr_ + dir(lb), worst_at_dest_) ||
+              dest_dominates(k, crit, lb)) {
             ++stats_.fp_update_prevented_by_lower_bound_;
             return;
           }
           // the ride's breadcrumb: reconstruction derives the footpath
           auto bc = state_.breadcrumbs_[te.breadcrumb_];
-          bc.arr_ = fp_crit.arr_;
-          if (!merge_round(target, fp_crit, bc, k, /*by_route=*/false)) {
+          bc.arr_ = crit.arr_;
+          if (!merge_round(target, crit, bc, k, /*by_route=*/false)) {
             return;
           }
           ++stats_.n_earliest_arrival_updated_by_footpath_;
           state_.station_mark_.set(target, true);
           if (is_dest_[target]) {
-            dest_bag_add(k, fp_crit);
+            dest_bag_add(k, crit);
           }
         };
 
