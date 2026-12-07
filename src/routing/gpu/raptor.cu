@@ -208,10 +208,7 @@ gpu_raptor<SearchDir, WithBounds>::gpu_raptor(
     std::vector<via_stop> const& via_stops,
     day_idx_t const base,
     clasz_mask_t const allowed_claszes,
-    bool const require_bike_transport,
-    bool const require_car_transport,
-    bool const is_wheelchair,
-    bool const no_compulsory_reservation,
+    filter_mask_t const required_filters,
     transfer_time_settings const& tts,
     profile_idx_t const prf_idx,
     mc_context const&)
@@ -225,10 +222,7 @@ gpu_raptor<SearchDir, WithBounds>::gpu_raptor(
       is_dest_{is_dest},
       base_{base},
       allowed_claszes_{allowed_claszes},
-      require_bike_transport_{require_bike_transport},
-      require_car_transport_{require_car_transport},
-      is_wheelchair_{is_wheelchair},
-      no_compulsory_reservation_{no_compulsory_reservation},
+      required_filters_{required_filters},
       transfer_time_settings_{tts},
       prf_idx_{prf_idx},
       bounds_{state.impl_->bounds_dev_.ptr_} {
@@ -277,15 +271,13 @@ __global__ void mark_rt_transports_kernel(raptor_impl<SearchDir, WithBounds> r,
 template <direction SearchDir,
           bool WithBounds,
           bool WithClaszFilter,
-          bool IsWheelchair,
           bool WithFilters>
 __global__ void update_rt_transports_kernel(
     raptor_impl<SearchDir, WithBounds> r, unsigned const k) {
   if (*r.done_) {
     return;
   }
-  r.template update_rt_transports<WithClaszFilter, IsWheelchair, WithFilters>(
-      k);
+  r.template update_rt_transports<WithClaszFilter, WithFilters>(k);
 }
 
 template <direction SearchDir, bool WithBounds>
@@ -312,13 +304,13 @@ __global__ void et_build_route_list_kernel(
   r.et_build_route_list();
 }
 
-template <direction SearchDir, bool WithBounds, bool IsWheelchair>
+template <direction SearchDir, bool WithBounds, bool WithFilters>
 __global__ void et_collect_tasks_kernel(raptor_impl<SearchDir, WithBounds> r,
                                         unsigned const k) {
   if (*r.done_) {
     return;
   }
-  r.template et_collect_tasks<IsWheelchair>(k);
+  r.template et_collect_tasks<WithFilters>(k);
 }
 
 template <direction SearchDir, bool WithBounds>
@@ -333,14 +325,13 @@ __global__ void et_run_lookups_kernel(raptor_impl<SearchDir, WithBounds> r,
 template <direction SearchDir,
           bool WithBounds,
           bool WithClaszFilter,
-          bool IsWheelchair,
           bool WithFilters>
 __global__ void loop_routes_kernel(raptor_impl<SearchDir, WithBounds> r,
                                    unsigned const k) {
   if (*r.done_) {
     return;
   }
-  r.template loop_routes<WithClaszFilter, IsWheelchair, WithFilters>(k);
+  r.template loop_routes<WithClaszFilter, WithFilters>(k);
 }
 
 template <direction SearchDir, bool WithBounds>
@@ -421,19 +412,14 @@ void gpu_raptor<SearchDir, WithBounds>::fill_bounds(std::size_t const n_rows) {
 
 template <typename Fn>
 void dispatch_filtered(bool const with_clasz,
-                       bool const is_wheelchair,
                        bool const with_filters,
                        Fn&& fn) {
-  switch ((static_cast<unsigned>(with_clasz) << 2) |
-          (static_cast<unsigned>(is_wheelchair) << 1) |
+  switch ((static_cast<unsigned>(with_clasz) << 1) |
           static_cast<unsigned>(with_filters)) {
-    case 0b000: fn.template operator()<false, false, false>(); break;
-    case 0b001: fn.template operator()<false, false, true>(); break;
-    case 0b011: fn.template operator()<false, true, true>(); break;
-    case 0b100: fn.template operator()<true, false, false>(); break;
-    case 0b101: fn.template operator()<true, false, true>(); break;
-    case 0b111: fn.template operator()<true, true, true>(); break;
-    default: __builtin_unreachable();  // no 010/110 (wheelchair => filters)
+    case 0b00: fn.template operator()<false, false>(); break;
+    case 0b01: fn.template operator()<false, true>(); break;
+    case 0b10: fn.template operator()<true, false>(); break;
+    default: fn.template operator()<true, true>(); break;
   }
 }
 
@@ -492,9 +478,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
       .max_transfers_ = max_transfers,
       .allowed_claszes_ = allowed_claszes_,
       .prf_idx_ = prf_idx_,
-      .require_bike_transport_ = require_bike_transport_,
-      .require_car_transport_ = require_car_transport_,
-      .no_compulsory_reservation_ = no_compulsory_reservation_,
+      .required_filters_ = required_filters_,
       .base_ = base_,
       .starts_ = starts,
       .is_dest_ = {to_view(s.is_dest_[kDirIdx])},
@@ -549,7 +533,8 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
     }
     launch(begin_transit_phase_kernel<SearchDir, WithBounds>, s.stream_, r);
     launch(et_build_route_list_kernel<SearchDir, WithBounds>, s.stream_, r);
-    if (is_wheelchair_) {
+    auto const with_filters = r.required_filters_ != 0U;
+    if (with_filters) {
       launch(et_collect_tasks_kernel<SearchDir, WithBounds, true>, s.stream_, r,
              k);
     } else {
@@ -559,24 +544,18 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
     launch(et_run_lookups_kernel<SearchDir, WithBounds>, s.stream_, r, k);
     {
       auto const with_clasz = allowed_claszes_ != all_clasz_allowed();
-      auto const with_filters = is_wheelchair_ || require_bike_transport_ ||
-                                require_car_transport_ ||
-                                no_compulsory_reservation_;
-      dispatch_filtered(
-          with_clasz, is_wheelchair_, with_filters,
-          [&]<bool WithClasz, bool IsWheelchair, bool WithFilters>() {
-            launch(loop_routes_kernel<SearchDir, WithBounds, WithClasz,
-                                      IsWheelchair, WithFilters>,
-                   s.stream_, r, k);
-          });
+      dispatch_filtered(with_clasz, with_filters,
+                        [&]<bool WithClasz, bool WithFilters>() {
+                          launch(loop_routes_kernel<SearchDir, WithBounds,
+                                                    WithClasz, WithFilters>,
+                                 s.stream_, r, k);
+                        });
       if (rt_transports_active) {
         dispatch_filtered(
-            with_clasz, is_wheelchair_, with_filters,
-            [&]<bool WithClasz, bool IsWheelchair, bool WithFilters>() {
-              launch(
-                  update_rt_transports_kernel<SearchDir, WithBounds, WithClasz,
-                                              IsWheelchair, WithFilters>,
-                  s.stream_, r, k);
+            with_clasz, with_filters, [&]<bool WithClasz, bool WithFilters>() {
+              launch(update_rt_transports_kernel<SearchDir, WithBounds,
+                                                 WithClasz, WithFilters>,
+                     s.stream_, r, k);
             });
       }
     }

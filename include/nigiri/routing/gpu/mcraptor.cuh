@@ -251,11 +251,11 @@ __global__ void mc_et_build_route_list_kernel(
   }
 }
 
-template <direction SearchDir, typename Criteria, bool IsWheelchair>
+template <direction SearchDir, typename Criteria, bool WithFilters>
 __global__ void mc_et_collect_tasks_kernel(
     mcraptor_impl<SearchDir, Criteria> r) {
   if (!*r.done_) {
-    r.template et_collect_tasks<IsWheelchair>();
+    r.template et_collect_tasks<WithFilters>();
   }
 }
 
@@ -269,21 +269,21 @@ __global__ void mc_et_run_lookups_kernel(mcraptor_impl<SearchDir, Criteria> r,
 
 template <direction SearchDir,
           typename Criteria,
-          bool IsWheelchair,
+          bool WithFilters,
           route_size Size>
 __global__ void mc_loop_routes_kernel(mcraptor_impl<SearchDir, Criteria> r,
                                       unsigned const k) {
   if (!*r.done_) {
-    r.template loop_routes<IsWheelchair, Size>(k);
+    r.template loop_routes<WithFilters, Size>(k);
   }
 }
 
 // only launched when the query carries rt transports (see execute)
-template <direction SearchDir, typename Criteria, bool IsWheelchair>
+template <direction SearchDir, typename Criteria, bool WithFilters>
 __global__ void mc_update_rt_transports_kernel(
     mcraptor_impl<SearchDir, Criteria> r, unsigned const k) {
   if (!*r.done_) {
-    r.template update_rt_transports<IsWheelchair>(k);
+    r.template update_rt_transports<WithFilters>(k);
   }
 }
 
@@ -331,12 +331,12 @@ __global__ void mc_reconstruct_kernel(location_idx_t const* const dest_list,
   }
   auto const dest = dest_list[tid / kMaxBagSlots];
   auto const raw = r.bag_slots(dest)[tid % kMaxBagSlots];
-  auto const lab = mc_label::of(raw);
-  if (raw == mc_label::kEmptySlot || lab.round_ == 0U ||
-      lab.breadcrumb_ == mc_label::kDemoted) {
+  auto const label = mc_label::of(raw);
+  if (raw == mc_label::kEmptySlot || label.round_ == 0U ||
+      label.breadcrumb_ == mc_label::kDemoted) {
     return;  // empty, a start label (no legs) or an earlier start's label
   }
-  r.collect_chain(dest, lab, &out[atomicAdd(out_count, 1U)]);
+  r.collect_chain(dest, label, &out[atomicAdd(out_count, 1U)]);
 }
 
 // ---- algorithm --------------------------------------------------------------
@@ -354,10 +354,7 @@ gpu_mcraptor<SearchDir, Criteria>::gpu_mcraptor(
     std::vector<via_stop> const& via_stops,
     day_idx_t const base,
     clasz_mask_t const allowed_claszes,
-    bool const require_bike_transport,
-    bool const require_car_transport,
-    bool const is_wheelchair,
-    bool const no_compulsory_reservation,
+    filter_mask_t const required_filters,
     transfer_time_settings const& tts,
     profile_idx_t const prf_idx,
     mc_context const& ctx)
@@ -371,15 +368,11 @@ gpu_mcraptor<SearchDir, Criteria>::gpu_mcraptor(
       base_{base},
       allowed_claszes_{allowed_claszes},
       ctx_{ctx},
-      is_wheelchair_{is_wheelchair},
+      required_filters_{required_filters},
       transfer_time_settings_{tts},
       prf_idx_{prf_idx},
       worst_at_dest_{kInvalidDelta<SearchDir>} {
   utl::verify(via_stops.empty(), "gpu mcraptor: via stops not supported");
-  utl::verify(!require_bike_transport && !require_car_transport &&
-                  !no_compulsory_reservation,
-              "gpu mcraptor: bike/car transport, reservation filter not "
-              "supported");
   utl::verify(rtt == nullptr || gpu_rtt_ != nullptr,
               "gpu mcraptor: rt search requires the uploaded device rt "
               "timetable (rt_timetable::gpu_rtt_)");
@@ -398,6 +391,7 @@ mcraptor_impl<SearchDir, Criteria> make_impl(
     unsigned const dir_idx,
     transfer_time_settings const& tts,
     clasz_mask_t const allowed_claszes,
+    filter_mask_t const required_filters,
     mc_context const& ctx,
     profile_idx_t const prf_idx,
     day_idx_t const base,
@@ -411,6 +405,7 @@ mcraptor_impl<SearchDir, Criteria> make_impl(
       .rtt_ = device_rt_timetable{},
       .transfer_time_settings_ = tts,
       .allowed_claszes_ = allowed_claszes,
+      .required_filters_ = required_filters,
       .ctx_ = ctx,
       .prf_idx_ = prf_idx,
       .base_ = base,
@@ -465,8 +460,8 @@ void gpu_mcraptor<SearchDir, Criteria>::reset_arrivals() {
   async_byte_fill(s.done_, 0, s.stream_);
   launch(mc_clear_bags_kernel<SearchDir, Criteria>, s.stream_,
          make_impl<SearchDir, Criteria>(s, kDirIdx, transfer_time_settings_,
-                                        allowed_claszes_, ctx_, 0U, base_,
-                                        worst_at_dest_, {}));
+                                        allowed_claszes_, required_filters_,
+                                        ctx_, 0U, base_, worst_at_dest_, {}));
 }
 
 template <direction SearchDir, typename Criteria>
@@ -476,8 +471,8 @@ void gpu_mcraptor<SearchDir, Criteria>::next_start_time() {
   async_byte_fill(s.done_, 0, s.stream_);
   launch(mc_demote_bags_kernel<SearchDir, Criteria>, s.stream_,
          make_impl<SearchDir, Criteria>(s, kDirIdx, transfer_time_settings_,
-                                        allowed_claszes_, ctx_, 0U, base_,
-                                        worst_at_dest_, {}));
+                                        allowed_claszes_, required_filters_,
+                                        ctx_, 0U, base_, worst_at_dest_, {}));
   async_byte_fill(s.station_mark_, 0, s.stream_);
   async_byte_fill(s.prev_station_mark_, 0, s.stream_);
   async_byte_fill(s.route_mark_, 0, s.stream_);
@@ -515,8 +510,8 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
       s.starts_dev_, starts_ | std::views::transform(to_label), s.stream_);
 
   auto r = make_impl<SearchDir, Criteria>(
-      s, kDirIdx, transfer_time_settings_, allowed_claszes_, ctx_, prf_idx_,
-      base_, worst_at_dest_,
+      s, kDirIdx, transfer_time_settings_, allowed_claszes_, required_filters_,
+      ctx_, prf_idx_, base_, worst_at_dest_,
       cuda::std::span<mc_start_label const>{starts_dev, starts_.size()});
 
   // rt: the rt traffic days make rt-updated static transports inactive (the rt
@@ -540,7 +535,7 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
            with_rt_scan);
     launch(mc_begin_transit_phase_kernel<SearchDir, Criteria>, s.stream_, r);
     launch(mc_et_build_route_list_kernel<SearchDir, Criteria>, s.stream_, r);
-    if (is_wheelchair_) {
+    if (required_filters_ != 0U) {
       launch(mc_et_collect_tasks_kernel<SearchDir, Criteria, true>, s.stream_,
              r);
     } else {
@@ -549,24 +544,23 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
     }
     launch(mc_et_run_lookups_kernel<SearchDir, Criteria>, s.stream_, r, k);
     // route and rt scans read round k - 1 and write round k (any order)
-    auto const scans = [&]<bool IsWheelchair>() {
-      launch(mc_loop_routes_kernel<SearchDir, Criteria, IsWheelchair,
+    auto const scans = [&]<bool WithFilters>() {
+      launch(mc_loop_routes_kernel<SearchDir, Criteria, WithFilters,
                                    route_size::kSmall>,
              s.stream_, r, k);
-      launch(mc_loop_routes_kernel<SearchDir, Criteria, IsWheelchair,
+      launch(mc_loop_routes_kernel<SearchDir, Criteria, WithFilters,
                                    route_size::kLarge>,
              s.stream_, r, k);
       launch<kLargeRouteWarps * kWarpSize>(
-          mc_loop_routes_kernel<SearchDir, Criteria, IsWheelchair,
+          mc_loop_routes_kernel<SearchDir, Criteria, WithFilters,
                                 route_size::kHuge>,
           s.stream_, r, k);
       if (with_rt_scan) {
-        launch(
-            mc_update_rt_transports_kernel<SearchDir, Criteria, IsWheelchair>,
-            s.stream_, r, k);
+        launch(mc_update_rt_transports_kernel<SearchDir, Criteria, WithFilters>,
+               s.stream_, r, k);
       }
     };
-    if (is_wheelchair_) {
+    if (required_filters_ != 0U) {
       scans.template operator()<true>();
     } else {
       scans.template operator()<false>();
@@ -643,7 +637,6 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
   auto order = std::vector<std::uint32_t>(n_rec);
   std::iota(begin(order), end(order), 0U);
   std::sort(begin(order), end(order), [&](auto const a, auto const b) {
-    // CPU sort order
     return std::tie(rec_host[a].transfers_, rec_host[a].dest_l_) <
            std::tie(rec_host[b].transfers_, rec_host[b].dest_l_);
   });

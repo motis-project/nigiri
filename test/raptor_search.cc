@@ -349,9 +349,11 @@ pareto_set<routing::journey> raptor_search(timetable const& tt,
                         0_minutes, 0U}},
       .prf_idx_ = profile,
       .allowed_claszes_ = mask,
-      .require_bike_transport_ = require_bikes_allowed,
-      .require_car_transport_ = require_cars_allowed,
-      .no_compulsory_reservation_ = no_compulsory_reservation,
+      .required_filters_ =
+          (require_bikes_allowed ? routing::kBikeSections : 0U) |
+          (require_cars_allowed ? routing::kCarSections : 0U) |
+          (no_compulsory_reservation ? routing::kNoCompulsoryReservationSections
+                                     : 0U),
       .via_stops_ = {}};
   return raptor_search(tt, rtt, std::move(q), search_dir);
 }

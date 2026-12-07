@@ -82,11 +82,7 @@ struct search {
   static constexpr auto const kFwd = (SearchDir == direction::kForward);
   static constexpr auto const kBwd = (SearchDir == direction::kBackward);
 
-  Algo init(clasz_mask_t const allowed_claszes,
-            bool const require_bikes_allowed,
-            bool const require_cars_allowed,
-            bool const no_compulsory_reservation,
-            algo_state_t& algo_state) {
+  Algo init(clasz_mask_t const allowed_claszes, algo_state_t& algo_state) {
     auto span = get_otel_tracer()->StartSpan("search::init");
     auto scope = opentelemetry::trace::Scope{span};
 
@@ -142,10 +138,7 @@ struct search {
                 tt_.internal_interval().from_)
                 .count()},
         allowed_claszes,
-        require_bikes_allowed,
-        require_cars_allowed,
-        q_.prf_idx_ == 2U,
-        no_compulsory_reservation,
+        required_filters(q_),
         q_.transfer_time_settings_,
         q_.prf_idx_,
         mc_context{.avoided_ = q_.avoided_claszes_}};
@@ -170,11 +163,7 @@ struct search {
               return interval<unixtime_t>{start_time, start_time};
             })},
         fastest_direct_{get_fastest_direct(tt_, q_, SearchDir)},
-        algo_{init(q_.allowed_claszes_,
-                   q_.require_bike_transport_,
-                   q_.require_car_transport_,
-                   q_.no_compulsory_reservation_,
-                   algo_state)},
+        algo_{init(q_.allowed_claszes_, algo_state)},
         timeout_(timeout) {
     if constexpr (requires { algo_.set_td_start(q_.td_start_); }) {
       algo_.set_td_start(q_.td_start_);

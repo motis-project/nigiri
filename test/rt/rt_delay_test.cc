@@ -126,8 +126,6 @@ TEST(rt, delay_test) {
       .extend_interval_later_ = false,
       .prf_idx_ = 0,
       .allowed_claszes_ = routing::all_clasz_allowed(),
-      .require_bike_transport_ = false,
-      .require_car_transport_ = false,
       .via_stops_ = {}};
 
   auto const result =

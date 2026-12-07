@@ -10,6 +10,7 @@
 #include "nigiri/footpath.h"
 #include "nigiri/location_match_mode.h"
 #include "nigiri/routing/clasz_mask.h"
+#include "nigiri/routing/filter_mask.h"
 #include "nigiri/routing/limits.h"
 #include "nigiri/routing/transfer_time_settings.h"
 #include "nigiri/td_footpath.h"
@@ -128,9 +129,7 @@ struct query {
   profile_idx_t prf_idx_{0};
   clasz_mask_t allowed_claszes_{all_clasz_allowed()};
   clasz_mask_t avoided_claszes_{to_mask(clasz::kAir)};
-  bool require_bike_transport_{false};
-  bool require_car_transport_{false};
-  bool no_compulsory_reservation_{false};
+  filter_mask_t required_filters_{0U};
   transfer_time_settings transfer_time_settings_{};
   std::vector<via_stop> via_stops_{};
   std::optional<duration_t> fastest_direct_{};
@@ -139,6 +138,11 @@ struct query {
   double fastest_slow_direct_factor_{2.0};
   bool keep_last_ontrip_{false};
 };
+
+inline filter_mask_t required_filters(query const& q) {
+  return q.required_filters_ |
+         (q.prf_idx_ == kWheelchairProfile ? kWheelchairSections : 0U);
+}
 
 }  // namespace nigiri::routing
 

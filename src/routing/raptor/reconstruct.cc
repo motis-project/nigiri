@@ -282,8 +282,8 @@ void reconstruct_journey_with_vias(timetable const& tt,
 
   auto const find_start_in_prev_round =
       [&](unsigned const k, rt::run const& r, stop_idx_t const finish_stop_idx,
-          delta_t, std::array<bool, kNumRouteFlags> const section_flags)
-      -> std::optional<journey::leg> {
+          delta_t,
+          filter_mask_t const section_flags) -> std::optional<journey::leg> {
     auto const fr = rt::frun{tt, rtt, r};
     auto const n_stops =
         kFwd ? finish_stop_idx + 1U : fr.size() - finish_stop_idx;
@@ -332,16 +332,10 @@ void reconstruct_journey_with_vias(timetable const& tt,
         auto const stp = fr[stop_idx];
         auto const l = stp.get_location_idx();
 
-        auto violates_section_flags = false;
-        for (auto f = 0U; f != kNumRouteFlags; ++f) {
-          if (section_flags[f] &&
-              !stp.is_flag_set(static_cast<route_flag>(f),
-                               kFwd ? event_type::kDep : event_type::kArr)) {
-            violates_section_flags = true;
-            break;
-          }
-        }
-        if (violates_section_flags) {
+        if (any_filter(section_flags, [&](route_flag const f) {
+              return !stp.is_flag_set(
+                  f, kFwd ? event_type::kDep : event_type::kArr);
+            })) {
           break;
         }
 
@@ -400,8 +394,7 @@ void reconstruct_journey_with_vias(timetable const& tt,
 
   auto const get_route_transport =
       [&](unsigned const k, delta_t const time, route_idx_t const r,
-          stop_idx_t const stop_idx,
-          std::array<bool, kNumRouteFlags> const section_flags,
+          stop_idx_t const stop_idx, filter_mask_t const section_flags,
           bool const is_td_footpath) -> std::optional<journey::leg> {
     auto const [day, mam] = split_day_mam(base_day_idx, time);
 
@@ -470,26 +463,7 @@ void reconstruct_journey_with_vias(timetable const& tt,
     return std::nullopt;
   };
 
-  // The sections of transport/route i that need checking for the query's
-  // required route flags (flags: [on all sections, on some sections] bits per
-  // i), nullopt if no section has one of them.
-  auto const get_section_flags = [&](auto const& flags, std::uint32_t const i)
-      -> std::optional<std::array<bool, kNumRouteFlags>> {
-    auto section_flags = std::array<bool, kNumRouteFlags>{};
-    for (auto const& [is_required, f] :
-         {std::pair{q.require_bike_transport_, kBikesAllowed},
-          std::pair{q.require_car_transport_, kCarsAllowed},
-          std::pair{is_wheelchair, kWheelchairAccessible},
-          std::pair{q.no_compulsory_reservation_, kReservationNotRequired}}) {
-      if (is_required && !flags[f].test(i * 2U)) {
-        if (!flags[f].test(i * 2U + 1U)) {
-          return std::nullopt;
-        }
-        section_flags[f] = true;
-      }
-    }
-    return section_flags;
-  };
+  auto const required = required_filters(q);
 
   auto const get_transport =
       [&](unsigned const k, location_idx_t const l, delta_t const time,
@@ -505,8 +479,8 @@ void reconstruct_journey_with_vias(timetable const& tt,
         }
 
         auto const section_flags =
-            get_section_flags(rtt->rt_transport_flags_, rt_t.v_);
-        if (!section_flags.has_value()) {
+            get_section_mask(rt_t.v_, required, rtt->rt_transport_flags_);
+        if ((section_flags & kNotAllowed) != 0U) {
           continue;
         }
 
@@ -527,7 +501,7 @@ void reconstruct_journey_with_vias(timetable const& tt,
           }
 
           auto leg =
-              find_start_in_prev_round(k, fr, stop_idx, time, *section_flags);
+              find_start_in_prev_round(k, fr, stop_idx, time, section_flags);
           if (leg.has_value()) {
             return leg;
           }
@@ -540,8 +514,9 @@ void reconstruct_journey_with_vias(timetable const& tt,
         continue;
       }
 
-      auto const section_flags = get_section_flags(tt.route_flags_, r.v_);
-      if (!section_flags.has_value()) {
+      auto const section_flags =
+          get_section_mask(r.v_, required, tt.route_flags_);
+      if ((section_flags & kNotAllowed) != 0U) {
         continue;
       }
 
@@ -556,7 +531,7 @@ void reconstruct_journey_with_vias(timetable const& tt,
         }
 
         auto leg = get_route_transport(k, time, r, static_cast<stop_idx_t>(i),
-                                       *section_flags, is_td_footpath);
+                                       section_flags, is_td_footpath);
         if (leg.has_value()) {
           return leg;
         }

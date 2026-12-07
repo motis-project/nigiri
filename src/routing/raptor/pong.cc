@@ -149,10 +149,7 @@ routing_result pong(timetable const& tt,
                           q.via_stops_,
                           base_day,
                           q.allowed_claszes_,
-                          q.require_bike_transport_,
-                          q.require_car_transport_,
-                          q.prf_idx_ == 2U,
-                          q.no_compulsory_reservation_,
+                          required_filters(q),
                           q.transfer_time_settings_,
                           q.prf_idx_};
 
@@ -194,10 +191,7 @@ routing_result pong(timetable const& tt,
                           q.via_stops_,
                           base_day,
                           q.allowed_claszes_,
-                          q.require_bike_transport_,
-                          q.require_car_transport_,
-                          q.prf_idx_ == 2U,
-                          q.no_compulsory_reservation_,
+                          required_filters(q),
                           q.transfer_time_settings_,
                           q.prf_idx_};
 

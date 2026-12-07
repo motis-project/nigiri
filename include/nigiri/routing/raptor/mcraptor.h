@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <limits>
 #include <span>
 #include <vector>
@@ -15,6 +16,7 @@
 
 #include "nigiri/common/delta_t.h"
 #include "nigiri/routing/clasz_mask.h"
+#include "nigiri/routing/filter_mask.h"
 #include "nigiri/routing/journey.h"
 #include "nigiri/routing/limits.h"
 #include "nigiri/routing/mc_breadcrumb.h"
@@ -237,10 +239,7 @@ struct basic_mcraptor {
       std::vector<via_stop> const& via_stops,
       day_idx_t base,
       clasz_mask_t allowed_claszes,
-      bool require_bike_transport,
-      bool require_car_transport,
-      bool is_wheelchair,
-      bool no_compulsory_reservation,
+      filter_mask_t required_filters,
       transfer_time_settings const&,
       profile_idx_t prf_idx,
       mc_context const& = {});
@@ -292,9 +291,11 @@ private:
   date::sys_days base() const;
 
   bool loop_routes(unsigned k);
-  bool update_route(unsigned k, route_idx_t);
+  bool update_route(unsigned k, route_idx_t, filter_mask_t section_mask);
   bool loop_rt_transports(unsigned k);
-  bool update_rt_transport(unsigned k, rt_transport_idx_t);
+  bool update_rt_transport(unsigned k,
+                           rt_transport_idx_t,
+                           filter_mask_t section_mask);
   // virts: the rt virts of the stops (rt_stop_virts), empty: the stops
   template <typename Stops, typename Ridable, typename Alight, typename Board>
   bool scan_stops(unsigned k,
@@ -344,7 +345,7 @@ private:
                    mc_breadcrumb const&,
                    unsigned round,
                    bool by_route);
-  delta_t transfer_buffer(std::uint64_t l) const;
+  delta_t transfer_time(std::uint64_t l) const;
   location_idx_t base_of(std::uint32_t const l) const {
     return rt::base(tt_, rtt_, location_idx_t{l});
   }
@@ -421,6 +422,7 @@ private:
   clasz_mask_t allowed_claszes_;
   mc_context ctx_;
   bool is_wheelchair_;
+  filter_mask_t required_filters_;
   transfer_time_settings transfer_time_settings_;
   profile_idx_t prf_idx_;
   std::vector<route_label> route_bag_;

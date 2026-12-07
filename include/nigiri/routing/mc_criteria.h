@@ -57,7 +57,7 @@ struct mc_dim {
 };
 
 // ---- non_transit ------------------------------------------------------------
-// Each walk (offset, footpath; not the same-stop transfer buffer) counts its
+// Each walk (offset, footpath; not the same-stop transfer) counts its
 // minutes floored to whole units of kBin; units are summed and saturate at
 // kMax. Per walk, so the sum is order-independent (forward and backward
 // searches agree).

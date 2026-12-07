@@ -6,6 +6,7 @@
 
 #include "nigiri/common/delta_t.h"
 #include "nigiri/routing/clasz_mask.h"
+#include "nigiri/routing/filter_mask.h"
 #include "nigiri/routing/journey.h"
 #include "nigiri/routing/limits.h"
 #include "nigiri/routing/mc_context.h"
@@ -78,10 +79,7 @@ struct gpu_raptor {
       std::vector<via_stop> const& via_stops,
       day_idx_t const base,
       clasz_mask_t const allowed_claszes,
-      bool const require_bike_transport,
-      bool const require_car_transport,
-      bool const is_wheelchair,
-      bool const no_compulsory_reservation_,
+      filter_mask_t const required_filters,
       transfer_time_settings const& tts,
       profile_idx_t const prf_idx,
       mc_context const& = {});
@@ -122,10 +120,7 @@ private:
   day_idx_t base_;
   raptor_stats stats_;
   clasz_mask_t allowed_claszes_;
-  bool require_bike_transport_;
-  bool require_car_transport_;
-  bool is_wheelchair_;
-  bool no_compulsory_reservation_;
+  filter_mask_t required_filters_;  // bike/car/wheelchair/reservation
   transfer_time_settings transfer_time_settings_;
 
   profile_idx_t prf_idx_;

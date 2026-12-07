@@ -89,7 +89,6 @@ raptor_state one_to_all(timetable const& tt,
   auto lb = std::vector<std::uint16_t>(
       rtt == nullptr ? tt.n_locations() : rtt->n_locations(), 0U);
   auto const base = make_base(tt, start_time);
-  auto const is_wheelchair = q.prf_idx_ == kWheelchairProfile;
 
   auto r = raptor<SearchDir, Rt, kVias, search_mode::kOneToAll>{
       tt,
@@ -103,10 +102,7 @@ raptor_state one_to_all(timetable const& tt,
       q.via_stops_,
       base,
       q.allowed_claszes_,
-      q.require_bike_transport_,
-      q.require_car_transport_,
-      is_wheelchair,
-      q.no_compulsory_reservation_,
+      required_filters(q),
       q.transfer_time_settings_,
       q.prf_idx_};
 

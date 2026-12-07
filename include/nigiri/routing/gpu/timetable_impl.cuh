@@ -19,42 +19,35 @@
 #include "nigiri/timetable.h"
 
 namespace nigiri::routing::gpu {
+
 // words a device_bitvec<std::uint32_t> needs to hold n bits
 constexpr std::uint32_t n_bitvec_words(std::uint32_t const n) {
   return n / 32U + 1U;
 }
 
-// The route flag families (route_flag) of the static or the rt timetable on the
-// device, with their filters device-resident (launch-arg size, see
-// device_transport_filters).
 template <typename Key>
-struct device_flags {
+struct device_route_flags_storage {
   using sections_t = vecvec<Key, bool>;
 
-  device_flags(std::array<bitvec, kNumRouteFlags> const& flags,
-               std::array<sections_t, kNumRouteFlags> const& sections) {
+  device_route_flags_storage(
+      std::array<bitvec, kNumRouteFlags> const& flags,
+      std::array<sections_t, kNumRouteFlags> const& sections) {
+    auto f = device_route_flags<Key>{};
     for (auto i = 0U; i != kNumRouteFlags; ++i) {
       flags_[i] = to_device(flags[i].blocks_);
       sections_[i] = device_vecvec<sections_t>{sections[i]};
+      f.flags_[i] = {to_view(flags_[i])};
+      f.per_section_[i] = to_view(sections_[i]);
     }
-    auto const filter = [&](route_flag const f) {
-      return device_transport_filter<Key>{{to_view(flags_[f])},
-                                          to_view(sections_[f])};
-    };
-    auto const f = device_transport_filters<Key>{
-        .bike_ = filter(kBikesAllowed),
-        .car_ = filter(kCarsAllowed),
-        .wheelchair_ = filter(kWheelchairAccessible),
-        .reservation_not_required_ = filter(kReservationNotRequired)};
-    filters_.resize(1);
-    thrust::copy_n(&f, 1, filters_.begin());
+    view_.resize(1);
+    thrust::copy_n(&f, 1, view_.begin());
   }
 
-  device_transport_filters<Key> const* get() const { return ptr(filters_); }
+  device_route_flags<Key> const* get() const { return ptr(view_); }
 
   std::array<thrust::device_vector<std::uint64_t>, kNumRouteFlags> flags_;
   std::array<device_vecvec<sections_t>, kNumRouteFlags> sections_;
-  thrust::device_vector<device_transport_filters<Key>> filters_;
+  thrust::device_vector<device_route_flags<Key>> view_;
 };
 
 struct gpu_timetable::impl {
@@ -124,7 +117,7 @@ struct gpu_timetable::impl {
         .route_traffic_days_ = to_view(route_traffic_days_),
         .transport_route_ = to_view(transport_route_),
         .bitfields_ = to_view(bitfields_),
-        .filters_ = flags_.get(),
+        .route_flags_ = flags_.get(),
         .route_of_stop_ = to_view(route_of_stop_),
         .internal_interval_days_ = internal_interval_days_};
     for (auto p = 0U; p != kNProfiles; ++p) {
@@ -155,7 +148,7 @@ struct gpu_timetable::impl {
   thrust::device_vector<bitfield_idx_t> route_traffic_days_;
   thrust::device_vector<route_idx_t> transport_route_;
   thrust::device_vector<bitfield> bitfields_;
-  device_flags<route_idx_t> flags_;
+  device_route_flags_storage<route_idx_t> flags_;
   thrust::device_vector<route_idx_t> route_of_stop_;
 
   interval<date::sys_days> internal_interval_days_;
@@ -290,7 +283,7 @@ struct gpu_rt_timetable::impl {
         .rt_base_ = to_view(rt_base_),
         .transport_traffic_days_ = to_view(transport_traffic_days_),
         .bitfields_ = to_view(bitfields_),
-        .filters_ = flags_.get(),
+        .rt_transport_flags_ = flags_.get(),
         .td_ = ptr(td_ctx_)};
     return d;
   }
@@ -314,7 +307,7 @@ struct gpu_rt_timetable::impl {
 
   thrust::device_vector<bitfield_idx_t> transport_traffic_days_;
   thrust::device_vector<bitfield> bitfields_;
-  device_flags<rt_transport_idx_t> flags_;
+  device_route_flags_storage<rt_transport_idx_t> flags_;
 
   using td_fp_t = decltype(rtt_t{}.td_footpaths_out_[0]);
   std::array<device_vecvec<td_fp_t>, kNProfiles> td_footpaths_out_;

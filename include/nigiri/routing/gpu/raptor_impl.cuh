@@ -12,6 +12,7 @@
 #include "nigiri/routing/gpu/device_td.cuh"
 #include "nigiri/routing/gpu/device_times.h"
 #include "nigiri/routing/gpu/device_timetable.cuh"
+#include "nigiri/routing/gpu/earliest_transport.cuh"
 #include "nigiri/routing/gpu/journey_pod.h"
 #include "nigiri/routing/gpu/stride.cuh"
 #include "nigiri/routing/gpu/transit_phase.cuh"
@@ -88,7 +89,7 @@ struct raptor_impl {
       // -> 10:00 < 10:05 would get rejected.
       // -> ping journey would not be found in pong
       auto const* const row = bounds_ + (bounds_last_k_ - k) * tt_.n_locations_;
-      auto const transfer_time = tt_.transfer_time(rtt_, l);
+      auto const transfer_time = tt_.get_transfer_time(rtt_, l);
       if (transfer_time == kNoTransferAllowedMinutes) {
         return true;
       }
@@ -328,36 +329,16 @@ struct raptor_impl {
                             : reconstruction_result::kReconstructionFailed;
   }
 
-  // Combines the query's required modes (bike/car/reservation runtime flags +
-  // IsWheelchair compile-time), delegating the 2-bit decode to each filter.
-  // Only called from the WithFilters kernel variants.
-  template <bool IsWheelchair, typename Key>
-  __device__ __forceinline__ bool transport_allowed(
-      device_transport_filters<Key> const& f,
-      std::uint32_t const i,
-      unsigned& section_mask) const {
-    if (require_bike_transport_ &&
-        !f.bike_.allows(i, kBikeSections, section_mask)) {
+  template <bool WithFilters>
+  __device__ __forceinline__ bool wheelchair() const {
+    if constexpr (WithFilters) {
+      return (required_filters_ & kWheelchairSections) != 0U;
+    } else {
       return false;
     }
-    if (require_car_transport_ &&
-        !f.car_.allows(i, kCarSections, section_mask)) {
-      return false;
-    }
-    if constexpr (IsWheelchair) {
-      if (!f.wheelchair_.allows(i, kWheelchairSections, section_mask)) {
-        return false;
-      }
-    }
-    if (no_compulsory_reservation_ &&
-        !f.reservation_not_required_.allows(i, kNoCompulsoryReservationSections,
-                                            section_mask)) {
-      return false;
-    }
-    return true;
   }
 
-  template <bool WithClaszFilter, bool IsWheelchair, bool WithFilters>
+  template <bool WithClaszFilter, bool WithFilters>
   __device__ void loop_routes(unsigned const k) {
     // One warp per route:
     // - lanes cooperate on the route's stops via update_route_warp
@@ -377,16 +358,16 @@ struct raptor_impl {
       }
 
       if constexpr (WithFilters) {
-        auto section_mask = 0U;
-        if (!transport_allowed<IsWheelchair>(*tt_.filters_, i, section_mask)) {
+        auto const section_mask = get_section_mask(to_idx(r), required_filters_,
+                                                   tt_.route_flags_->flags_);
+        if ((section_mask & kNotAllowed) != 0U) {
           reset_et_results(r, lane);
           continue;
         }
         auto const marked =
             section_mask != 0U
-                ? update_route_warp<IsWheelchair, true>(k, r, lane,
-                                                        section_mask)
-                : update_route_warp<IsWheelchair, false>(k, r, lane, 0U);
+                ? update_route_warp<true, true>(k, r, lane, section_mask)
+                : update_route_warp<true, false>(k, r, lane, 0U);
         if (marked && lane == 0U && !*any_marked_) {
           atomicOr(any_marked_, 1U);
         }
@@ -409,7 +390,7 @@ struct raptor_impl {
     }
   }
 
-  template <bool WithClaszFilter, bool IsWheelchair, bool WithFilters>
+  template <bool WithClaszFilter, bool WithFilters>
   __device__ void update_rt_transports(unsigned const k) {
     // one warp per marked rt transport: lanes cooperate over the stop
     // sequence (coalesced stop-time loads; boarding chain = warp prefix-max)
@@ -429,16 +410,16 @@ struct raptor_impl {
             }
 
             if constexpr (WithFilters) {
-              auto section_mask = 0U;
-              if (!transport_allowed<IsWheelchair>(*rtt_.filters_, i,
-                                                   section_mask)) {
+              auto const section_mask = get_section_mask(
+                  i, required_filters_, rtt_.rt_transport_flags_->flags_);
+              if ((section_mask & kNotAllowed) != 0U) {
                 return;
               }
               auto const marked =
                   section_mask != 0U
-                      ? update_rt_transport_warp<IsWheelchair, true>(
+                      ? update_rt_transport_warp<true, true>(
                             k, rt_transport_idx_t{i}, lane, section_mask)
-                      : update_rt_transport_warp<IsWheelchair, false>(
+                      : update_rt_transport_warp<true, false>(
                             k, rt_transport_idx_t{i}, lane, 0U);
               if (marked && lane == 0U && !*any_marked_) {
                 atomicOr(any_marked_, 1U);
@@ -454,12 +435,12 @@ struct raptor_impl {
         });
   }
 
-  template <bool IsWheelchair, bool WithSections>
+  template <bool WithFilters, bool WithSectionFilter>
   __device__ bool update_rt_transport_warp(
       unsigned const k,
       rt_transport_idx_t const rt_t,
       unsigned const lane,
-      [[maybe_unused]] unsigned const section_mask) {
+      [[maybe_unused]] filter_mask_t const section_mask) {
     auto const stop_seq = rtt_.rt_transport_location_seq_[rt_t];
     auto const n = static_cast<unsigned>(stop_seq.size());
     auto local_marked = false;
@@ -480,7 +461,8 @@ struct raptor_impl {
         stop_idx = static_cast<stop_idx_t>(kFwd ? i : n - 1U - i);
         auto const stp = stop{stop_seq[stop_idx]};
         auto const is_dir_last = i + 1U == n;
-        if (!is_dir_last && stp.can_start<SearchDir>(IsWheelchair) &&
+        if (!is_dir_last &&
+            stp.can_start<SearchDir>(wheelchair<WithFilters>()) &&
             prev_station_mark_[to_idx(stp.location_idx())]) {
           auto const dep =
               rtt_.time_at_stop(base_, rt_t, stop_idx,
@@ -490,11 +472,12 @@ struct raptor_impl {
             my_board = static_cast<int>(i);
           }
         }
-        if constexpr (WithSections) {
+        if constexpr (WithSectionFilter) {
           if (i != 0U) {
             auto const sec =
                 static_cast<unsigned>(kFwd ? stop_idx - 1 : stop_idx);
-            kill = rtt_.filters_->section_killed(section_mask, rt_t, sec);
+            kill = section_killed(rt_t, section_mask, sec,
+                                  rtt_.rt_transport_flags_->per_section_);
           }
         }
       }
@@ -502,7 +485,7 @@ struct raptor_impl {
       // Inclusive prefix-max over boardable indices (kill resets the chain).
       auto incl = my_board;
       [[maybe_unused]] auto prefix_contains_kill = 0U;
-      if constexpr (WithSections) {
+      if constexpr (WithSectionFilter) {
         prefix_contains_kill = kill ? 1U : 0U;
         for (auto off = 1U; off < kWarpSize; off <<= 1) {
           auto const prev_incl = __shfl_up_sync(kAllLanes, incl, off);
@@ -527,7 +510,7 @@ struct raptor_impl {
       // Boarding available when entering this stop = chain up to the
       // previous scan index.
       auto board = __shfl_up_sync(kAllLanes, incl, 1);
-      if constexpr (WithSections) {
+      if constexpr (WithSectionFilter) {
         auto prev_prefix_contains_kill =
             __shfl_up_sync(kAllLanes, prefix_contains_kill, 1);
         if (lane == 0U) {
@@ -549,7 +532,7 @@ struct raptor_impl {
       if (i != 0U && i < n && board != kNoBoard &&
           board < static_cast<int>(i)) {
         auto const stp = stop{stop_seq[stop_idx]};
-        if (stp.can_finish<SearchDir>(IsWheelchair)) {
+        if (stp.can_finish<SearchDir>(wheelchair<WithFilters>())) {
           auto const l = stp.location_idx();
           auto const by_transport =
               rtt_.time_at_stop(base_, rt_t, stop_idx,
@@ -571,7 +554,7 @@ struct raptor_impl {
       }
 
       // Carry across chunks.
-      if constexpr (WithSections) {
+      if constexpr (WithSectionFilter) {
         auto const incl_last = __shfl_sync(kAllLanes, incl, kWarpSize - 1U);
         auto const chunk_contains_kill =
             __shfl_sync(kAllLanes, prefix_contains_kill, kWarpSize - 1U);
@@ -731,7 +714,8 @@ struct raptor_impl {
                   best_.update_min(stop, Vias, tmp_time);
                   update_time_at_dest(k, tmp_time);
                 }
-              } else if (auto const transfer_time = tt_.transfer_time(rtt_, l);
+              } else if (auto const transfer_time =
+                             tt_.get_transfer_time(rtt_, l);
                          transfer_time != kNoTransferAllowedMinutes) {
                 relax_fp_target(k, l,
                                 adjusted_transfer_time(transfer_time_settings_,
@@ -833,12 +817,12 @@ struct raptor_impl {
     }
   }
 
-  template <bool IsWheelchair, bool WithSections>
+  template <bool WithFilters, bool WithSectionFilter>
   __device__ bool update_route_warp(
       unsigned const k,
       route_idx_t const r,
       unsigned const lane,
-      [[maybe_unused]] unsigned const section_mask) {
+      [[maybe_unused]] filter_mask_t const section_mask) {
     auto const stop_seq = tt_.route_location_seq_[r];
     auto const n = static_cast<unsigned>(stop_seq.size());
     auto const route_stop_offset = tt_.route_stop_offset(r);
@@ -871,11 +855,12 @@ struct raptor_impl {
           et_result_[route_stop_offset + stop_idx] = kEtInvalid;  // consumed
         }
 
-        if constexpr (WithSections) {
+        if constexpr (WithSectionFilter) {
           if (i != 0U) {
             auto const sec =
                 static_cast<unsigned>(kFwd ? stop_idx - 1 : stop_idx);
-            kill = tt_.filters_->section_killed(section_mask, r, sec);
+            kill = section_killed(r, section_mask, sec,
+                                  tt_.route_flags_->per_section_);
           }
         }
       }
@@ -883,7 +868,7 @@ struct raptor_impl {
       // Inclusive prefix-min over previous keys in the chunk (including this).
       auto incl = my_key;
       [[maybe_unused]] auto prefix_contains_kill = 0U;
-      if constexpr (WithSections) {
+      if constexpr (WithSectionFilter) {
         prefix_contains_kill = kill ? 1U : 0U;
         for (auto off = 1U; off < kWarpSize; off <<= 1) {
           auto const prev_incl = __shfl_up_sync(kAllLanes, incl, off);
@@ -909,7 +894,7 @@ struct raptor_impl {
 
       // Get earliest transport from previous stop.
       auto et = __shfl_up_sync(kAllLanes, incl, 1);
-      if constexpr (WithSections) {
+      if constexpr (WithSectionFilter) {
         auto prev_prefix_contains_kill =
             __shfl_up_sync(kAllLanes, prefix_contains_kill, 1);
         if (lane == 0U) {
@@ -930,11 +915,11 @@ struct raptor_impl {
       auto const et_board_i = static_cast<unsigned>(et & 0xFFFF'FFFFU);
       if (i < n && et != kEtKeyInvalid && et_board_i < i) {
         auto const stp = stop{stop_seq[stop_idx]};
-        if (stp.can_finish<SearchDir>(IsWheelchair)) {
+        if (stp.can_finish<SearchDir>(wheelchair<WithFilters>())) {
           auto const l = stp.location_idx();
           auto const l_idx = to_idx(l);
-          auto const t = tt_.unpack_et<SearchDir>(
-              r, static_cast<packed_trip_t>(et >> 32U), base_);
+          auto const t = unpack_et<SearchDir>(
+              tt_, r, static_cast<packed_trip_t>(et >> 32U), base_);
           auto const by_transport =
               tt_.time_at_stop(base_, r, t, stop_idx,
                                kFwd ? event_type::kArr : event_type::kDep);
@@ -953,7 +938,7 @@ struct raptor_impl {
       }
 
       // Carry across chunks (sections: reset if the chunk contains a kill).
-      if constexpr (WithSections) {
+      if constexpr (WithSectionFilter) {
         auto const incl_last = __shfl_sync(kAllLanes, incl, kWarpSize - 1U);
         auto const chunk_contains_kill =
             __shfl_sync(kAllLanes, prefix_contains_kill, kWarpSize - 1U);
@@ -976,8 +961,8 @@ struct raptor_impl {
                          minutes_after_midnight_t const mam_at_stop) {
     // an event equal to time-at-dest must still be boardable
     // (equal-arrival coverage for the pong)
-    return tt_.get_earliest_transport<SearchDir>(
-        rtt_, r, stop_idx, day_at_stop, mam_at_stop,
+    return gpu::get_earliest_transport<SearchDir>(
+        tt_, rtt_, r, stop_idx, day_at_stop, mam_at_stop,
         [&](day_idx_t const day, auto const mam) {
           return is_better(time_at_dest_.get(k), to_delta(base_, day, mam));
         });
@@ -1015,9 +1000,8 @@ struct raptor_impl {
   }
 
   // et phase 2: the route stops boarding (fwd) / alighting
-  // (bwd) a round-(k-1) arrival; IsWheelchair: kernel-level (see loop_routes),
-  // so can_start constant-folds
-  template <bool IsWheelchair>
+  // (bwd) a round-(k-1) arrival
+  template <bool WithFilters>
   __device__ void et_collect_tasks(unsigned const k) {
     collect_route_stop_tasks<et_task>(
         tt_, route_list_.first(*route_list_count_), et_task_count_,
@@ -1028,7 +1012,7 @@ struct raptor_impl {
           }
           auto const stp = stop{seq[s]};
           auto const l = stp.location_idx();
-          if (!stp.can_start<SearchDir>(IsWheelchair) ||
+          if (!stp.can_start<SearchDir>(wheelchair<WithFilters>()) ||
               !prev_station_mark_[l]) {
             return false;
           }
@@ -1054,7 +1038,7 @@ struct raptor_impl {
       auto const et = get_earliest_transport(k, r, stop_idx, day, mam);
       if (et.is_valid()) {  // else stays invalid (see et_result_)
         et_result_[tt_.route_stop_offset(r) + stop_idx] =
-            tt_.pack_et<SearchDir>(r, et, base_);
+            pack_et<SearchDir>(tt_, r, et, base_);
       }
     }
   }
@@ -1077,9 +1061,7 @@ struct raptor_impl {
   std::uint8_t max_transfers_;
   clasz_mask_t allowed_claszes_;
   profile_idx_t prf_idx_;
-  bool require_bike_transport_;
-  bool require_car_transport_;
-  bool no_compulsory_reservation_;
+  filter_mask_t required_filters_;  // bike/car/wheelchair/reservation
   day_idx_t base_;
   cuda::std::span<std::pair<location_idx_t, unixtime_t> const> starts_;
   device_bitvec<std::uint64_t const> is_dest_;

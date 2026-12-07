@@ -168,8 +168,7 @@ routing_result raptor_search(
                        q.extend_interval_later_);
     span->SetAttribute("nigiri.query.prf_idx", q.prf_idx_);
     span->SetAttribute("nigiri.query.allowed_classes", q.allowed_claszes_);
-    span->SetAttribute("nigiri.query.require_bike_transport",
-                       q.require_bike_transport_);
+    span->SetAttribute("nigiri.query.required_filters", q.required_filters_);
     span->SetAttribute("nigiri.query.transfer_time_settings.default",
                        q.transfer_time_settings_.default_);
     span->SetAttribute("nigiri.query.via_stops_count", q.via_stops_.size());
