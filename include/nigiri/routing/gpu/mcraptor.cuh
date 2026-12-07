@@ -1,10 +1,5 @@
 #pragma once
 
-// gpu_mcraptor<SearchDir, Criteria> (gpu/mcraptor.h): its state, kernels and
-// members on top of the device engine (gpu/mcraptor_impl.cuh). Each criteria
-// set is instantiated in its own src/routing/gpu/criteria/<set>.cu
-// (NIGIRI_GPU_MCRAPTOR_INSTANTIATE), so the sets compile in parallel.
-
 #include "nigiri/routing/gpu/mcraptor.h"
 
 #include <algorithm>
@@ -43,21 +38,24 @@ struct gpu_mcraptor_state::impl {
     utl::verify(boardings <= (1U << board_ref::kFirstBits),
                 "gpu mcraptor: {} boardings exceed the board ref", boardings);
     cudaStreamCreate(&stream_);
-    // resize() zero-fills: only the 0xFF fills are explicit
 
     auto const n_locations = tt_.n_locations_;
+
     bags_.resize(static_cast<std::size_t>(n_locations) * kBagInlineSize);
     async_byte_fill(bags_, 0xFF, stream_);
-    // chained blocks: the pool scales with the labels, not a worst-case row
+
     bag_pool_cap_ = limits.bag_pool_blocks_.value_or(
         std::clamp(n_locations / 2U, kBagPoolMin, kBagPoolMax));
     bag_pool_.resize(static_cast<std::size_t>(bag_pool_cap_) *
                      kBagPoolBlockSize);
     async_byte_fill(bag_pool_, 0xFF, stream_);
-    bag_chain_next_.resize(bag_pool_cap_);  // free blocks link to kNoIdx
-    async_byte_fill(bag_chain_next_, 0xFF, stream_);
+
+    bag_chain_next_.resize(bag_pool_cap_);
+    async_byte_fill(bag_chain_next_, 0xFF /* kNoIdx */, stream_);
+
     bag_chain_head_.resize(n_locations);
-    async_byte_fill(bag_chain_head_, 0xFF, stream_);
+    async_byte_fill(bag_chain_head_, 0xFF /* kNoIdx */, stream_);
+
     bag_locks_.resize(n_locations);
     bag_n_slots_.resize(n_locations);
     for (auto d = 0U; d != 2U; ++d) {
@@ -65,6 +63,7 @@ struct gpu_mcraptor_state::impl {
       dest_best_key_[d].resize(kMaxTransfers + 2U);
       dest_best_total_[d].resize(kMaxTransfers + 2U);
       dest_lock_[d].resize(1U);
+      lb_dev_[d].ensure(n_locations, stream_);
     }
 
     auto const arena_cap =
@@ -88,20 +87,25 @@ struct gpu_mcraptor_state::impl {
     large_routes_.resize(tt_.n_routes_);
     large_route_count_.resize(1U);
     huge_route_count_.resize(1U);
+
     auto const n_route_stops = tt_.route_of_stop_.data_.size();
-    // tasks and their boardings per round, not per route stop: a round only
-    // looks up the boardable stops of its marked routes (see board_ref)
     et_task_list_.resize(std::min<std::size_t>(
         n_route_stops, limits.et_tasks_.value_or(kEtTaskMax)));
+
     et_task_count_.resize(1U);
+    board_used_size_.resize(1U);
+    any_marked_.resize(1U);
+    done_.resize(1U);
+    counters_.resize(kNCounters);
+
     board_ref_.resize(n_route_stops);
     auto const n_boardings =
         std::min<std::size_t>(n_route_stops * kSmallRouteBagSize, boardings);
     board_trips_.resize(n_boardings);
     board_parents_.resize(n_boardings);
     board_criteria_.resize(n_boardings);
-    board_used_size_.resize(1U);
-    // the pairwise scan: a buffer per resident warp (the grids are resident)
+
+    // a buffer per resident warp (the grids are resident)
     auto device = 0;
     auto n_sms = 0;
     auto sm_threads = 0;
@@ -111,20 +115,16 @@ struct gpu_mcraptor_state::impl {
                            device);
     pairwise_.resize(static_cast<std::size_t>(n_sms * sm_threads) / kWarpSize *
                      kPairwiseBufferSize);
-    any_marked_.resize(1U);
-    done_.resize(1U);
-    counters_.resize(kNCounters);
   }
 
-  // Work still queued on the stream (e.g. the selective clears at the end of
-  // a query) would otherwise run on the buffers the members free below.
   ~impl() {
+    // finish work before cudaFree() in member dtors
     cudaStreamSynchronize(stream_);
     cudaStreamDestroy(stream_);
   }
 
-  // per query: the rt timetable may be absent or have grown
   void resize_rt(unsigned const n_rt_transports) {
+    // per query: the rt timetable may be absent or have grown
     rt_transport_mark_.ensure(n_bitvec_words(n_rt_transports), stream_);
   }
 
@@ -141,8 +141,8 @@ struct gpu_mcraptor_state::impl {
     is_dest_pin_[dir].upload(is_dest_[dir], is_dest.blocks_, stream_);
     dist_to_dest_pin_[dir].upload(dist_to_dest_dev_[dir], dist_to_dest,
                                   stream_);
-    if (lb.empty()) {  // no lower bounds supplied: inert zeros
-      lb_dev_[dir].ensure(tt_.n_locations_, stream_);
+
+    if (lb.empty()) {
       async_byte_fill(lb_dev_[dir], 0, stream_);
     } else {
       lb_pin_[dir].upload(lb_dev_[dir], lb, stream_);
@@ -177,18 +177,20 @@ struct gpu_mcraptor_state::impl {
   thrust::device_vector<std::uint32_t> large_routes_;
   thrust::device_vector<std::uint32_t> large_route_count_;
   thrust::device_vector<std::uint32_t> huge_route_count_;
+
   thrust::device_vector<route_stop_idx_t> et_task_list_;
   thrust::device_vector<std::uint32_t> et_task_count_;
+
   thrust::device_vector<board_ref> board_ref_;
   thrust::device_vector<packed_trip_t> board_trips_;
   thrust::device_vector<breadcrumb_idx_t> board_parents_;
   thrust::device_vector<stored_criteria_t> board_criteria_;
   thrust::device_vector<pairwise_boarding> pairwise_;
+
   thrust::device_vector<std::uint32_t> board_used_size_;
   thrust::device_vector<std::uint32_t> any_marked_;
   thrust::device_vector<std::uint32_t> done_;
   pinned_host_buffer<std::uint32_t> done_pin_;
-  // indexed by kCounterOverflow, kCounterBreadcrumbs, kCounterBagPool
   thrust::device_vector<std::uint32_t> counters_;
 
   device_buffer<std::uint64_t> is_dest_[2];
@@ -214,9 +216,6 @@ struct gpu_mcraptor_state::impl {
 };
 
 // ---- kernels ----------------------------------------------------------------
-// Every kernel after the init returns once done_ is set (the host resets it
-// where a kernel sequence starts); the host checks it after each round to skip
-// the remaining rounds' launches (as gpu raptor).
 
 template <direction SearchDir, typename Criteria>
 __global__ void mc_init_arrivals_kernel(mcraptor_impl<SearchDir, Criteria> r) {
@@ -278,7 +277,6 @@ __global__ void mc_loop_routes_kernel(mcraptor_impl<SearchDir, Criteria> r,
   }
 }
 
-// only launched when the query carries rt transports (see execute)
 template <direction SearchDir, typename Criteria, bool WithFilters>
 __global__ void mc_update_rt_transports_kernel(
     mcraptor_impl<SearchDir, Criteria> r, unsigned const k) {
@@ -529,7 +527,7 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
       static_cast<std::uint32_t>(std::min(max_transfers, kMaxTransfers) + 2U);
 
   // === ROUTING KERNELS ===
-  async_byte_fill(s.done_, 0, s.stream_);  // this execute's convergence
+  async_byte_fill(s.done_, 0, s.stream_);
   launch(mc_init_arrivals_kernel<SearchDir, Criteria>, s.stream_, r);
   for (auto k = 1U; k != end_k; ++k) {
     launch(mc_mark_routes_kernel<SearchDir, Criteria>, s.stream_, r,
@@ -544,7 +542,6 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
              r);
     }
     launch(mc_et_run_lookups_kernel<SearchDir, Criteria>, s.stream_, r, k);
-    // route and rt scans read round k - 1 and write round k (any order)
     auto const scans = [&]<bool WithFilters>() {
       launch(mc_loop_routes_kernel<SearchDir, Criteria, WithFilters,
                                    route_size::kSmall>,
@@ -598,9 +595,6 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
   auto* const rec_out_dev = s.rec_out_.ensure(total, s.stream_);
   auto* const rec_count_dev = s.rec_count_.ensure(1U, s.stream_);
 
-  // The kernel packs the journeys at the front. The count is not known yet:
-  // copy it together with the first kNSpeculativeJourneyCopy journeys
-  // (usually all of them), so one sync suffices.
   auto const n_speculative = std::min(total, kNSpeculativeJourneyCopy);
   async_byte_fill(s.rec_count_, 0, s.stream_);
   {
