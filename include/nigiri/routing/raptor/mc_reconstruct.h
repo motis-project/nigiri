@@ -15,11 +15,7 @@ namespace nigiri::routing {
 struct query;
 struct journey;
 
-// Shared by the CPU and the GPU McRAPTOR.
-
-// The transit legs and footpaths behind a destination label; `chain`: its
-// breadcrumbs back to the start. The offset legs follow in
-// mc_reconstruct_offsets().
+// label chain to journey's transit + transfer legs
 void mc_add_legs(timetable const&,
                  rt_timetable const*,
                  direction search_dir,
@@ -29,7 +25,7 @@ void mc_add_legs(timetable const&,
                  std::span<mc_breadcrumb const> chain,
                  journey&);
 
-// offset legs and the start footpath around the transit legs
+// offset legs and the start footpaths
 void mc_reconstruct_offsets(timetable const&,
                             rt_timetable const*,
                             direction search_dir,
