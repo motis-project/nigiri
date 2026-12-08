@@ -240,9 +240,7 @@ struct raptor {
       std::uint8_t const max_transfers,
       std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
       pareto_set<journey>& results) {
-    auto const end_k = std::min<unsigned>(
-        std::min(max_transfers, kMaxTransfers) + 2U + start_round_,
-        kMaxTransfers + 2U);
+    auto const end_k = max_transfers + 2U + start_round_;
 
     for (auto k = 0U; k != time_at_dest_.size(); ++k) {
       time_at_dest_[k] =

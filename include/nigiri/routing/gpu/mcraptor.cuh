@@ -557,8 +557,7 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
   auto const with_rt_scan = rt_active && r.rtt_.n_rt_transports_ != 0U;
   r.start_time_ = unix_to_delta(base(), start_time);
 
-  auto const end_k =
-      static_cast<std::uint32_t>(std::min(max_transfers, kMaxTransfers) + 2U);
+  auto const end_k = max_transfers + 2U;
 
   // BM-RAPTOR pruning (see mcraptor_impl::bound_prunes)
   if (bounds_ != nullptr) {

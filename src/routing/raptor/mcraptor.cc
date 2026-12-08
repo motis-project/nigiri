@@ -176,7 +176,7 @@ void basic_mcraptor<SearchDir, Criteria>::execute(
     std::uint8_t const max_transfers,
     std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
     pareto_set<journey>& results) {
-  auto const end_k = std::min(max_transfers, kMaxTransfers) + 2U;
+  auto const end_k = max_transfers + 2U;
   cur_budget_ = end_k - 1U;
 
   auto const worst = kFwd ? std::ranges::max(worst_time_at_dest)

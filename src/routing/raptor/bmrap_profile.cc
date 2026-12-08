@@ -466,8 +466,7 @@ routing_result bmrap_profile(
   auto ms_realize = clk::duration{};
   auto fwd_bounds = bmrap_bounds{};
   auto bounds = bmrap_bounds{};
-  auto const budget_cap = static_cast<std::uint8_t>(
-      std::min<unsigned>(q.max_transfers_ + 1U, kMaxTransfers + 1U));
+  auto const budget_cap = static_cast<std::uint8_t>(q.max_transfers_ + 1U);
 
   auto starts = std::vector<start>{};
   auto const seed_fwd = [&](auto& algo, unixtime_t const t) {

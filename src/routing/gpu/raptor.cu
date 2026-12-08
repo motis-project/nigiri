@@ -605,9 +605,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   }
 
   // staggered runs (as raptor::execute()): round k in slot k + start_round_
-  auto const end_k = static_cast<std::uint32_t>(
-      std::min(std::min(max_transfers, kMaxTransfers) + 2U + start_round_,
-               static_cast<unsigned>(kMaxTransfers) + 2U));
+  auto const end_k = max_transfers + 2U + start_round_;
 
   // === ROUTING KERNELS ===
   auto d_worst_time_at_dest = cuda::std::array<delta_t, kMaxTransfers + 2U>{};

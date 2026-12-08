@@ -116,9 +116,8 @@ raptor_state one_to_all(timetable const& tt,
 }
 
 template <direction SearchDir>
-raptor_state one_to_all(timetable const& tt,
-                        rt_timetable const* rtt,
-                        query const& q) {
+raptor_state one_to_all(timetable const& tt, rt_timetable const* rtt, query q) {
+  q.sanitize(tt);
   if (rtt == nullptr) {
     return one_to_all<SearchDir, false>(tt, rtt, q);
   } else {
@@ -178,9 +177,9 @@ void for_each_one_to_all_round_time(
 
 template raptor_state one_to_all<direction::kForward>(timetable const&,
                                                       rt_timetable const*,
-                                                      query const&);
+                                                      query);
 template raptor_state one_to_all<direction::kBackward>(timetable const&,
                                                        rt_timetable const*,
-                                                       query const&);
+                                                       query);
 
 }  // namespace nigiri::routing

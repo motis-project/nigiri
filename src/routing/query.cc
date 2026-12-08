@@ -1,5 +1,7 @@
 #include "nigiri/routing/query.h"
 
+#include <algorithm>
+
 #include "utl/verify.h"
 
 #include "nigiri/for_each_meta.h"
@@ -54,6 +56,7 @@ query& query::sanitize(timetable const& tt) {
   if (max_travel_time_.count() < 0 || max_travel_time_ > kMaxTravelTime) {
     max_travel_time_ = kMaxTravelTime;
   }
+  max_transfers_ = std::min(max_transfers_, kMaxTransfers);
   sanitize_via_stops(tt, *this);
   utl::verify(via_stops_.size() <= kMaxVias,
               "too many via stops: {}, limit: {}", via_stops_.size(), kMaxVias);

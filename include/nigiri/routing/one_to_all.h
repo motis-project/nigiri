@@ -20,9 +20,7 @@ struct fastest_offset {
 };
 
 template <direction SearchDir>
-raptor_state one_to_all(timetable const& tt,
-                        rt_timetable const* rtt,
-                        query const& q);
+raptor_state one_to_all(timetable const& tt, rt_timetable const* rtt, query q);
 
 fastest_offset get_fastest_one_to_all_offsets(timetable const& tt,
                                               raptor_state const& state,
