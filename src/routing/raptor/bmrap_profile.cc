@@ -9,6 +9,7 @@
 #include "utl/erase_if.h"
 #include "utl/helpers/algorithm.h"
 #include "utl/verify.h"
+#include "utl/visit.h"
 
 #include "nigiri/routing/dijkstra.h"
 #include "nigiri/routing/direct.h"
@@ -42,15 +43,11 @@ struct stopwatch {
   clk::time_point t_{clk::now()};
 };
 
-// 2-criteria engine of ping, pong and the pruning searches (kOneToAll:
-// compute_bounds() has no destinations; the GPU raptor lacks the mode and
-// serves unchanged)
-template <direction SearchDir,
-          bool Rt,
-          typename AlgoState,
-          search_mode Mode = search_mode::kOneToOne>
+// 2-criteria engine of ping, pong and the pruning searches (compute_bounds()
+// has no destinations: its round times are the one-to-all ones)
+template <direction SearchDir, bool Rt, typename AlgoState>
 struct scalar_algo {
-  using type = raptor<SearchDir, Rt, kVias, Mode>;
+  using type = raptor<SearchDir, Rt, kVias, search_mode::kOneToOne>;
 };
 
 // engine and state of the mc phases
@@ -61,8 +58,8 @@ struct mc_algo {
 };
 
 #if defined(NIGIRI_CUDA)
-template <direction SearchDir, bool Rt, search_mode Mode>
-struct scalar_algo<SearchDir, Rt, gpu::gpu_raptor_state, Mode> {
+template <direction SearchDir, bool Rt>
+struct scalar_algo<SearchDir, Rt, gpu::gpu_raptor_state> {
   using type = gpu::gpu_raptor<SearchDir, false>;
 };
 
@@ -197,11 +194,16 @@ void add_anchor(std::vector<anchor>& anchors, anchor const& a) {
 // A window's anchor set is truncated at its far end t: A(J) of a departure
 // near it would depend on the window size. The anchors past the boundary that
 // can be A(J) are the (arrival, trips) front of a ping from the boundary,
-// re-anchored by a pong.
+// re-anchored by a pong. The destinations are bmrap_profile()'s (the GPU
+// engines read them from the state, as uploaded there).
 template <direction SearchDir, bool Rt, typename AlgoState>
 void close_anchor_profile(timetable const& tt,
                           rt_timetable const* rtt,
                           query const& q,
+                          bitvec& fwd_is_dest,
+                          std::vector<std::uint16_t> const& fwd_dist,
+                          bitvec& bwd_is_dest,
+                          std::vector<std::uint16_t> const& bwd_dist,
                           unixtime_t const t,
                           AlgoState& state,
                           std::vector<anchor>& anchors) {
@@ -210,15 +212,7 @@ void close_anchor_profile(timetable const& tt,
   auto const base = base_day_of(tt, t);
   auto qf = q;
   qf.flip_dir();
-  auto fwd_is_dest = bitvec{};
-  auto fwd_dist = std::vector<std::uint16_t>{};
-  collect_destinations(tt, rtt, q.destination_, q.dest_match_mode_, fwd_is_dest,
-                       fwd_dist);
-  auto bwd_is_dest = bitvec{};
-  auto bwd_dist = std::vector<std::uint16_t>{};
-  collect_destinations(tt, rtt, qf.destination_, qf.dest_match_mode_,
-                       bwd_is_dest, bwd_dist);
-  auto const lb = std::vector<std::uint16_t>(n_search_locations(tt, rtt), 0U);
+  auto const lb = std::vector<std::uint16_t>{};  // no lower bounds
   auto ping = make_engine<typename scalar_algo<SearchDir, Rt, AlgoState>::type>(
       tt, rtt, state, q, base, fwd_is_dest, fwd_dist, q.td_dest_, lb);
   auto pong =
@@ -340,9 +334,8 @@ bmrap_bounds compute_bounds(timetable const& tt,
   auto const dist_to_dest = std::vector<std::uint16_t>{};
   auto const td_dist_to_dest =
       hash_map<location_idx_t, std::vector<td_offset>>{};
-  auto const lb = std::vector<std::uint16_t>(n_search_locations(tt, rtt), 0U);
-  auto r = make_engine<typename scalar_algo<kPruneDir, Rt, AlgoState,
-                                            search_mode::kOneToAll>::type>(
+  auto const lb = std::vector<std::uint16_t>{};  // no lower bounds
+  auto r = make_engine<typename scalar_algo<kPruneDir, Rt, AlgoState>::type>(
       tt, rtt, state, q, base, is_dest, dist_to_dest, td_dist_to_dest, lb);
   r.set_bounds(reach);
 
@@ -411,11 +404,9 @@ routing_result bmrap_profile(
     return routing::is_better<SearchDir>(a, b);
   };
   auto const fastest_direct = get_fastest_direct(tt, q, SearchDir);
-  auto const search_interval = std::visit(
-      utl::overloaded{
-          [](interval<unixtime_t> const i) { return i; },
-          [](unixtime_t const t) { return interval<unixtime_t>{t, t}; }},
-      q.start_time_);
+  auto const search_interval = utl::visit(
+      q.start_time_, [](interval<unixtime_t> const i) { return i; },
+      [](unixtime_t const t) { return interval<unixtime_t>{t, t}; });
   auto const base_day =
       base_day_of(tt, search_interval.from_ +
                           ((search_interval.to_ - search_interval.from_) / 2));
@@ -524,11 +515,22 @@ routing_result bmrap_profile(
       add_anchor<SearchDir>(all_anchors,
                             {j.start_time_, j.dest_time_, trips(j)});
     }
+  }
+
+  // GPU: the engines below read the query from the state (the mc ones too),
+  // after the range search, which uploads its own
+  if constexpr (requires { &AlgoState::upload_query; }) {
+    r_state.upload_query(SearchDir, fwd_is_dest, fwd_dist, q.td_dest_, lb);
+    r_state.upload_query(flip(SearchDir), bwd_is_dest, bwd_dist, qf.td_dest_,
+                         no_lb);
+  }
+
+  if (!aligned) {
     // a windowed anchor set is truncated at its far end
     if (!all_anchors.empty()) {
       close_anchor_profile<SearchDir, Rt>(
-          tt, rtt, q, kFwd ? scan_interval.to_ : scan_interval.from_, r_state,
-          all_anchors);
+          tt, rtt, q, fwd_is_dest, fwd_dist, bwd_is_dest, bwd_dist,
+          kFwd ? scan_interval.to_ : scan_interval.from_, r_state, all_anchors);
     }
     sw.lap(ms_range);
   }
@@ -538,57 +540,7 @@ routing_result bmrap_profile(
   auto const end_time =
       kFwd ? scan_interval.to_ : scan_interval.from_ - duration_t{1};
 
-  // ---- 5b. REALIZE ----
-  // The mc pong's legs are the latest connections (no slack at any transfer).
-  // Forward queries rerun each departure forward, guided by the mc pong's
-  // labels (take_guide()), and splice in the earliest connections; for arriveBy
-  // the mc pong runs forward and already has them. Guided searches keep only
-  // the labels that join one of the other direction's labels into one of the
-  // targets. Complete as long as the mc phases project with a zero lower bound
-  // (they are bounded): destination pruning then never cuts a label that can
-  // still complete to a target.
   auto realized = std::vector<journey>{};
-  auto n_realized = std::uint64_t{0U};
-  auto n_unrealized = std::uint64_t{0U};
-  auto const realize = [&](unixtime_t const arr,
-                           pareto_set<journey> const& pong_results) {
-    auto deps = std::vector<unixtime_t>{};
-    for (auto const& j : pong_results) {
-      if (j.start_time_ == arr && !j.error_ &&
-          utl::find(deps, j.dest_time_) == end(deps)) {
-        deps.push_back(j.dest_time_);
-      }
-    }
-    for (auto const d : deps) {
-      auto targets = std::vector<journey const*>{};
-      auto max_tr = std::uint8_t{0U};
-      for (auto const& j : pong_results) {
-        if (j.start_time_ == arr && !j.error_ && j.dest_time_ == d) {
-          targets.push_back(&j);
-          max_tr = std::max(max_tr, j.transfers_);
-        }
-      }
-      auto fwd = pareto_set<journey>{};
-      mc_ping.set_guide(targets);
-      run_mc_ping(d, max_tr, arr + kDir, fwd);
-      mc_ping.set_guide({});
-      for (auto& f : fwd) {
-        if (!f.is_reconstructed_ && !f.error_) {
-          try {
-            mc_ping.reconstruct(q, f);
-          } catch (std::exception const& e) {
-            f.error_ = true;
-            log(log_lvl::error, "bmrap_profile", "realize failed: {}",
-                e.what());
-          }
-        }
-        if (!f.error_ && f.is_reconstructed_) {
-          realized.emplace_back(f);
-        }
-      }
-    }
-  };
-
   auto anchors = std::vector<anchor>{};
   auto max_trips = std::uint8_t{0U};
   auto budget = std::uint8_t{0U};
@@ -608,7 +560,7 @@ routing_result bmrap_profile(
         return false;
       }
       if (!include_too_slow && !(j.travel_time() < fastest_direct &&
-                                 j.travel_time() < q.max_travel_time_)) {
+                                 j.travel_time() <= q.max_travel_time_)) {
         return false;
       }
       return !utl::any_of(s_state.results_, [&](journey const& o) {
@@ -623,10 +575,13 @@ routing_result bmrap_profile(
   };
 
   // stepping past the far end grows the window: aligned only
+  auto const lookahead_end = kFwd ? search_interval.from_ + kMaxLookAhead
+                                  : search_interval.to_ - kMaxLookAhead;
   while ((is_better(start_time, end_time) ||
           (aligned && n_results(true) + n_results(false) <
                           2 * static_cast<int>(q.min_connection_count_))) &&
          tt.external_interval().contains(start_time) &&
+         is_better(start_time, lookahead_end) &&
          !(timeout && (clk::now() - t0) >= *timeout)) {
     // The anchors (and phases 1-3) only go stale once the step passes the
     // earliest anchor departure; steps in between skip them.
@@ -829,7 +784,52 @@ routing_result bmrap_profile(
           if constexpr (kFwd) {
             mc_pong.take_guide();
             sw.lap(ms_mc_pong);
-            realize(arr, step_results);
+
+            // ---- 5b. REALIZE ----
+            // The mc pong's legs are the latest connections (no slack at any
+            // transfer). Forward queries rerun each departure forward, guided
+            // by the mc pong's labels (take_guide()), and splice in the
+            // earliest connections; for arriveBy the mc pong runs forward and
+            // already has them. Guided searches keep only the labels that join
+            // one of the other direction's labels into one of the targets.
+            // Complete as long as the mc phases project with a zero lower bound
+            // (they are bounded): destination pruning then never cuts a label
+            // that can still complete to a target.
+            auto deps = std::vector<unixtime_t>{};
+            for (auto const& j : step_results) {
+              if (j.start_time_ == arr && !j.error_ &&
+                  utl::find(deps, j.dest_time_) == end(deps)) {
+                deps.push_back(j.dest_time_);
+              }
+            }
+            for (auto const d : deps) {
+              auto ping_targets = std::vector<journey const*>{};
+              auto max_tr = std::uint8_t{0U};
+              for (auto const& j : step_results) {
+                if (j.start_time_ == arr && !j.error_ && j.dest_time_ == d) {
+                  ping_targets.push_back(&j);
+                  max_tr = std::max(max_tr, j.transfers_);
+                }
+              }
+              auto fwd = pareto_set<journey>{};
+              mc_ping.set_guide(ping_targets);
+              run_mc_ping(d, max_tr, arr + kDir, fwd);
+              mc_ping.set_guide({});
+              for (auto& f : fwd) {
+                if (!f.is_reconstructed_ && !f.error_) {
+                  try {
+                    mc_ping.reconstruct(q, f);
+                  } catch (std::exception const& e) {
+                    f.error_ = true;
+                    log(log_lvl::error, "bmrap_profile", "realize failed: {}",
+                        e.what());
+                  }
+                }
+                if (!f.error_ && f.is_reconstructed_) {
+                  realized.emplace_back(f);
+                }
+              }
+            }
             sw.lap(ms_realize);
           }
         });
@@ -861,10 +861,8 @@ routing_result bmrap_profile(
       consider(d);
     }
     auto const next = loosest_dep.value_or(start_time) + kDir;
-    if (!is_better(start_time, next)) {
-      throw utl::fail("no bmrapp progress: start_time={}, next={}", start_time,
-                      next);
-    }
+    utl::verify(is_better(start_time, next),
+                "no bmrapp progress: start_time={}, next={}", start_time, next);
     start_time = next;
   }
   // opposed, the range search fixed the window
@@ -883,21 +881,11 @@ routing_result bmrap_profile(
     std::swap(x.start_time_, x.dest_time_);
   }
 
-  // legs reconstructed on qf have mirrored special stations (unlike the
-  // realized ones spliced in below)
-  auto const swap_special = [](location_idx_t const l) {
-    switch (to_idx(l)) {
-      case to_idx(get_special_station(special_station::kStart)):
-        return get_special_station(special_station::kEnd);
-      case to_idx(get_special_station(special_station::kEnd)):
-        return get_special_station(special_station::kStart);
-      default: return l;
-    }
-  };
+  // legs reconstructed on qf (unlike the realized ones spliced in below)
   for (auto& j : s_state.results_) {
     if (!j.legs_.empty()) {
-      j.legs_.front().from_ = swap_special(j.legs_.front().from_);
-      j.legs_.back().to_ = swap_special(j.legs_.back().to_);
+      j.legs_.front().from_ = flip_special_station(j.legs_.front().from_);
+      j.legs_.back().to_ = flip_special_station(j.legs_.back().to_);
     }
   }
 
@@ -910,6 +898,8 @@ routing_result bmrap_profile(
     return drop;
   });
 
+  auto n_realized = std::uint64_t{0U};
+  auto n_unrealized = std::uint64_t{0U};
   if constexpr (kFwd) {
     for (auto& x : s_state.results_) {
       auto const it = utl::find_if(realized, [&](journey const& f) {
@@ -926,12 +916,7 @@ routing_result bmrap_profile(
   }
 
   enrich_with_slow_direct<SearchDir>(tt, rtt, q, scanned, s_state.results_);
-  utl::sort(s_state.results_, [](journey const& a, journey const& b) {
-    return std::tuple{a.start_time_, a.transfers_, a.dest_time_,
-                      a.non_transit_minutes_} <
-           std::tuple{b.start_time_, b.transfers_, b.dest_time_,
-                      b.non_transit_minutes_};
-  });
+  utl::sort(s_state.results_, result_order);
 
   auto const ms = [](auto const d) {
     return static_cast<std::uint64_t>(
@@ -995,6 +980,14 @@ routing_result bmrap_profile_search(
   // A fixed start time has no profile to restrict (and no window to scan):
   // the mcraptor Pareto set of that departure.
   if (std::holds_alternative<unixtime_t>(q.start_time_)) {
+#if defined(NIGIRI_CUDA)
+    if constexpr (std::is_same_v<AlgoState, gpu::gpu_raptor_state>) {
+      if (auto* const mc = algo_state.mc_state(); gpu_mc && mc != nullptr) {
+        return raptor_search<Criteria>(tt, rtt, s_state, *mc, std::move(q),
+                                       search_dir, timeout);
+      }
+    }
+#endif
     return raptor_search<Criteria>(tt, rtt, s_state, mc_state, std::move(q),
                                    search_dir, timeout);
   }
@@ -1012,11 +1005,11 @@ routing_result bmrap_profile_search(
                       : go.template operator()<direction::kBackward, true>());
   };
 #if defined(NIGIRI_CUDA)
-  // the device mc state is a large allocation that can fail: the CPU mc phases
-  // then
   if constexpr (std::is_same_v<AlgoState, gpu::gpu_raptor_state>) {
-    if (auto* const mc = gpu_mc ? algo_state.try_mc_state() : nullptr;
-        mc != nullptr) {
+    auto* const mc = algo_state.mc_state();
+    utl::verify(mc != nullptr,
+                "bmrap: GPU state without BM-RAPTOR (gpu_mcraptor_limits)");
+    if (gpu_mc) {
       return run.template operator()<true>(*mc);
     }
   }

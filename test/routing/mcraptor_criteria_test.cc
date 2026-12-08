@@ -24,6 +24,7 @@
 #include "nigiri/timetable.h"
 
 #if defined(NIGIRI_CUDA)
+#include "nigiri/routing/gpu/mcraptor.h"
 #include "nigiri/routing/gpu/raptor.h"
 #endif
 
@@ -401,7 +402,7 @@ void expect_bmrapp(query const& q,
         gpu::make_gpu_rtt(test_tt(), *rtt);
   }
   auto const gtt = gpu::gpu_timetable{test_tt()};
-  auto gs = gpu::gpu_raptor_state{gtt};
+  auto gs = gpu::gpu_raptor_state{gtt, gpu::gpu_mcraptor_limits{}};
   check(*bmrap_profile_search<Criteria>(test_tt(), rtt, ss, gs, ms, q, dir)
              .journeys_,
         "gpu bmrapp");

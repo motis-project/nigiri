@@ -390,8 +390,9 @@ private:
     return !is_better_or_eq(t, bm_bounds_->at(bm_bounds_->budget_ - k, l));
   }
 
+  // no lower bounds (BM-RAPTOR bounds instead, or lb_ empty): 0 / reachable
   std::uint16_t get_lb(std::uint32_t const i) const {
-    if (bm_bounds_ != nullptr) {
+    if (bm_bounds_ != nullptr || lb_.empty()) {
       return 0U;
     }
     if constexpr (kUseLowerBounds) {
@@ -403,7 +404,7 @@ private:
   }
 
   bool lb_reachable(std::uint32_t const i) const {
-    if (bm_bounds_ != nullptr) {
+    if (bm_bounds_ != nullptr || lb_.empty()) {
       return true;
     }
     if constexpr (kUseLowerBounds) {

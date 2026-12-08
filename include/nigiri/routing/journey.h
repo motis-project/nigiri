@@ -162,4 +162,14 @@ struct journey {
   bool is_reconstructed_{false};
 };
 
+// the order of a search's results (the journey itself breaks ties)
+inline bool result_order(journey const& a, journey const& b) {
+  return std::tie(a.start_time_, a.transfers_, a.dest_time_,
+                  a.non_transit_minutes_, a.uses_avoided_mode_,
+                  a.mode_switches_, a) <  //
+         std::tie(b.start_time_, b.transfers_, b.dest_time_,
+                  b.non_transit_minutes_, b.uses_avoided_mode_,
+                  b.mode_switches_, b);
+}
+
 }  // namespace nigiri::routing

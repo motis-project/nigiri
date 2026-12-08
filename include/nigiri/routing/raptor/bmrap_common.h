@@ -64,7 +64,7 @@ anchor const* anchor_of(std::vector<anchor> const& anchors,
                         unsigned const trips) {
   anchor const* best = nullptr;
   for (auto const& a : anchors) {
-    if (a.trips_ > trips || is_better<SearchDir>(a.anchored_, anchored)) {
+    if (is_better<SearchDir>(a.anchored_, anchored) || a.trips_ > trips) {
       continue;
     }
     if (best == nullptr || is_better<SearchDir>(a.found_, best->found_) ||
@@ -75,7 +75,9 @@ anchor const* anchor_of(std::vector<anchor> const& anchors,
   return best;
 }
 
-// J_R: an anchor, or within A(J)'s trip budget and deadline
+// J_R: an anchor, or within the trip budget and deadline of one of J_A(J) =
+// the anchors on the front of the search from J's departure (each its own A
+// for its trips: what that search finds) arriving no later than A(J)
 template <direction SearchDir>
 bool outside_restriction(std::vector<anchor> const& anchors,
                          unixtime_t const anchored,
@@ -88,9 +90,23 @@ bool outside_restriction(std::vector<anchor> const& anchors,
     return false;
   }
   auto const* const a = anchor_of<SearchDir>(anchors, anchored, trips);
-  return a == nullptr ||
-         trips > trip_budget(a->trips_, std::uint8_t{kMaxTransfers + 1U}) ||
-         is_better<SearchDir>(anchor_deadline(*a), found);
+  return a == nullptr || utl::none_of(anchors, [&](anchor const& o) {
+           // Condition (2')
+           auto const in_anchors_of_j =
+               anchor_of<SearchDir>(anchors, anchored, o.trips_) == &o &&
+               !is_better<SearchDir>(a->found_, o.found_);
+
+           // Condition (3)
+           auto const is_part_of_restricted_pareto_set =
+               trips <=
+                   trip_budget(o.trips_, std::uint8_t{kMaxTransfers + 1U}) &&
+               !is_better<SearchDir>(anchor_deadline(o), found);
+
+           // J^R := { J | exists J' in J^A(J):
+           //              |J| <= |J'| + sigma_tr  and
+           //              arr(J) <= arr(J') + sigma_arr }
+           return in_anchors_of_j && is_part_of_restricted_pareto_set;
+         });
 }
 
 // tau_dep^<-(v, i): the paper's reverse search per anchor from its deadline,

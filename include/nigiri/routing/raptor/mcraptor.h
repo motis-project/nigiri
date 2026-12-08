@@ -405,7 +405,7 @@ private:
 
   // bounded, bound_prunes() is the tighter cutoff
   std::uint16_t effective_lb(std::uint32_t const l_idx) const {
-    return bounds_ == nullptr ? lb_[l_idx] : std::uint16_t{0U};
+    return bounds_ != nullptr || lb_.empty() ? std::uint16_t{0U} : lb_[l_idx];
   }
 
   struct dest_entry {

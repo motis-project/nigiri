@@ -577,7 +577,7 @@ struct mcraptor_impl {
     mark_from_locations(station_mark_, tt_.location_routes_, route_mark_,
                         any_marked_,
                         [&](unsigned const l, route_idx_t const r) {
-                          auto const l_lb = q_.lb_[location_idx_t{l}];
+                          auto const l_lb = lb(location_idx_t{l});
                           return l_lb != kUnreachable && may_board(r, l_lb);
                         });
   }
@@ -679,6 +679,11 @@ struct mcraptor_impl {
                                             get_transfer_time(l)));
   }
 
+  // no lower bounds (empty): 0
+  __device__ __forceinline__ std::uint16_t lb(location_idx_t const l) const {
+    return q_.lb_.empty() ? std::uint16_t{0U} : q_.lb_[l];
+  }
+
   __device__ __forceinline__ bool is_intermodal_dest() const {
     return !q_.dist_to_dest_.empty();
   }
@@ -689,16 +694,16 @@ struct mcraptor_impl {
                          criteria_bits_t const carried,
                          clasz const cl,
                          mc_breadcrumb bc) {
-    auto const lb = q_.lb_[l];
+    auto const l_lb = lb(l);
     auto const ride_key = to_key(by_transport);
     auto const worst_key = to_key(worst_at_dest_);
-    if (ride_key >= worst_key || lb == kUnreachable ||
-        ride_key + lb >= worst_key) {
+    if (ride_key >= worst_key || l_lb == kUnreachable ||
+        ride_key + l_lb >= worst_key) {
       return false;  // Dominated by worst at dest or dest unreachable.
     }
 
     auto const criteria = Criteria::after_ride(carried, cl, ctx_);
-    if (dest_dominates(k, ride_key + lb, criteria) ||
+    if (dest_dominates(k, ride_key + l_lb, criteria) ||
         bound_prunes(k, l, by_transport) ||
         !guide_feasible(l, k, by_transport, criteria)) {
       return false;  // dominated by the dest bag, or bounds / guide prune it
@@ -921,7 +926,7 @@ struct mcraptor_impl {
                         route_bag<K>& bag) {
     auto const stop_seq = tt_.route_location_seq_[r];
     auto const l = stop{stop_seq[stop_idx]}.location_idx();
-    auto const l_lb = q_.lb_[l];
+    auto const l_lb = lb(l);
 
     auto const is_transfer_banned = no_transfer(l);
 
@@ -1030,7 +1035,7 @@ struct mcraptor_impl {
           auto const stp = stop{seq[s]};
           auto const l = stp.location_idx();
           return stp.can_start<SearchDir>(wheelchair<WithFilters>()) &&
-                 prev_station_mark_[l] && q_.lb_[l] != kUnreachable;
+                 prev_station_mark_[l] && lb(l) != kUnreachable;
         },
         // store_task: write to global task list
         // collect_route_stop_tasks bumps et_task_count_ to reserve pos
@@ -1487,7 +1492,7 @@ struct mcraptor_impl {
     auto const stop_seq = rtt_.rt_transport_location_seq_[rt_t];
     auto const stp = stop{stop_seq[stop_idx]};
     auto const l = stp.location_idx();
-    auto const l_lb = q_.lb_[l];
+    auto const l_lb = lb(l);
     if (p + 1U == n || !stp.can_start<SearchDir>(wheelchair<WithFilters>()) ||
         !prev_station_mark_[l] || l_lb == kUnreachable) {
       return true;
@@ -1600,7 +1605,7 @@ struct mcraptor_impl {
     }
     auto const fp_arr = clamp(te_arr + dir(dur));
     auto const fp_key = to_key(fp_arr);
-    auto const target_lb = q_.lb_[target];
+    auto const target_lb = lb(target);
     auto const worst_key = to_key(worst_at_dest_);
     if (fp_key >= worst_key || target_lb == kUnreachable ||
         fp_key + target_lb >= worst_key) {

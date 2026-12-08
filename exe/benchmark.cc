@@ -16,8 +16,8 @@
 
 #include "utl/erase_if.h"
 #include "utl/helpers/algorithm.h"
-#include "utl/overloaded.h"
 #include "utl/verify.h"
+#include "utl/visit.h"
 
 #include "nigiri/logging.h"
 #include "nigiri/qa/qa.h"
@@ -182,73 +182,71 @@ std::vector<std::string> leg_problems(timetable const& tt,
              tt.locations_.ids_[l.from_].view(), l.dep_time_);
       }
     }
-    std::visit(
-        utl::overloaded{
-            [&](journey::run_enter_exit const& ree) {
-              auto fr = rt::frun{tt, nullptr, ree.r_};
-              fr.stop_range_ = ree.stop_range_;
-              auto const first = fr[0];
-              auto const last =
-                  fr[static_cast<stop_idx_t>(fr.stop_range_.size() - 1U)];
-              if (tt.base(first.get_location_idx()) != l.from_ ||
-                  tt.base(last.get_location_idx()) != l.to_ ||
-                  first.time(event_type::kDep) != l.dep_time_ ||
-                  last.time(event_type::kArr) != l.arr_time_) {
-                fail("ride {} not as in the timetable", i);
-              }
-              if (!first.in_allowed() || !last.out_allowed()) {
-                fail("ride {} boards or alights where it may not", i);
-              }
-              if (prev_ride_end.has_value() &&
-                  prev_ride_end->first == l.from_ && !rule_at(l.from_) &&
-                  l.dep_time_ - prev_ride_end->second < transfer(l.from_)) {
-                fail("ride {}: transfer at {} shorter than {}", i,
-                     tt.locations_.ids_[l.from_].view(), transfer(l.from_));
-              }
-              prev_ride_end = {l.to_, l.arr_time_};
-              auto const c = tt.route_clasz_[tt.transport_route_[fr.t_.t_idx_]];
-              avoided |= is_allowed(q.avoided_claszes_, c);
-              auto const g = routing::mode_switches_dim::group(c);
-              switches = std::min(
-                  switches + (group != routing::mode_switches_dim::kNoGroup &&
-                                      group != g
-                                  ? 1U
-                                  : 0U),
-                  routing::mode_switches_dim::kMaxSwitches);
-              group = g;
-              ++n_rides;
-            },
-            [&](footpath const& fp) {
-              if (l.from_ == l.to_) {
-                return;  // a same-stop transfer: no walk
-              }
-              if (rule_at(l.from_) || rule_at(l.to_)) {
-                rule_walk = true;
-                return;
-              }
-              auto const fps =
-                  tt.locations_.footpaths_out_[q.prf_idx_][l.from_];
-              auto const it = utl::find_if(
-                  fps, [&](footpath const& x) { return x.target() == l.to_; });
-              auto const need =
-                  it == end(fps)
-                      ? fp.duration()
-                      : duration_t{adjusted_transfer_time(
-                            q.transfer_time_settings_, it->duration().count())};
-              if (it == end(fps) || l.arr_time_ - l.dep_time_ < need) {
-                fail("footpath {} {} -> {} not in the timetable or too short",
-                     i, tt.locations_.ids_[l.from_].view(),
-                     tt.locations_.ids_[l.to_].view());
-              }
-              units = routing::non_transit_dim::add(
-                  units, static_cast<std::uint32_t>(
-                             (l.arr_time_ - l.dep_time_).count()));
-            },
-            [&](offset const& o) {
-              units = routing::non_transit_dim::add(
-                  units, static_cast<std::uint32_t>(o.duration().count()));
-            }},
-        l.uses_);
+    utl::visit(
+        l.uses_,
+        [&](journey::run_enter_exit const& ree) {
+          auto fr = rt::frun{tt, nullptr, ree.r_};
+          fr.stop_range_ = ree.stop_range_;
+          auto const first = fr[0];
+          auto const last =
+              fr[static_cast<stop_idx_t>(fr.stop_range_.size() - 1U)];
+          if (tt.base(first.get_location_idx()) != l.from_ ||
+              tt.base(last.get_location_idx()) != l.to_ ||
+              first.time(event_type::kDep) != l.dep_time_ ||
+              last.time(event_type::kArr) != l.arr_time_) {
+            fail("ride {} not as in the timetable", i);
+          }
+          if (!first.in_allowed() || !last.out_allowed()) {
+            fail("ride {} boards or alights where it may not", i);
+          }
+          if (prev_ride_end.has_value() && prev_ride_end->first == l.from_ &&
+              !rule_at(l.from_) &&
+              l.dep_time_ - prev_ride_end->second < transfer(l.from_)) {
+            fail("ride {}: transfer at {} shorter than {}", i,
+                 tt.locations_.ids_[l.from_].view(), transfer(l.from_));
+          }
+          prev_ride_end = {l.to_, l.arr_time_};
+          auto const c = tt.route_clasz_[tt.transport_route_[fr.t_.t_idx_]];
+          avoided |= is_allowed(q.avoided_claszes_, c);
+          auto const g = routing::mode_switches_dim::group(c);
+          switches = std::min(
+              switches +
+                  (group != routing::mode_switches_dim::kNoGroup && group != g
+                       ? 1U
+                       : 0U),
+              routing::mode_switches_dim::kMaxSwitches);
+          group = g;
+          ++n_rides;
+        },
+        [&](footpath const& fp) {
+          if (l.from_ == l.to_) {
+            return;  // a same-stop transfer: no walk
+          }
+          if (rule_at(l.from_) || rule_at(l.to_)) {
+            rule_walk = true;
+            return;
+          }
+          auto const fps = tt.locations_.footpaths_out_[q.prf_idx_][l.from_];
+          auto const it = utl::find_if(
+              fps, [&](footpath const& x) { return x.target() == l.to_; });
+          auto const need =
+              it == end(fps)
+                  ? fp.duration()
+                  : duration_t{adjusted_transfer_time(q.transfer_time_settings_,
+                                                      it->duration().count())};
+          if (it == end(fps) || l.arr_time_ - l.dep_time_ < need) {
+            fail("footpath {} {} -> {} not in the timetable or too short", i,
+                 tt.locations_.ids_[l.from_].view(),
+                 tt.locations_.ids_[l.to_].view());
+          }
+          units = routing::non_transit_dim::add(
+              units,
+              static_cast<std::uint32_t>((l.arr_time_ - l.dep_time_).count()));
+        },
+        [&](offset const& o) {
+          units = routing::non_transit_dim::add(
+              units, static_cast<std::uint32_t>(o.duration().count()));
+        });
   }
   if (n_rides != 0U && j.transfers_ != n_rides - 1U) {
     fail("transfers {} with {} rides", j.transfers_, n_rides);
@@ -621,6 +619,10 @@ std::uint64_t compare_bmrapp(
   return mismatches;
 }
 
+// --warmup: each state runs one query before the measurement (serially: perf
+// only, a correctness check can skip it)
+auto warmup = true;
+
 // one worker thread per state, pulling queries from a shared counter
 template <typename WorkerState, typename SearchFn>
 std::vector<double> run_load(
@@ -628,8 +630,10 @@ std::vector<double> run_load(
     std::string const& tag,
     std::vector<WorkerState*> const& states,
     SearchFn search_one) {
-  for (auto* s : states) {
-    search_one(*s, queries.back().q_, queries.size() - 1U);
+  if (warmup) {
+    for (auto* s : states) {
+      search_one(*s, queries.back().q_, queries.size() - 1U);
+    }
   }
 
   auto next = std::atomic<std::size_t>{0};
@@ -732,11 +736,10 @@ void dump_stats(
     return t.time_since_epoch().count();
   };
   for (auto i = 0U; i != queries.size(); ++i) {
-    auto const window = std::visit(
-        utl::overloaded{
-            [](interval<unixtime_t> const x) { return x; },
-            [](unixtime_t const t) { return interval<unixtime_t>{t, t}; }},
-        queries[i].q_.start_time_);
+    auto const window = utl::visit(
+        queries[i].q_.start_time_,
+        [](interval<unixtime_t> const x) { return x; },
+        [](unixtime_t const t) { return interval<unixtime_t>{t, t}; });
     auto line = fmt::format(
         R"({{"cell":"{}","i":{},"ms":{:.1f},"n":{},"q":[{},{}],"itv":[{},{}])",
         tag, i, out.latencies_[i], out.res_[i].size(), minutes(window.from_),
@@ -968,6 +971,9 @@ int main(int argc, char* argv[]) {
        "destination location for random queries")  //
       ("stats_path", bpo::value(&stats_path),
        "write per-query latency, interval and algo stats as JSON lines")  //
+      ("warmup", bpo::value(&warmup)->default_value(warmup),
+       "run each state once before measuring (perf only: skip it for "
+       "correctness checks)")  //
       ("qa_path,q", bpo::value(&qa_path),
        "path to write the journey criteria to for qa");
   bpo::variables_map vm;
@@ -1290,7 +1296,7 @@ int main(int argc, char* argv[]) {
                                 "gpu", gpu_states_v, *gpu_tt, mc_limits);
                           })
                     : run.template operator()<routing::gpu::gpu_raptor_state>(
-                          "gpu", gpu_states_v, *gpu_tt, mc_limits));
+                          "gpu", gpu_states_v, *gpu_tt));
           }
 #endif
         } catch (std::exception const& e) {

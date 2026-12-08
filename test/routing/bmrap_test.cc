@@ -659,10 +659,11 @@ TEST(bmrap, finds_departures_beyond_fastest_direct) {
             bmrapp<routing::mc_criteria<>>(f, q, direction::kForward).js_);
 }
 
-// The restriction references A(J) alone: the earliest-arriving anchor
-// available at J with at most J's trips. Default slack: deadline = departure +
-// travel + clamp(travel / 2, 20 min, 180 min).
-TEST(bmrap, restriction_uses_only_a_of_j) {
+// The restriction references J_A(J): the anchors the search from J's departure
+// finds arriving no later than A(J), the earliest-arriving available anchor
+// with at most J's trips. Default slack: deadline = departure + travel +
+// clamp(travel / 2, 20 min, 180 min).
+TEST(bmrap, restriction_uses_anchors_up_to_a_of_j) {
   using routing::anchor;
   using routing::outside_restriction;
   auto const at = [](int const h, int const m) {
@@ -679,8 +680,10 @@ TEST(bmrap, restriction_uses_only_a_of_j) {
                                                     2U);
   };
   EXPECT_FALSE(outside(at(11, 20))) << "within A(J)'s deadline";
-  EXPECT_TRUE(outside(at(11, 22)))
-      << "past A(J)'s deadline: the other anchors have more trips than J";
+  EXPECT_FALSE(outside(at(11, 22)))
+      << "past A(J)'s deadline, within the one of an anchor arriving before";
+  EXPECT_TRUE(outside(at(11, 30)))
+      << "the anchor arriving after A(J) is not in J_A(J)";
 }
 
 // A(J) on a tie in arrival is the anchor with the fewest trips - the one a
@@ -698,13 +701,42 @@ TEST(bmrap, restriction_ties_take_fewest_trips) {
       {at(10, 20), at(11, 0), 3U},  // budget 4, deadline 11:20
   };
   for (auto i = 0; i != 2; ++i) {
+    EXPECT_EQ(1U,
+              routing::anchor_of<direction::kForward>(anchors, at(9, 50), 3U)
+                  ->trips_);
     EXPECT_TRUE(outside_restriction<direction::kForward>(anchors, at(9, 50),
-                                                         at(11, 10), 3U));
+                                                         at(11, 10), 3U))
+        << "over A(J)'s trip budget; the 3-trip anchor ties A(J)'s arrival, so "
+           "the search from 9:50 does not find it (not in J_A(J))";
     EXPECT_FALSE(outside_restriction<direction::kForward>(anchors, at(10, 10),
                                                           at(11, 10), 3U))
         << "departing after the 1-trip anchor, the 3-trip one is A(J)";
     std::reverse(begin(anchors), end(anchors));
   }
+}
+
+// J_A(J) holds only the anchors the search from J's departure finds (each its
+// own A for its trips), arriving no later than A(J): S (more trips, earlier)
+// counts, R (not on that front: S arrives earlier with fewer trips) does not.
+TEST(bmrap, restriction_uses_the_front_of_j) {
+  using routing::anchor;
+  using routing::outside_restriction;
+  auto const at = [](int const h, int const m) {
+    return unixtime_t{sys_days{2024_y / June / 19}} + std::chrono::hours{h} +
+           std::chrono::minutes{m};
+  };
+  auto const anchors = std::vector<anchor>{
+      {at(10, 30), at(11, 0), 1U},  // A1 = A(J) for J's 2 trips, deadline 11:20
+      {at(10, 0), at(10, 55), 3U},  // S, on the front, deadline 11:23
+      {at(10, 5), at(10, 58), 4U},  // R, not on the front, deadline 11:25
+  };
+  auto const outside = [&](int const h, int const m) {
+    return outside_restriction<direction::kForward>(anchors, at(10, 0),
+                                                    at(h, m), 2U);
+  };
+  EXPECT_FALSE(outside(11, 15)) << "within A1's deadline";
+  EXPECT_FALSE(outside(11, 22)) << "past A1's deadline, within S's";
+  EXPECT_TRUE(outside(11, 24)) << "only within R's deadline: R does not count";
 }
 
 // get_fastest_direct() scales the footpath distance by fastest_direct_factor_
@@ -1349,21 +1381,15 @@ TEST(bmrap, guided_realization_survives_ties) {
 #if defined(NIGIRI_CUDA)
       // the device copies of the mc ping and mc pong labels (take_guide())
       auto const gtt = routing::gpu::gpu_timetable{tt};
-      auto gs = routing::gpu::gpu_raptor_state{gtt};
+      auto gs = routing::gpu::gpu_raptor_state{
+          gtt, routing::gpu::gpu_mcraptor_limits{}};
       check(gs, "gpu");
-      // a copy past its capacity fails the search (motis then answers with
-      // plain raptor) instead of running unguided or losing journeys; the mc
-      // ping's copy guides the mc pong in both directions
+      // a copy past its capacity runs the guided search unguided (complete,
+      // only slower) instead of losing journeys; the mc ping's copy guides
+      // the mc pong in both directions
       auto small = routing::gpu::gpu_raptor_state{
           gtt, routing::gpu::gpu_mcraptor_limits{.guide_labels_ = 1U}};
-      try {
-        check(small, "gpu, guide capacity 1");
-        ADD_FAILURE() << c.name_ << ": no guide overflow";
-      } catch (std::exception const& e) {
-        EXPECT_NE(std::string_view{e.what()}.find("guide"),
-                  std::string_view::npos)
-            << e.what();
-      }
+      check(small, "gpu, guide capacity 1");
 #endif
     }
   }
@@ -1482,7 +1508,8 @@ run_result bmrapp_gpu(fixture const& f,
                       bool const gpu_mc = true) {
   auto ss = routing::search_state{};
   auto gtt = routing::gpu::gpu_timetable{f.tt_};
-  auto as = routing::gpu::gpu_raptor_state{gtt};
+  auto as =
+      routing::gpu::gpu_raptor_state{gtt, routing::gpu::gpu_mcraptor_limits{}};
   auto ms = routing::mcraptor_state{};
   auto const r = routing::bmrap_profile_search<Criteria>(
       f.tt_, nullptr, ss, as, ms, std::move(q), dir, std::nullopt, gpu_mc);
@@ -1513,13 +1540,7 @@ void expect_gpu_matches_cpu(direction const dir) {
 
 }  // namespace
 
-#define SKIP_WITHOUT_GPU()              \
-  if (!routing::gpu::gpu_available()) { \
-    GTEST_SKIP() << "no CUDA device";   \
-  }
-
 TEST(bmrap, gpu_mcraptor_matches_cpu) {
-  SKIP_WITHOUT_GPU();
   auto const f = fixture{};
   for (auto const dir : kDirs) {
     auto const q = f.make_query(dir);
@@ -1532,7 +1553,6 @@ TEST(bmrap, gpu_mcraptor_matches_cpu) {
 // Every phase on the device; arriveBy exercises the other, direction-indexed
 // half of the GPU state.
 TEST(bmrap, gpu_matches_cpu) {
-  SKIP_WITHOUT_GPU();
   for (auto const dir : kDirs) {
     expect_gpu_matches_cpu<routing::mc_criteria<>>(dir);
     expect_gpu_matches_cpu<routing::non_transit_criteria>(dir);
@@ -1545,7 +1565,6 @@ TEST(bmrap, gpu_matches_cpu) {
 // The multicriteria phases on the device or on the CPU (the fallback without
 // a device mc state): the journeys must not change.
 TEST(bmrap, gpu_mc_matches_cpu_mc) {
-  SKIP_WITHOUT_GPU();
   auto const f = fixture{};
   auto const q = f.make_query();
   EXPECT_EQ(
@@ -1562,7 +1581,6 @@ TEST(bmrap, gpu_mc_matches_cpu_mc) {
 // The four (arriveBy x extension side) cases on the device, the mc phases on
 // the CPU and on the device.
 TEST(bmrap, gpu_extension_cases_match_cpu) {
-  SKIP_WITHOUT_GPU();
   auto const f = fixture{};
   for (auto const& c : all_extend_cases()) {
     auto const q = extend_query(f, c);
@@ -1576,7 +1594,6 @@ TEST(bmrap, gpu_extension_cases_match_cpu) {
   }
 }
 
-#undef SKIP_WITHOUT_GPU
 #endif
 
 // ---------------------------------------------------------------------------
@@ -1728,15 +1745,13 @@ void expect_tts_consistent(fixture const& f,
       << tag << ": the setting does not do what the fixture expects";
 
 #if defined(NIGIRI_CUDA)
-  if (routing::gpu::gpu_available()) {
-    for (auto const gpu_mc : {false, true}) {
-      auto const g = bmrapp_gpu<Criteria>(f, q, dir, gpu_mc);
-      EXPECT_EQ(r.js_, g.js_) << tag << ", gpu_mc=" << gpu_mc;
-      EXPECT_EQ(0U, g.stats_.at("bmrapp_unrealized"))
-          << tag << ", gpu_mc=" << gpu_mc;
-    }
-    EXPECT_EQ(plain, run_gpu_raptor(f, settled, dir)) << tag << ", gpu raptor";
+  for (auto const gpu_mc : {false, true}) {
+    auto const g = bmrapp_gpu<Criteria>(f, q, dir, gpu_mc);
+    EXPECT_EQ(r.js_, g.js_) << tag << ", gpu_mc=" << gpu_mc;
+    EXPECT_EQ(0U, g.stats_.at("bmrapp_unrealized"))
+        << tag << ", gpu_mc=" << gpu_mc;
   }
+  EXPECT_EQ(plain, run_gpu_raptor(f, settled, dir)) << tag << ", gpu raptor";
 #endif
 }
 

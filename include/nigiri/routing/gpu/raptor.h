@@ -34,9 +34,6 @@ inline bool is_gpu_supported(query const& q,
                              rtt->n_rt_locations() <= kRtLocationCapacity));
 }
 
-// a usable CUDA device (a CUDA build may run without a driver)
-bool gpu_available();
-
 struct gpu_timetable {
   explicit gpu_timetable(timetable const&);
   ~gpu_timetable();
@@ -58,18 +55,28 @@ std::unique_ptr<void, void (*)(void*)> make_gpu_rtt(timetable const&,
                                                     rt_timetable const&);
 
 struct gpu_mcraptor_state;
+struct device_query;
 struct gpu_mcraptor_limits;
 
 struct gpu_raptor_state {
   explicit gpu_raptor_state(gpu_timetable const&);
-  // mc: capacities of the device mc state (try_mc_state())
+  // BM-RAPTOR: also allocates its bound matrices and the device mc state
+  // (capacities: mc) here, never later
   gpu_raptor_state(gpu_timetable const&, gpu_mcraptor_limits const& mc);
   ~gpu_raptor_state();
 
-  // The device state of BM-RAPTOR's mc phases, built on first use and kept
-  // (too expensive per query); borrows this state's scratch and stream.
-  // nullptr if the allocation failed (a failure is remembered).
-  gpu_mcraptor_state* try_mc_state();
+  // the device state of BM-RAPTOR's mc phases (borrows this state's scratch
+  // and stream), nullptr if constructed without gpu_mcraptor_limits
+  gpu_mcraptor_state* mc_state();
+
+  // The engines read their direction's query from the state (a borrowed mc
+  // state from the same slots): whoever builds them uploads it.
+  void upload_query(
+      direction,
+      bitvec const& is_dest,
+      std::vector<std::uint16_t> const& dist_to_dest,
+      hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest,
+      std::vector<std::uint16_t> const& lb);
 
   struct impl;
   std::unique_ptr<impl> impl_;
@@ -152,11 +159,8 @@ private:
   gpu_rt_timetable const* gpu_rtt_;
   std::uint32_t n_locations_;
   gpu_raptor_state& state_;
-  // kept to re-upload the query when another engine of this direction used
-  // the state in between
+  device_query const& query_;
   bitvec const& is_dest_;
-  std::vector<std::uint16_t> const* dist_to_dest_;
-  hash_map<location_idx_t, std::vector<td_offset>> const* td_dist_to_dest_;
   day_idx_t base_;
   raptor_stats stats_;
   clasz_mask_t allowed_claszes_;

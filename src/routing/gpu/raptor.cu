@@ -93,9 +93,6 @@ struct gpu_raptor_state::impl {
     bounds_dev_.ensure(
         static_cast<std::size_t>(tt_.n_locations_) * (kMaxTransfers + 2U),
         stream_);
-
-    // is_dest + dist_to_dest differ between ping vs pong -> query_[dir],
-    // uploaded by the gpu_raptor ctor
   }
 
   // Work still queued on the stream (e.g. the selective clears at the end of
@@ -112,24 +109,9 @@ struct gpu_raptor_state::impl {
     rt_transport_mark_.ensure(n_bitvec_words(n_rt_transports), stream_);
   }
 
-  void upload_query(
-      unsigned const dir /* fwd=0 bwd=1 -> ping/pong can coexist */,
-      void const* owner,
-      nigiri::bitvec const& is_dest,
-      std::vector<std::uint16_t> const& dist_to_dest,
-      hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest) {
-    q_owner_[dir] = owner;
-    query_[dir].upload_async(is_dest, dist_to_dest, td_dist_to_dest, {},
-                             stream_);
-  }
-
   gpu_timetable const* gtt_;
-  std::unique_ptr<gpu_mcraptor_state> mc_state_;  // see try_mc_state()
-  bool mc_state_failed_{false};  // do not retry a failed allocation
-  gpu_mcraptor_limits mc_limits_;
+  std::unique_ptr<gpu_mcraptor_state> mc_state_;  // see mc_state()
 
-  // which gpu_raptor last uploaded into each direction slot
-  void const* q_owner_[2]{nullptr, nullptr};
   thrust::device_vector<std::uint32_t> any_marked_;
   thrust::device_vector<std::uint32_t> done_;
   pinned_host_buffer<std::uint32_t> done_pin_;
@@ -148,9 +130,9 @@ struct gpu_raptor_state::impl {
   std::uint32_t round_touched_stride_{0U};
   bool has_reusable_round_times_{false};
 
-  // per-direction query data: [0]=fwd, [1]=bwd (ping/pong interleave on the
-  // shared state, each direction uploads its slot once in the ctor)
+  // per-direction query data: [0]=fwd, [1]=bwd (gpu_raptor_state::upload_query)
   device_query query_[2];
+  device_query no_dest_;  // engines without destinations (bmrap's bounds)
 
   pinned_host_buffer<std::pair<location_idx_t, unixtime_t>> starts_;
   device_buffer<std::pair<location_idx_t, unixtime_t>> starts_dev_;
@@ -177,19 +159,6 @@ struct gpu_raptor_state::impl {
   thrust::device_vector<delta_t> reach_out_[2];
   std::uint64_t reach_tag_[2]{0U, 0U};
 
-  // Sized for any trip budget, before the mc state takes the rest of the
-  // device (a growth later failed mid-query). Idempotent; per slot, so a slot
-  // a failed attempt left short is retried (and fails as out of memory).
-  static constexpr auto kBmrapRows = std::size_t{kMaxTransfers} + 2U;
-  void reserve_bmrap() {
-    auto const n = static_cast<std::size_t>(tt_.n_locations_) * kBmrapRows;
-    for (auto& r : reach_out_) {
-      if (r.size() != n) {
-        r.resize(n);
-      }
-    }
-  }
-
   // WithBounds: PONG's round/via lower-bound pruning matrix,
   // n_locations x (kMaxTransfers + 2) (raptor::fill_bounds())
   device_buffer<delta_t> bounds_dev_;
@@ -198,37 +167,41 @@ struct gpu_raptor_state::impl {
 };
 
 gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt)
-    : gpu_raptor_state{gtt, gpu_mcraptor_limits{}} {}
+    : impl_{std::make_unique<impl>(gtt)} {}
 
 gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt,
                                    gpu_mcraptor_limits const& mc)
-    : impl_{std::make_unique<impl>(gtt)} {
-  impl_->mc_limits_ = mc;
+    : gpu_raptor_state{gtt} {
+  // the bound matrices (any trip budget) first: the mc state takes the rest
+  auto& s = *impl_;
+  for (auto& r : s.reach_out_) {
+    r.resize(static_cast<std::size_t>(s.tt_.n_locations_) *
+             (kMaxTransfers + 2U));
+  }
+  s.mc_state_ = std::make_unique<gpu_mcraptor_state>(
+      gtt, mc,
+      gpu_mcraptor_scratch{
+          .et_result_ = thrust::raw_pointer_cast(s.et_result_.data()),
+          .et_task_list_ = reinterpret_cast<std::uint32_t*>(
+              thrust::raw_pointer_cast(s.et_task_list_.data())),
+          .stream_ = s.stream_,
+          .et_result_dirty_ = &s.et_result_dirty_,
+          .query_ = s.query_});
 }
 
 gpu_raptor_state::~gpu_raptor_state() = default;
 
-gpu_mcraptor_state* gpu_raptor_state::try_mc_state() {
-  if (impl_->mc_state_ == nullptr && !impl_->mc_state_failed_) {
-    try {
-      // the scalar side's matrices first: the mc state takes what is left
-      impl_->reserve_bmrap();
-      impl_->mc_state_ = std::make_unique<gpu_mcraptor_state>(
-          *impl_->gtt_, impl_->mc_limits_,
-          gpu_mcraptor_scratch{
-              .et_result_ = thrust::raw_pointer_cast(impl_->et_result_.data()),
-              .et_task_list_ = reinterpret_cast<std::uint32_t*>(
-                  thrust::raw_pointer_cast(impl_->et_task_list_.data())),
-              .stream_ = impl_->stream_,
-              .et_result_dirty_ = &impl_->et_result_dirty_});
-    } catch (std::exception const& e) {
-      impl_->mc_state_failed_ = true;
-      log(log_lvl::info, "gpu",
-          "no device mcraptor state ({}) - multicriteria phases stay on the "
-          "CPU",
-          e.what());
-    }
-  }
+void gpu_raptor_state::upload_query(
+    direction const dir,
+    bitvec const& is_dest,
+    std::vector<std::uint16_t> const& dist_to_dest,
+    hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest,
+    std::vector<std::uint16_t> const& lb) {
+  impl_->query_[dir == direction::kForward ? 0U : 1U].upload_async(
+      is_dest, dist_to_dest, td_dist_to_dest, lb, impl_->stream_);
+}
+
+gpu_mcraptor_state* gpu_raptor_state::mc_state() {
   return impl_->mc_state_.get();
 }
 
@@ -256,9 +229,11 @@ gpu_raptor<SearchDir, WithBounds>::gpu_raptor(
                                     rtt->gpu_rtt_.ptr_.get())},
       n_locations_{state.impl_->tt_.n_locations_},
       state_{state},
+      // without destinations: the constant empty query (overwrites no slot)
+      query_{is_dest.none() && dist_to_dest.empty() && td_dist_to_dest.empty()
+                 ? state.impl_->no_dest_
+                 : state.impl_->query_[kDirIdx]},
       is_dest_{is_dest},
-      dist_to_dest_{&dist_to_dest},
-      td_dist_to_dest_{&td_dist_to_dest},
       base_{base},
       allowed_claszes_{allowed_claszes},
       required_filters_{required_filters},
@@ -270,8 +245,6 @@ gpu_raptor<SearchDir, WithBounds>::gpu_raptor(
               "timetable (rt_timetable::gpu_rtt_)");
   state_.impl_->resize_rt(rtt == nullptr ? 0U : rtt->n_rt_transports());
   reset_arrivals();
-  state_.impl_->upload_query(kDirIdx, this, is_dest, dist_to_dest,
-                             td_dist_to_dest);
 }
 
 template <direction SearchDir, bool WithBounds>
@@ -493,7 +466,7 @@ __global__ void reach_bounds_kernel(device_times<SearchDir, 1U> round_times,
        l += get_global_stride()) {
     auto const li = location_idx_t{l};
     // as has_reach_bound() (bmrap_profile.cc)
-    if (l >= tt.n_locations_ ||
+    if (l >= tt.n_static_locations_ ||
         tt.transfer_time_[li].count() == kNoTransferAllowed.count()) {
       for (auto i = 0U; i <= budget; ++i) {
         out[i * n_locations + l] = kInvalidDelta<flip(SearchDir)>;
@@ -531,7 +504,6 @@ void gpu_raptor<SearchDir, WithBounds>::build_reach_bounds(
   auto& s = *state_.impl_;
   auto const slot = sub_transfer ? 1U : 0U;
   auto const n = static_cast<std::size_t>(n_locations_) * (budget + 1U);
-  s.reserve_bmrap();
   utl::verify(n <= s.reach_out_[slot].size(), "reach matrix: budget {} too big",
               budget);
 
@@ -566,11 +538,6 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
     pareto_set<journey>& results) {
   auto& s = *state_.impl_;
 
-  // another engine of this direction may have uploaded its query since
-  if (s.q_owner_[kDirIdx] != this) {
-    s.upload_query(kDirIdx, this, is_dest_, *dist_to_dest_, *td_dist_to_dest_);
-  }
-
   // No start = nothing to do.
   // guard against UB: starts_pinned with size=0 -> data=NULL -> memcpy to NULL
   if (starts_.empty()) {
@@ -587,8 +554,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
 
   auto const rt_transports_active =
       rt_active && gpu_rtt_->impl_->n_rt_transports_ != 0U;
-  auto const& q = s.query_[kDirIdx];
-  auto const with_td_dest = !q.td_dest_.locs().empty();
+  auto const with_td_dest = !query_.td_dest_.locs().empty();
   auto r = raptor_impl<SearchDir, WithBounds>{
       .start_round_ = start_round_,
       .relax_origin_ =
@@ -606,7 +572,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
       .required_filters_ = required_filters_,
       .base_ = base_,
       .starts_ = starts,
-      .q_ = q.view(),
+      .q_ = query_.view(),
       .round_times_ = {to_mutable_view(s.round_times_), n_locations_},
       .best_ = {to_mutable_view(s.best_), n_locations_},
       .tmp_ = {to_mutable_view(s.tmp_), n_locations_},
@@ -715,7 +681,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
 
   // === DEVICE RECONSTRUCT ===
   auto dest_list = std::vector<location_idx_t>{};
-  if (s.query_[kDirIdx].is_intermodal_dest_) {
+  if (query_.is_intermodal_dest_) {
     dest_list.push_back(get_special_station(special_station::kEnd));
   } else {
     is_dest_.for_each_set_bit([&](auto const i) {
@@ -890,11 +856,6 @@ void gpu_raptor<SearchDir, WithBounds>::set_bounds(bmrap_bounds const* b) {
   utl::verify(in_slot(0U) || in_slot(1U),
               "bmrap bounds: not (or no longer) in this state's reach slot");
   bm_bounds_ = b;
-}
-
-bool gpu_available() {
-  auto n = 0;
-  return cudaGetDeviceCount(&n) == cudaSuccess && n > 0;
 }
 
 template class gpu_raptor<direction::kForward, false>;

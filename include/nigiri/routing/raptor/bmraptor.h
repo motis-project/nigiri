@@ -23,7 +23,7 @@ routing_result bmrap_profile_search(
     rt_timetable const*,
     search_state&,
     AlgoState&,
-    mcraptor_state& mc_state,
+    mcraptor_state&,
     query,
     direction search_dir,
     std::optional<std::chrono::seconds> timeout = std::nullopt,

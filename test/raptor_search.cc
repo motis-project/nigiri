@@ -248,9 +248,12 @@ static range_result search_range(timetable const& tt,
   auto const mc = routing::mcraptor_supported(q, rtt);
 
 #if defined(NIGIRI_CUDA)
-  // no gpu_available() gate: a CUDA build without a device should fail
+  // no device check: a CUDA build without a device should fail
   auto gpu_tt = std::optional<routing::gpu::gpu_timetable>{};
-  if (routing::gpu::is_gpu_supported(q)) {  // rtt: uploaded below
+  // is_gpu_supported(q, rtt) needs the rtt upload below: its capacity by hand
+  if (routing::gpu::is_gpu_supported(q) &&
+      (rtt == nullptr ||
+       rtt->n_rt_locations() <= routing::gpu::kRtLocationCapacity)) {
     gpu_tt.emplace(tt);
     if (rtt != nullptr) {
       // Re-upload every call: tests mutate rtt between searches.
@@ -434,7 +437,10 @@ pareto_set<routing::journey> search_pong(timetable const& tt,
   expect_no_virts(tt, rtt, results);
 
 #if defined(NIGIRI_CUDA)
-  if (routing::gpu::is_gpu_supported(q)) {  // rtt: uploaded below
+  // is_gpu_supported(q, rtt) needs the rtt upload below: its capacity by hand
+  if (routing::gpu::is_gpu_supported(q) &&
+      (rtt == nullptr ||
+       rtt->n_rt_locations() <= routing::gpu::kRtLocationCapacity)) {
     auto gpu_search_state = routing::search_state{};
     auto gpu_timetable = routing::gpu::gpu_timetable{tt};
     auto gpu_state = routing::gpu::gpu_raptor_state{gpu_timetable};

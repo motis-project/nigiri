@@ -40,11 +40,26 @@ struct gpu_mcraptor_state::impl {
     auto const boardings = limits.boardings_.value_or(kBoardingMax);
     utl::verify(boardings <= (1U << board_ref::kFirstBits),
                 "gpu mcraptor: {} boardings exceed the board ref", boardings);
+
+    // borrowed from the owning scalar state (gpu_mcraptor_scratch) or own
+    auto const n_route_stops = tt_.route_of_stop_.data_.size();
+    auto const n_tasks = std::min<std::size_t>(
+        n_route_stops, limits.et_tasks_.value_or(kEtTaskMax));
     if (scratch.has_value()) {
       stream_ = scratch->stream_;
       et_result_dirty_ = scratch->et_result_dirty_;
+      query_ = scratch->query_;
+      et_task_list_ = {
+          reinterpret_cast<route_stop_idx_t*>(scratch->et_task_list_), n_tasks};
+      board_ref_ = {reinterpret_cast<board_ref*>(scratch->et_result_),
+                    n_route_stops};
     } else {
       cudaStreamCreate(&stream_);
+      query_ = own_query_;
+      own_et_task_list_.resize(n_tasks);
+      own_board_ref_.resize(n_route_stops);
+      et_task_list_ = to_mutable_view(own_et_task_list_);
+      board_ref_ = to_mutable_view(own_board_ref_);
     }
 
     auto const n_locations = tt_.n_locations_;
@@ -94,22 +109,6 @@ struct gpu_mcraptor_state::impl {
     large_routes_.resize(tt_.n_routes_);
     large_route_count_.resize(1U);
     huge_route_count_.resize(1U);
-
-    auto const n_route_stops = tt_.route_of_stop_.data_.size();
-    // borrowed from the owning scalar state (gpu_mcraptor_scratch) or own
-    auto const n_tasks = std::min<std::size_t>(
-        n_route_stops, limits.et_tasks_.value_or(kEtTaskMax));
-    if (scratch.has_value()) {
-      et_task_list_ = {
-          reinterpret_cast<route_stop_idx_t*>(scratch->et_task_list_), n_tasks};
-      board_ref_ = {reinterpret_cast<board_ref*>(scratch->et_result_),
-                    n_route_stops};
-    } else {
-      own_et_task_list_.resize(n_tasks);
-      own_board_ref_.resize(n_route_stops);
-      et_task_list_ = to_mutable_view(own_et_task_list_);
-      board_ref_ = to_mutable_view(own_board_ref_);
-    }
 
     et_task_count_.resize(1U);
     board_used_size_.resize(1U);
@@ -215,7 +214,9 @@ struct gpu_mcraptor_state::impl {
   thrust::device_vector<mc_guide_target> guide_targets_;
   pinned_host_buffer<mc_guide_target> guide_targets_pin_;
 
-  device_query query_[2];
+  // [0]=fwd, [1]=bwd: borrowed (gpu_mcraptor_scratch) or own_query_
+  device_query* query_;
+  device_query own_query_[2];
 
   pinned_host_buffer<mc_start_label> starts_pin_;
   device_buffer<mc_start_label> starts_dev_;
@@ -369,9 +370,9 @@ gpu_mcraptor<SearchDir, Criteria>::gpu_mcraptor(
     rt_timetable const* rtt,
     gpu_mcraptor_state& state,
     bitvec& is_dest,
-    std::array<bitvec, kMaxVias> const& /* is_via */,
-    std::vector<std::uint16_t> const& dist_to_dest,
-    hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest,
+    std::array<bitvec, kMaxVias> const&,
+    std::vector<std::uint16_t> const&,
+    hash_map<location_idx_t, std::vector<td_offset>> const&,
     std::vector<std::uint16_t> const& lb,
     std::vector<via_stop> const& via_stops,
     day_idx_t const base,
@@ -403,8 +404,6 @@ gpu_mcraptor<SearchDir, Criteria>::gpu_mcraptor(
               "gpu mcraptor: lower bounds required (kUseLowerBounds)");
   state_.impl_->resize_rt(rtt == nullptr ? 0U : rtt->n_rt_transports());
   reset_arrivals();
-  state_.impl_->query_[kDirIdx].upload_async(
-      is_dest, dist_to_dest, td_dist_to_dest, lb, state_.impl_->stream_);
 }
 
 inline mc_guide_copy guide_view(gpu_mcraptor_state::impl::guide_copy& g) {
@@ -662,14 +661,9 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
       s.rec_host_out_.download_async(s.rec_out_, n_speculative, s.stream_);
   auto const* const counters =
       s.counters_pin_.download_async(s.counters_, kNCounters, s.stream_);
-  auto const* const guide_overflow = s.guide_overflow_pin_.download_async(
-      s.guide_[kDirIdx ^ 1U].overflow_, 1U, s.stream_);
   CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
 
   // capacity canaries: a lossy search must never go unnoticed
-  utl::verify(n_guide_targets_ == 0U || *guide_overflow == 0U,
-              "gpu mcraptor: capacity overflow: guide (cap {} labels)",
-              s.guide_[kDirIdx ^ 1U].labels_.size());
   auto const overflow = counters[kCounterOverflow];
   utl::verify(overflow == 0U,
               "gpu mcraptor: capacity overflow: bag={} (pool {} of {} blocks) "
@@ -747,7 +741,15 @@ void gpu_mcraptor<SearchDir, Criteria>::set_guide(
   if (n_guide_targets_ == 0U) {
     return;
   }
-  // the previous search synchronized the stream: the pin is free
+  // a copy past its capacity (take_guide()) is incomplete: unguided as well
+  auto const* const overflow = s.guide_overflow_pin_.download_async(
+      s.guide_[kDirIdx ^ 1U].overflow_, 1U, s.stream_);
+  CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
+  if (*overflow != 0U) {
+    n_guide_targets_ = 0U;
+    return;
+  }
+  // the stream is synchronized: the pin is free
   auto* const pin = s.guide_targets_pin_.ensure(targets.size());
   for (auto i = 0U; i != targets.size(); ++i) {
     auto const& j = *targets[i];

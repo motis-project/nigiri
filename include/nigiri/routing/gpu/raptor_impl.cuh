@@ -610,7 +610,7 @@ struct raptor_impl {
     }
     best_.update_min(target_l, Vias, fp_target_time);
     station_mark_.mark(target);
-    if (q_.is_dest_[target]) {
+    if (is_dest(target_l)) {
       update_time_at_dest(k, fp_target_time);
     }
   }
@@ -687,8 +687,7 @@ struct raptor_impl {
 
               // same-station transfer
               auto const stop = intermodal ? l : tt_.base_of(rtt_, l);
-              auto const is_dest_arrival =
-                  !intermodal && q_.is_dest_[to_idx(stop)];
+              auto const is_dest_arrival = !intermodal && is_dest(stop);
               if (is_dest_arrival) {
                 relax_fp_target(k, l, 0, tmp_time, bc, t_at_dest);
                 if (stop != l && is_better(tmp_time, best_.get(stop, Vias)) &&
@@ -1024,6 +1023,11 @@ struct raptor_impl {
             pack_et<SearchDir>(tt_, r, et, base_);
       }
     }
+  }
+
+  // no destinations (empty, bmrap's bounds): false
+  __device__ __forceinline__ bool is_dest(location_idx_t const l) const {
+    return !q_.is_dest_.blocks_.empty() && q_.is_dest_[l];
   }
 
   __device__ __forceinline__ bool is_intermodal_dest() const {

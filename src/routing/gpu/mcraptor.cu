@@ -12,4 +12,14 @@ gpu_mcraptor_state::gpu_mcraptor_state(
 
 gpu_mcraptor_state::~gpu_mcraptor_state() = default;
 
+void gpu_mcraptor_state::upload_query(
+    direction const dir,
+    bitvec const& is_dest,
+    std::vector<std::uint16_t> const& dist_to_dest,
+    hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest,
+    std::vector<std::uint16_t> const& lb) {
+  impl_->query_[dir == direction::kForward ? 0U : 1U].upload_async(
+      is_dest, dist_to_dest, td_dist_to_dest, lb, impl_->stream_);
+}
+
 }  // namespace nigiri::routing::gpu

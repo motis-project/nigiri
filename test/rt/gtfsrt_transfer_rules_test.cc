@@ -1445,7 +1445,8 @@ std::vector<std::pair<char const*, pareto_set<routing::journey>>> walk_journeys(
   auto const gtt = routing::gpu::gpu_timetable{tt};
   auto gpu = routing::gpu::gpu_mcraptor_state{gtt};
   res.emplace_back("gpu", run(gpu));
-  auto gpu_bmrapp = routing::gpu::gpu_raptor_state{gtt};
+  auto gpu_bmrapp =
+      routing::gpu::gpu_raptor_state{gtt, routing::gpu::gpu_mcraptor_limits{}};
   res.emplace_back("gpu bmrapp", bmrapp(gpu_bmrapp));
 #endif
   return res;

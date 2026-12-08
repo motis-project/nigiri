@@ -39,6 +39,7 @@ struct gpu_mcraptor_scratch {
   std::uint32_t* et_task_list_;
   CUstream_st* stream_;
   bool* et_result_dirty_;  // set when this state rewrites et_result_
+  device_query* query_;  // the scalar state's query_: [0]=fwd, [1]=bwd
 };
 
 struct gpu_mcraptor_state {
@@ -47,6 +48,14 @@ struct gpu_mcraptor_state {
       gpu_mcraptor_limits const& = {},
       std::optional<gpu_mcraptor_scratch> const& = std::nullopt);
   ~gpu_mcraptor_state();
+
+  // as gpu_raptor_state::upload_query (a borrowed state: into its slots)
+  void upload_query(
+      direction,
+      bitvec const& is_dest,
+      std::vector<std::uint16_t> const& dist_to_dest,
+      hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest,
+      std::vector<std::uint16_t> const& lb);
 
   struct impl;
   std::unique_ptr<impl> impl_;
@@ -104,7 +113,7 @@ struct gpu_mcraptor {
   // the other direction with set_guide() keeps only the labels that join one
   // of them into one of `targets` (trips and criteria within, catchable at the
   // stop). Empty targets, or more than the device buffer holds: not guided. A
-  // copy beyond gpu_mcraptor_limits::guide_labels_ fails the guided search.
+  // copy beyond gpu_mcraptor_limits::guide_labels_ does not guide either.
   void take_guide();
   void set_guide(std::vector<journey const*> const& targets);
 
