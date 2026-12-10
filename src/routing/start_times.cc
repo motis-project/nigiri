@@ -96,7 +96,11 @@ void add_start_times_at_stop(direction const search_dir,
                       iv_at_start, time_at_start);
           continue;
         }
-        if (!starts.empty() && starts.back().time_at_start_ == time_at_start &&
+        // Only the same stop's start makes this one redundant: a start at
+        // another stop (the previous location's last one, unless an on-trip
+        // start follows it) reaches other trips.
+        if (!starts.empty() && starts.back().stop_ == location_idx &&
+            starts.back().time_at_start_ == time_at_start &&
             starts.back().v_ == v &&
             is_better_or_eq(starts.back().time_at_stop_, ev_time)) {
           trace_start("      time_at_start={} -> no improvement\n", iv_at_start,
