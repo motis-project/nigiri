@@ -30,6 +30,9 @@
 #include "nigiri/routing/gpu/raptor.h"
 #endif
 
+#include "../raptor_search.h"
+#include "../transfer_rules_util.h"
+
 using namespace date;
 using namespace nigiri;
 using namespace nigiri::loader;
@@ -176,8 +179,8 @@ run_result bmrapp(fixture const& f, routing::query q, direction const dir) {
   auto ss = routing::search_state{};
   auto as = routing::raptor_state{};
   auto ms = routing::mcraptor_state{};
-  auto const r = routing::bmrap_profile_search<Criteria>(f.tt_, nullptr, ss, as,
-                                                         ms, std::move(q), dir);
+  auto const r = routing::bmrap_search<Criteria>(f.tt_, nullptr, ss, as, ms,
+                                                 std::move(q), dir);
   return {tuples(*r.journeys_), r.interval_, r.algo_stats_};
 }
 
@@ -274,8 +277,8 @@ void expect_restricted_subset_of_mcraptor(direction const dir) {
 // The unrestricted range mcraptor set cut down by the restricted-set
 // definition (bmrap_common.h): the anchors are its own journeys that are
 // optimal on (departure, arrival, transfers) alone, and a journey survives if
-// it is an anchor or stays within its A(J)'s trip budget and deadline. This is
-// what bmrap_profile_search computes, only the slow way.
+// it is an anchor or stays within its A(J)'s slacked k and deadline. This is
+// what bmrap_search computes, only the slow way.
 template <typename Criteria>
 std::vector<tuple_t> restricted_reference(fixture const& f,
                                           routing::query const& q,
@@ -307,7 +310,7 @@ std::vector<tuple_t> restricted_reference(fixture const& f,
   return js;
 }
 
-// bmrap_profile_search must return exactly the restricted set of the range
+// bmrap_search must return exactly the restricted set of the range
 // mcraptor, not just a subset of it.
 template <typename Criteria>
 void expect_bmrap_equals_restricted_mcraptor(direction const dir) {
@@ -697,8 +700,8 @@ TEST(bmrap, restriction_ties_take_fewest_trips) {
            std::chrono::minutes{m};
   };
   auto anchors = std::vector<anchor>{
-      {at(10, 0), at(11, 0), 1U},  // trip budget 2: J's 3 trips exceed it
-      {at(10, 20), at(11, 0), 3U},  // budget 4, deadline 11:20
+      {at(10, 0), at(11, 0), 1U},  // slacked k 2: J's 3 trips exceed it
+      {at(10, 20), at(11, 0), 3U},  // slacked k 4, deadline 11:20
   };
   for (auto i = 0; i != 2; ++i) {
     EXPECT_EQ(1U,
@@ -706,7 +709,7 @@ TEST(bmrap, restriction_ties_take_fewest_trips) {
                   ->trips_);
     EXPECT_TRUE(outside_restriction<direction::kForward>(anchors, at(9, 50),
                                                          at(11, 10), 3U))
-        << "over A(J)'s trip budget; the 3-trip anchor ties A(J)'s arrival, so "
+        << "over A(J)'s slacked k; the 3-trip anchor ties A(J)'s arrival, so "
            "the search from 9:50 does not find it (not in J_A(J))";
     EXPECT_FALSE(outside_restriction<direction::kForward>(anchors, at(10, 10),
                                                           at(11, 10), 3U))
@@ -747,7 +750,7 @@ TEST(bmrap, restriction_uses_the_front_of_j) {
 // 13:27 -> 16:28: a journey departing at 12:32 with 7 trips (A(J) that anchor,
 // deadline 17:59) departs after it, and the next step (12:33) no longer covers
 // 12:32. Capped by it, the run allowed 6 trips and pruned the journey.
-TEST(bmrap, trip_budget_cap_skips_anchors_before_the_step) {
+TEST(bmrap, slacked_k_cap_skips_anchors_before_the_step) {
   using routing::anchor;
   auto const day = unixtime_t{sys_days{2026_y / November / 24}};
   auto const at = [&](int const h, int const m) {
@@ -759,9 +762,9 @@ TEST(bmrap, trip_budget_cap_skips_anchors_before_the_step) {
                                            {at(13, 27), at(16, 28), 6U},
                                            {at(13, 27), at(17, 28), 5U}};
   auto const runs = routing::bound_runs<direction::kForward>(
-      anchors, /*horizon=*/at(12, 29), /*budget=*/10U);
+      anchors, /*horizon=*/at(12, 29), /*max_k=*/10U);
   ASSERT_EQ(anchors.size(), runs.size());
-  // trip_budget() of each, capped only by anchors departing from 12:30 on
+  // slacked_k() of each, capped only by anchors departing from 12:30 on
   EXPECT_EQ((routing::bound_run{at(16, 56), 10U}), runs[0]);
   EXPECT_EQ((routing::bound_run{at(16, 58), 9U}), runs[1]);
   EXPECT_EQ((routing::bound_run{at(18, 28), 7U}), runs[2]);
@@ -899,10 +902,9 @@ TEST(bmrap, mc_ping_bound_follows_anchor_deadlines) {
   auto ss = routing::search_state{};
   auto as = routing::raptor_state{};
   auto ms = routing::mcraptor_state{};
-  auto const bm =
-      tuples(*routing::bmrap_profile_search<routing::non_transit_criteria>(
-                  tt, nullptr, ss, as, ms, q, direction::kForward)
-                  .journeys_);
+  auto const bm = tuples(*routing::bmrap_search<routing::non_transit_criteria>(
+                              tt, nullptr, ss, as, ms, q, direction::kForward)
+                              .journeys_);
   ASSERT_FALSE(bm.empty()) << "the anchor itself was not found";
   EXPECT_TRUE(std::find(begin(bm), end(bm), j) != end(bm))
       << "the journey walking less, arriving after query + 5 days, is lost";
@@ -1005,7 +1007,7 @@ TEST(bmrap, anchor_margin_covers_every_trip_count) {
   auto as = routing::raptor_state{};
   auto ms = routing::mcraptor_state{};
   auto const profile =
-      tuples(*routing::bmrap_profile_search<routing::non_transit_criteria>(
+      tuples(*routing::bmrap_search<routing::non_transit_criteria>(
                   tt, nullptr, ss, as, ms, q, direction::kForward)
                   .journeys_);
   // a fixed window is BMRAPP's "opposed" case: its anchors come from the same
@@ -1091,7 +1093,7 @@ TEST(bmrap, realization_takes_earliest_connections) {
     auto ss = routing::search_state{};
     auto as = routing::raptor_state{};
     auto ms = routing::mcraptor_state{};
-    auto const r = routing::bmrap_profile_search<routing::non_transit_criteria>(
+    auto const r = routing::bmrap_search<routing::non_transit_criteria>(
         tt, nullptr, ss, as, ms, q, dir);
     auto const j = std::find_if(begin(*r.journeys_), end(*r.journeys_),
                                 [&](routing::journey const& x) {
@@ -1225,7 +1227,7 @@ TEST(bmrap, anchors_are_realized_unlike_pong) {
   auto ss = routing::search_state{};
   auto as = routing::raptor_state{};
   auto ms = routing::mcraptor_state{};
-  auto const r = routing::bmrap_profile_search<routing::non_transit_criteria>(
+  auto const r = routing::bmrap_search<routing::non_transit_criteria>(
       tt, nullptr, ss, as, ms, q, direction::kForward);
   EXPECT_EQ(std::pair(loc("B"), unixtime_t{day + 8h + 40min}),
             transfer(*r.journeys_))
@@ -1352,9 +1354,9 @@ TEST(bmrap, guided_realization_survives_ties) {
       auto ss = routing::search_state{};
       auto ms = routing::mcraptor_state{};
       auto const check = [&](auto& algo_state, char const* engine) {
-        auto const r = routing::bmrap_profile_search<
+        auto const r = routing::bmrap_search<
             routing::non_transit_avoided_modes_mode_switches_criteria>(
-            tt, nullptr, ss, algo_state, ms, q, dir, std::nullopt, true);
+            tt, nullptr, ss, algo_state, ms, q, dir);
         auto const tag =
             fmt::format("{} {} {}", c.name_,
                         dir == direction::kForward ? "fwd" : "bwd", engine);
@@ -1400,7 +1402,7 @@ TEST(bmrap, guided_realization_survives_ties) {
 // arrival slack, so 10:35 still beats time_at_dest_ - it must not overwrite the
 // round's 10:30, or the journey turns into one a direct trip dominates (10:32
 // from the 10:00 step, 10:33 from the 10:01 step), the anchors keep only one
-// trip, and the trip budget cuts the mc phases off from the 2-transfer
+// trip, and the slacked k cuts the mc phases off from the 2-transfer
 // journey.
 namespace {
 
@@ -1490,7 +1492,7 @@ TEST(bmrap, relaxed_ping_keeps_best_intermodal_arrival) {
   auto ss2 = routing::search_state{};
   auto as2 = routing::raptor_state{};
   auto ms2 = routing::mcraptor_state{};
-  expect_subset(tuples(*routing::bmrap_profile_search<routing::mc_criteria<>>(
+  expect_subset(tuples(*routing::bmrap_search<routing::mc_criteria<>>(
                             tt, nullptr, ss2, as2, ms2, q, direction::kForward)
                             .journeys_),
                 pong, "two destination offsets in one round");
@@ -1499,20 +1501,16 @@ TEST(bmrap, relaxed_ping_keeps_best_intermodal_arrival) {
 #if defined(NIGIRI_CUDA)
 namespace {
 
-// BMRAPP on the device; gpu_mc: the multicriteria phases there as well or on
-// the CPU.
+// BMRAPP on the device, all phases.
 template <typename Criteria>
-run_result bmrapp_gpu(fixture const& f,
-                      routing::query q,
-                      direction const dir,
-                      bool const gpu_mc = true) {
+run_result bmrapp_gpu(fixture const& f, routing::query q, direction const dir) {
   auto ss = routing::search_state{};
   auto gtt = routing::gpu::gpu_timetable{f.tt_};
   auto as =
       routing::gpu::gpu_raptor_state{gtt, routing::gpu::gpu_mcraptor_limits{}};
   auto ms = routing::mcraptor_state{};
-  auto const r = routing::bmrap_profile_search<Criteria>(
-      f.tt_, nullptr, ss, as, ms, std::move(q), dir, std::nullopt, gpu_mc);
+  auto const r = routing::bmrap_search<Criteria>(f.tt_, nullptr, ss, as, ms,
+                                                 std::move(q), dir);
   return {tuples(*r.journeys_), r.interval_, r.algo_stats_};
 }
 
@@ -1562,35 +1560,14 @@ TEST(bmrap, gpu_matches_cpu) {
   }
 }
 
-// The multicriteria phases on the device or on the CPU (the fallback without
-// a device mc state): the journeys must not change.
-TEST(bmrap, gpu_mc_matches_cpu_mc) {
-  auto const f = fixture{};
-  auto const q = f.make_query();
-  EXPECT_EQ(
-      bmrapp_gpu<routing::mc_criteria<>>(f, q, direction::kForward, false).js_,
-      bmrapp_gpu<routing::mc_criteria<>>(f, q, direction::kForward, true).js_);
-  EXPECT_EQ(
-      bmrapp_gpu<routing::non_transit_criteria>(f, q, direction::kForward,
-                                                false)
-          .js_,
-      bmrapp_gpu<routing::non_transit_criteria>(f, q, direction::kForward, true)
-          .js_);
-}
-
-// The four (arriveBy x extension side) cases on the device, the mc phases on
-// the CPU and on the device.
+// The four (arriveBy x extension side) cases on the device.
 TEST(bmrap, gpu_extension_cases_match_cpu) {
   auto const f = fixture{};
   for (auto const& c : all_extend_cases()) {
     auto const q = extend_query(f, c);
-    auto const cpu = bmrapp<routing::non_transit_criteria>(f, q, c.dir_);
-    for (auto const gpu_mc : {false, true}) {
-      EXPECT_EQ(
-          cpu.js_,
-          bmrapp_gpu<routing::non_transit_criteria>(f, q, c.dir_, gpu_mc).js_)
-          << c.name_ << ", gpu_mc=" << gpu_mc;
-    }
+    EXPECT_EQ(bmrapp<routing::non_transit_criteria>(f, q, c.dir_).js_,
+              bmrapp_gpu<routing::non_transit_criteria>(f, q, c.dir_).js_)
+        << c.name_;
   }
 }
 
@@ -1600,17 +1577,16 @@ TEST(bmrap, gpu_extension_cases_match_cpu) {
 // transfer time settings
 // ---------------------------------------------------------------------------
 // Non-default settings (adjusted_transfer_time()) reach every phase: the
-// engines' transfer buffers, the reach matrices (sub_transfer), the bounds'
-// footpath slack and the guide's catchability. The fixture's tightest
+// engines' transfer buffers, the bound matrices (reach_matrix(): the readers'
+// post-transfer times) and the guide's catchability. The fixture's tightest
 // transfers leave 10 minutes at stops with the default 2: settings up to the
 // limit find the default journeys, past it those transfers are gone (longer
 // ones remain). The footpath fixture below walks 5 minutes and boards right
-// away (no transfer buffer after a walk), which only the footpath slack of the
-// bounds and of the guide lets through. Per setting, on the plain
-// windows and the four extension cases, BMRAPP on the CPU must be the
-// restricted range mcraptor set and contain every plain raptor journey, and
-// the device (mc phases on the CPU and on the device, and plain raptor) must
-// agree with the CPU.
+// away (no transfer buffer after a walk), which only post-transfer bound checks
+// and the guide let through. Per setting, on the plain windows and the four
+// extension cases, BMRAPP on the CPU must be the restricted range mcraptor set
+// and contain every plain raptor journey, and the device (BMRAPP and plain
+// raptor) must agree with the CPU.
 namespace {
 
 //   route | dep         | arr         | transfers
@@ -1745,12 +1721,9 @@ void expect_tts_consistent(fixture const& f,
       << tag << ": the setting does not do what the fixture expects";
 
 #if defined(NIGIRI_CUDA)
-  for (auto const gpu_mc : {false, true}) {
-    auto const g = bmrapp_gpu<Criteria>(f, q, dir, gpu_mc);
-    EXPECT_EQ(r.js_, g.js_) << tag << ", gpu_mc=" << gpu_mc;
-    EXPECT_EQ(0U, g.stats_.at("bmrapp_unrealized"))
-        << tag << ", gpu_mc=" << gpu_mc;
-  }
+  auto const g = bmrapp_gpu<Criteria>(f, q, dir);
+  EXPECT_EQ(r.js_, g.js_) << tag << ", gpu";
+  EXPECT_EQ(0U, g.stats_.at("bmrapp_unrealized")) << tag << ", gpu";
   EXPECT_EQ(plain, run_gpu_raptor(f, settled, dir)) << tag << ", gpu raptor";
 #endif
 }
@@ -1846,4 +1819,57 @@ TEST(bmrap, mc_pong_keeps_only_targets) {
       restricted_reference<routing::non_transit_criteria>(f, q,
                                                           direction::kForward),
       bmrapp<routing::non_transit_criteria>(f, q, direction::kForward).js_);
+}
+
+// The earlier page of a forward search (opposed: the anchors come from a range
+// search up front) whose journeys are all dominated (2-criteria) by one from
+// past the window's end: the range search returns none, the anchors past the
+// end still restrict the window's other journeys, as on the aligned page.
+//   A 10:40 -> B 10:50, B 12:00 -> C 13:00             1 transfer, no walk
+//   A 11:05 -> B2 11:15, walk 5 to B, B 12:00 -> C 13:00  1 transfer, walks
+TEST(bmrap, opposed_window_dominated_from_past_its_end) {
+  auto const tt = test::load_feeds_with_walks(
+      {test::feed({{"A", 50.0, 8.0},
+                   {"B", 52.0, 8.0},
+                   {"B2", 52.001, 8.0},
+                   {"C", 54.0, 8.0}},
+                  {{"T0", "R0", {{"A", "10:40"}, {"B", "10:50"}}},
+                   {"T1", "R1", {{"A", "11:05"}, {"B2", "11:15"}}},
+                   {"T2", "R2", {{"B", "12:00"}, {"C", "13:00"}}}},
+                  "")},
+      {{"B2", "B", 5}});
+  for (auto const later : {false, true}) {
+    SCOPED_TRACE(later ? "aligned" : "opposed");
+    auto const q =
+        routing::query{.start_time_ = interval<unixtime_t>{test::at("10:00"),
+                                                           test::at("11:00")},
+                       .start_ = {{test::lidx(tt, "A"), 0_minutes, 0U}},
+                       .destination_ = {{test::lidx(tt, "C"), 0_minutes, 0U}},
+                       .min_connection_count_ = 1U,
+                       .extend_interval_earlier_ = !later,
+                       .extend_interval_later_ = later};
+    auto const no_walk = [&](pareto_set<routing::journey> const& js) {
+      return utl::any_of(js, [&](routing::journey const& j) {
+        return j.departure_time() == test::at("10:40") &&
+               j.arrival_time() == test::at("13:00") && j.transfers_ == 1U &&
+               j.non_transit_minutes_ == 0U;
+      });
+    };
+    auto ss = routing::search_state{};
+    auto rs = routing::raptor_state{};
+    auto ms = routing::mcraptor_state{};
+    EXPECT_TRUE(no_walk(*routing::bmrap_search<routing::non_transit_criteria>(
+                             tt, nullptr, ss, rs, ms, q, direction::kForward)
+                             .journeys_));
+#if defined(NIGIRI_CUDA)
+    auto const gtt = routing::gpu::gpu_timetable{tt};
+    auto gs = routing::gpu::gpu_raptor_state{
+        gtt, routing::gpu::gpu_mcraptor_limits{}};
+    EXPECT_TRUE(no_walk(*routing::bmrap_search<routing::non_transit_criteria>(
+                             tt, nullptr, ss, gs, ms, q, direction::kForward)
+                             .journeys_))
+        << "gpu";
+#endif
+    test::raptor_search(tt, nullptr, q, direction::kForward);  // the checks
+  }
 }

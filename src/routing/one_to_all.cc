@@ -10,6 +10,7 @@
 
 #include "nigiri/for_each_meta.h"
 #include "nigiri/routing/raptor/raptor.h"
+#include "nigiri/routing/search_location.h"
 #include "nigiri/routing/start_times.h"
 
 namespace nigiri::routing {
@@ -83,7 +84,7 @@ raptor_state one_to_all(timetable const& tt,
 
   auto state = raptor_state{};
 
-  auto is_dest = bitvec{rtt == nullptr ? tt.n_locations() : rtt->n_locations()};
+  auto is_dest = bitvec{n_search_locations(tt, rtt)};
   auto is_via = std::array<bitvec, kMaxVias>{};
   auto dist_to_dest = std::vector<std::uint16_t>{};
   auto const lb = std::vector<std::uint16_t>{};  // no destination to bound

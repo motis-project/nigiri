@@ -1432,7 +1432,7 @@ std::vector<std::pair<char const*, pareto_set<routing::journey>>> walk_journeys(
   auto const bmrapp = [&](auto& algo_state) {
     auto ss = routing::search_state{};
     auto ms = routing::mcraptor_state{};
-    return *routing::bmrap_profile_search<routing::non_transit_criteria>(
+    return *routing::bmrap_search<routing::non_transit_criteria>(
                 tt, &rtt, ss, algo_state, ms, qi, direction::kForward)
                 .journeys_;
   };

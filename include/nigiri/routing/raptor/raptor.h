@@ -375,17 +375,18 @@ private:
     return tt_.internal_interval_days().from_ + as_int(base_) * date::days{1};
   }
 
-  // t worse than tau_arr^-> (see set_bounds())?
+  // t (post-transfer, as the matrix: see reach_matrix()) worse than
+  // tau_arr^-> (see set_bounds())?
   bool bound_prunes(unsigned const k,
                     std::uint32_t const l,
                     delta_t const t) const {
     if (bm_bounds_ == nullptr) {
       return false;
     }
-    if (k > bm_bounds_->budget_) {
+    if (k > bm_bounds_->max_k_) {
       return true;
     }
-    return !is_better_or_eq(t, bm_bounds_->at(bm_bounds_->budget_ - k, l));
+    return !is_better_or_eq(t, bm_bounds_->at(bm_bounds_->max_k_ - k, l));
   }
 
   // no lower bounds (BM-RAPTOR bounds instead, or lb_ empty): 0 / reachable

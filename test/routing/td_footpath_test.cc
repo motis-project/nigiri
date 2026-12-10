@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "fmt/format.h"
+
 #include "nigiri/loader/gtfs/load_timetable.h"
 #include "nigiri/loader/load.h"
 
@@ -781,4 +783,93 @@ TEST(routing, td_lookups_wait_beyond_footpath_max_duration) {
   ASSERT_TRUE(footpath_leg.has_value());
   EXPECT_EQ(unixtime_t{day + 14h}, footpath_leg->dep_time_);
   EXPECT_EQ(unixtime_t{day + 14h + 10min}, footpath_leg->arr_time_);
+}
+
+TEST(routing, td_footpath_bmrap_bounds) {
+  // BM-RAPTOR prunes with the ping's tau_arr^-> minus the stop's static
+  // transfer time, also at stops with time-dependent footpaths, where PONG's
+  // ping bounds pass everything ("td_footpaths have no upper bound"). Waits
+  // for, outages of and walks shorter than the static transfer at the elevator
+  // B1 -> B2: profile and on-trip, both directions; the harness checks that
+  // bmrap keeps every raptor journey (CPU and GPU).
+  constexpr auto const kProfile = profile_idx_t{2U};
+
+  auto tt =
+      loader::load(test_files(), {2024_y / June / 18, 2024_y / June / 20});
+  tt.fwd_search_lb_graph_[kWheelchairProfile] =
+      tt.fwd_search_lb_graph_[kDefaultProfile];
+  tt.bwd_search_lb_graph_[kWheelchairProfile] =
+      tt.bwd_search_lb_graph_[kDefaultProfile];
+
+  auto const A = tt.find(location_id{"A", source_idx_t{0U}}).value();
+  auto const C = tt.find(location_id{"C", source_idx_t{0U}}).value();
+  auto const B1 = tt.find(location_id{"B1", source_idx_t{0U}}).value();
+  auto const B2 = tt.find(location_id{"B2", source_idx_t{0U}}).value();
+  auto const day = sys_days{2024_y / June / 19};
+
+  tt.locations_.footpaths_out_[kProfile].resize(tt.n_locations());
+  tt.locations_.footpaths_in_[kProfile].resize(tt.n_locations());
+  tt.locations_.footpaths_out_[kProfile][B1].push_back(footpath{B2, 5min});
+  tt.locations_.footpaths_in_[kProfile][B2].push_back(footpath{B1, 5min});
+
+  // (valid from, duration) of the elevator B1 -> B2 (UTC; T1 reaches B1 at
+  // 09:00, T2 / T3 leave B2 at 09:30 / 10:00, the detour via D arrives 13:00)
+  using elevator = std::vector<std::pair<unixtime_t, duration_t>>;
+  auto const scenarios = std::vector<std::pair<std::string_view, elevator>>{
+      {"usable from 09:25",
+       {{unixtime_t{0min}, kTdFootpathBan},
+        {unixtime_t{day + 9h + 25min}, 10min}}},
+      {"outage 08:41-09:12",
+       {{unixtime_t{0min}, 10min},
+        {unixtime_t{day + 8h + 41min}, kTdFootpathBan},
+        {unixtime_t{day + 9h + 12min}, 10min}}},
+      {"1 min walk", {{unixtime_t{0min}, 1min}}},
+      {"banned", {{unixtime_t{0min}, kTdFootpathBan}}},
+      // forward: walk 09:05-09:30, T2 exactly at the limit; backward: T3
+      // allows the later walk start (09:09)
+      {"usable 09:05-09:10, 25 min",
+       {{unixtime_t{0min}, kTdFootpathBan},
+        {unixtime_t{day + 9h + 5min}, 25min},
+        {unixtime_t{day + 9h + 10min}, kTdFootpathBan}}}};
+
+  for (auto const& [name, windows] : scenarios) {
+    auto rtt = rt::create_rt_timetable(tt, day);
+    for (auto const l : {B1, B2}) {
+      rtt.has_td_footpaths_in_[kProfile].set(l, true);
+      rtt.has_td_footpaths_out_[kProfile].set(l, true);
+    }
+    rtt.td_footpaths_out_[kProfile].resize(tt.n_locations());
+    rtt.td_footpaths_in_[kProfile].resize(tt.n_locations());
+    for (auto const& [from, duration] : windows) {
+      rtt.td_footpaths_out_[kProfile][B1].push_back(
+          td_footpath{B2, from, duration});
+      rtt.td_footpaths_in_[kProfile][B2].push_back(
+          td_footpath{B1, from, duration});
+    }
+
+    auto const fwd = routing::query{
+        .start_time_ = interval<unixtime_t>{day + 7h, day + 9h},
+        .start_match_mode_ = routing::location_match_mode::kEquivalent,
+        .dest_match_mode_ = routing::location_match_mode::kEquivalent,
+        .start_ = {{A, 0min, 0U}},
+        .destination_ = {{C, 0min, 0U}},
+        .prf_idx_ = kProfile};
+    auto bwd = fwd;
+    bwd.flip_dir();
+    bwd.start_time_ = interval<unixtime_t>{day + 9h, day + 14h};
+
+    auto const run = [&](routing::query q, direction const dir,
+                         std::string_view const kind) {
+      SCOPED_TRACE(fmt::format("{}, {}", name, kind));
+      EXPECT_FALSE(raptor_search(tt, &rtt, std::move(q), dir).empty());
+    };
+    run(fwd, direction::kForward, "fwd profile");
+    run(bwd, direction::kBackward, "bwd profile");
+    auto fwd_ontrip = fwd;
+    fwd_ontrip.start_time_ = unixtime_t{day + 7h + 30min};
+    run(fwd_ontrip, direction::kForward, "fwd on-trip");
+    auto bwd_ontrip = bwd;
+    bwd_ontrip.start_time_ = unixtime_t{day + 13h};
+    run(bwd_ontrip, direction::kBackward, "bwd on-trip");
+  }
 }

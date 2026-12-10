@@ -4,7 +4,6 @@
 #include <cstdlib>
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <iostream>
 #include <limits>
 
@@ -155,9 +154,8 @@ struct gpu_raptor_state::impl {
   thrust::device_vector<std::uint32_t> route_list_count_;
 
   // BM-RAPTOR's bound matrices, one slot per kind (0 = tau_dep^<-, 1 =
-  // tau_arr^->), reach_tag_ stamps the matrix a slot holds
+  // tau_arr^->)
   thrust::device_vector<delta_t> reach_out_[2];
-  std::uint64_t reach_tag_[2]{0U, 0U};
 
   // WithBounds: PONG's round/via lower-bound pruning matrix,
   // n_locations x (kMaxTransfers + 2) (raptor::fill_bounds())
@@ -172,7 +170,7 @@ gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt)
 gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt,
                                    gpu_mcraptor_limits const& mc)
     : gpu_raptor_state{gtt} {
-  // the bound matrices (any trip budget) first: the mc state takes the rest
+  // the bound matrices (any max k) first: the mc state takes the rest
   auto& s = *impl_;
   for (auto& r : s.reach_out_) {
     r.resize(static_cast<std::size_t>(s.tt_.n_locations_) *
@@ -458,8 +456,7 @@ __global__ void reach_bounds_kernel(device_times<SearchDir, 1U> round_times,
                                     transfer_time_settings const tts,
                                     delta_t* out,
                                     std::uint32_t const n_locations,
-                                    unsigned const budget,
-                                    bool const sub_transfer) {
+                                    unsigned const max_k) {
   constexpr auto kFwd = SearchDir == direction::kForward;
   constexpr auto kInvalid = kInvalidDelta<SearchDir>;
   for (auto l = get_global_thread_id(); l < n_locations;
@@ -468,64 +465,48 @@ __global__ void reach_bounds_kernel(device_times<SearchDir, 1U> round_times,
     // as has_reach_bound() (bmrap_profile.cc)
     if (l >= tt.n_static_locations_ ||
         tt.transfer_time_[li].count() == kNoTransferAllowed.count()) {
-      for (auto i = 0U; i <= budget; ++i) {
+      for (auto i = 0U; i <= max_k; ++i) {
         out[i * n_locations + l] = kInvalidDelta<flip(SearchDir)>;
       }
       continue;
     }
-    auto const buf =
-        sub_transfer ? (kFwd ? 1 : -1) * adjusted_transfer_time(
-                                             tts, tt.transfer_time_[li].count())
-                     : 0;
+    // the readers' post-transfer times (reach_matrix())
+    auto const transfer =
+        (kFwd ? 1 : -1) *
+        adjusted_transfer_time(tts,
+                               static_cast<int>(tt.transfer_time_[li].count()));
     auto prefix = kInvalid;
-    for (auto i = 0U; i <= budget; ++i) {
+    for (auto i = 0U; i <= max_k; ++i) {
       auto const cur =
           round_times.get(static_cast<std::uint8_t>(i), li, via_offset_t{0U});
       // better in SearchDir = looser; kInvalid loses either way
       prefix = (kFwd ? cur < prefix : cur > prefix) ? cur : prefix;
-      out[i * n_locations + l] =
-          prefix == kInvalid ? kInvalid : static_cast<delta_t>(prefix - buf);
+      out[i * n_locations + l] = prefix == kInvalid
+                                     ? kInvalid
+                                     : static_cast<delta_t>(prefix - transfer);
     }
   }
 }
 
-// bmrap_bounds::device_tag_: process-wide, never reused
-static std::uint64_t next_reach_tag() {
-  static auto counter = std::atomic<std::uint64_t>{0U};
-  return counter.fetch_add(1U, std::memory_order_relaxed) + 1U;
-}
-
 template <direction SearchDir, bool WithBounds>
 void gpu_raptor<SearchDir, WithBounds>::build_reach_bounds(
-    bmrap_bounds& out,
-    std::uint8_t const budget,
-    bool const sub_transfer,
-    bool const host_copy) {
+    bmrap_bounds& out, std::uint8_t const max_k, unsigned const slot) {
   auto& s = *state_.impl_;
-  auto const slot = sub_transfer ? 1U : 0U;
-  auto const n = static_cast<std::size_t>(n_locations_) * (budget + 1U);
-  utl::verify(n <= s.reach_out_[slot].size(), "reach matrix: budget {} too big",
-              budget);
+  auto const n = static_cast<std::size_t>(n_locations_) * (max_k + 1U);
+  utl::verify(n <= s.reach_out_[slot].size(), "reach matrix: max_k {} too big",
+              max_k);
 
   auto* const dst = thrust::raw_pointer_cast(s.reach_out_[slot].data());
   auto const [blocks, threads] = launch_dims(reach_bounds_kernel<SearchDir>);
   reach_bounds_kernel<SearchDir><<<blocks, threads, 0, s.stream_>>>(
       device_times<SearchDir, 1U>{to_mutable_view(s.round_times_),
                                   n_locations_},
-      s.tt_, transfer_time_settings_, dst, n_locations_, budget, sub_transfer);
+      s.tt_, transfer_time_settings_, dst, n_locations_, max_k);
 
   out.n_locations_ = n_locations_;
-  out.budget_ = budget;
+  out.max_k_ = max_k;
   out.device_ = dst;
-  out.device_tag_ = s.reach_tag_[slot] = next_reach_tag();
-  if (host_copy) {
-    // straight into the caller's buffer (pinned staging costs more)
-    out.lat_.resize(n);
-    CUDA_CHECK(cudaMemcpyAsync(out.lat_.data(), dst, n * sizeof(delta_t),
-                               cudaMemcpyDeviceToHost, s.stream_));
-  } else {
-    out.lat_.clear();
-  }
+  out.lat_.clear();
   CUDA_CHECK(cudaStreamSynchronize(s.stream_));
   CUDA_CHECK(cudaPeekAtLastError());
 }
@@ -601,7 +582,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   if (bm_bounds_ != nullptr) {
     r.bm_bounds_ = {bm_bounds_->device_, bm_bounds_->size()};
     r.bounds_n_locations_ = bm_bounds_->n_locations_;
-    r.bounds_budget_ = bm_bounds_->budget_;
+    r.bounds_max_k_ = bm_bounds_->max_k_;
   }
 
   // staggered runs (as raptor::execute()): round k in slot k + start_round_
@@ -848,11 +829,10 @@ void gpu_raptor<SearchDir, WithBounds>::set_bounds(bmrap_bounds const* b) {
   }
   auto& s = *state_.impl_;
   auto const in_slot = [&](unsigned const slot) {
-    return b->device_ == thrust::raw_pointer_cast(s.reach_out_[slot].data()) &&
-           b->device_tag_ == s.reach_tag_[slot];
+    return b->device_ == thrust::raw_pointer_cast(s.reach_out_[slot].data());
   };
   utl::verify(in_slot(0U) || in_slot(1U),
-              "bmrap bounds: not (or no longer) in this state's reach slot");
+              "bmrap bounds: not in this state's reach slots");
   bm_bounds_ = b;
 }
 

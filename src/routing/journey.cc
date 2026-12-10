@@ -67,4 +67,11 @@ void journey::print(std::ostream& out,
   }
 }
 
+std::string format_as(journey const& j) {
+  return fmt::format(
+      "dep={} arr={} transfers={} walk={} avoided={} switches={}",
+      j.departure_time(), j.arrival_time(), j.transfers_,
+      j.non_transit_minutes_, j.uses_avoided_mode_, j.mode_switches_);
+}
+
 }  // namespace nigiri::routing

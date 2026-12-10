@@ -240,6 +240,7 @@ struct mcraptor_impl {
                                                  bool const separate) {
     auto const v = mc_label::of(raw);
     return raw != mc_label::kEmptySlot && v.round_ <= round &&
+           (v.round_ != 0U || round == 0U) &&  // see basic_mcraptor::bag_insert
            (separate ? v.by_route_ == by_route : !by_route || v.by_route_) &&
            dominates(v.arr_key_, v.criteria_, arr_key, criteria);
   }
@@ -252,6 +253,7 @@ struct mcraptor_impl {
                                                 bool const separate) {
     auto const v = mc_label::of(raw);
     return raw != mc_label::kEmptySlot && v.round_ >= round &&
+           (round != 0U || v.round_ == 0U) &&
            (separate ? v.by_route_ == by_route : by_route || !v.by_route_) &&
            dominates(arr_key, criteria, v.arr_key_, v.criteria_);
   }
@@ -632,29 +634,24 @@ struct mcraptor_impl {
     prev_station_mark_.swap_reset(station_mark_);
   }
 
-  // BM-RAPTOR bound pruning, see basic_mcraptor::bound_prunes(); `slack`
-  // relaxes the bound by a stop's transfer buffer for footpath arrivals.
+  // BM-RAPTOR bound pruning on post-transfer times, see
+  // basic_mcraptor::bound_prunes()
   __device__ __forceinline__ bool bound_prunes(unsigned const k,
                                                location_idx_t const l,
-                                               delta_t const t,
-                                               int const slack = 0) {
+                                               delta_t const t) {
     if (bounds_.empty()) {
       return false;
     }
-    // the CURRENT start time's trip budget limits the rounds, the row depends
+    // the CURRENT start time's max k limits the rounds, the row depends
     // on the matrix (see basic_mcraptor::bound_prunes())
-    auto const budget =
-        cur_budget_ < bounds_budget_ ? cur_budget_ : bounds_budget_;
-    if (k > budget) {
+    auto const max_k = cur_max_k_ < bounds_max_k_ ? cur_max_k_ : bounds_max_k_;
+    if (k > max_k) {
       return true;
     }
-    auto const row = bounds_staggered_ ? bounds_budget_ - k : budget - k;
+    auto const row = bounds_staggered_ ? bounds_max_k_ - k : max_k - k;
     return !is_better_or_eq(
-        t,
-        clamp(static_cast<int>(
-                  bounds_[static_cast<std::size_t>(row) * bounds_n_locations_ +
-                          to_idx(l)]) +
-              slack));
+        t, bounds_[static_cast<std::size_t>(row) * bounds_n_locations_ +
+                   to_idx(l)]);
   }
 
   // ---- route scan -----------------------------------------------------------
@@ -703,13 +700,14 @@ struct mcraptor_impl {
     }
 
     auto const criteria = Criteria::after_ride(carried, cl, ctx_);
+    auto const post_arr = clamp(by_transport + transfer_time(l));
     if (dest_dominates(k, ride_key + l_lb, criteria) ||
-        bound_prunes(k, l, by_transport) ||
+        bound_prunes(k, l, post_arr) ||
         !guide_feasible(l, k, by_transport, criteria)) {
       return false;  // dominated by the dest bag, or bounds / guide prune it
     }
 
-    bc.arr_ = clamp(by_transport + transfer_time(l));
+    bc.arr_ = post_arr;
     if (!bag_insert(l, to_key(bc.arr_), criteria, k, true, &bc)) {
       return false;  // Dominated by stop bag.
     }
@@ -1615,7 +1613,7 @@ struct mcraptor_impl {
                               ? te_criteria
                               : Criteria::after_walk(te_criteria, walk);
     if (dest_dominates(k, fp_key + target_lb, criteria) ||
-        bound_prunes(k, target, fp_arr, transfer_time(target)) ||
+        bound_prunes(k, target, fp_arr) ||
         !guide_feasible(target, k, fp_arr, criteria)) {
       return;
     }
@@ -1706,21 +1704,22 @@ struct mcraptor_impl {
                        te_criteria, te_breadcrumb);
         }
 
-        if (td_grp != kNoIdx) {
+        if (td_grp != kNoIdx) {  // each window can trade time for walk
           auto const offsets = q_.td_dest_[td_dest_group_idx_t{td_grp}];
-          auto const rr = d_get_td_duration<SearchDir>(
+          d_for_each_td_duration<SearchDir>(
               offsets, 0U, static_cast<std::uint32_t>(offsets.size()),
-              tt_.to_unix(base_, te_arr));
-          if (rr.valid_) {
-            relax_egress(
-                k, static_cast<std::uint32_t>(rr.duration_.count()),
-                static_cast<std::uint32_t>(offsets[rr.idx_].duration_.count()),
-                te_arr, te_criteria, te_breadcrumb);
-          }
+              tt_.to_unix(base_, te_arr),
+              [&](duration_t const d, std::uint32_t const idx) {
+                relax_egress(
+                    k, static_cast<std::uint32_t>(d.count()),
+                    static_cast<std::uint32_t>(offsets[idx].duration_.count()),
+                    te_arr, te_criteria, te_breadcrumb);
+                return true;
+              });
         }
 
         if (use_td_fps) {
-          d_for_each_td_footpath<SearchDir>(
+          d_for_each_td_footpath_option<SearchDir>(
               kFwd ? rtt_.td_->out_[prf_idx_][l] : rtt_.td_->in_[prf_idx_][l],
               tt_.to_unix(base_, te_arr),
               [&](location_idx_t const target, duration_t const d,
@@ -1957,9 +1956,9 @@ struct mcraptor_impl {
   // --- BM-RAPTOR (see bmrap_bounds.h) ---
   cuda::std::span<delta_t const> bounds_{};
   std::uint32_t bounds_n_locations_{0U};
-  std::uint8_t bounds_budget_{0U};
+  std::uint8_t bounds_max_k_{0U};
   bool bounds_staggered_{false};  // see bmrap_bounds::staggered_
-  unsigned cur_budget_{0U};  // this start time's trip budget
+  unsigned cur_max_k_{0U};  // this start time's max k
 
   device_query_view q_;
 

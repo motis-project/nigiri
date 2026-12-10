@@ -21,7 +21,8 @@ struct CUstream_st;  // cudaStream_t
 
 namespace nigiri::routing::gpu {
 
-// labels of one guide copy (take_guide(), one per direction), 6 bytes each
+// labels of both guide copies (take_guide(), one per direction, sharing the
+// buffer), 6 bytes each
 inline constexpr auto kMcGuideLabels = 1U << 25U;  // 32M: 192 MB
 
 struct gpu_mcraptor_limits {
@@ -113,7 +114,9 @@ struct gpu_mcraptor {
   // the other direction with set_guide() keeps only the labels that join one
   // of them into one of `targets` (trips and criteria within, catchable at the
   // stop). Empty targets, or more than the device buffer holds: not guided. A
-  // copy beyond gpu_mcraptor_limits::guide_labels_ does not guide either.
+  // copy beyond gpu_mcraptor_limits::guide_labels_ does not guide either. The
+  // copies share that buffer: a search given targets takes its copy behind the
+  // other one (which keeps guiding), any other search from the front.
   void take_guide();
   void set_guide(std::vector<journey const*> const& targets);
 
@@ -141,9 +144,11 @@ private:
 
   mc_start start_;
   std::vector<std::pair<location_idx_t, unixtime_t>> starts_;
+  std::vector<mc_start_label> start_labels_;  // reused, see execute()
 
   bmrap_bounds const* bounds_{nullptr};
   std::uint32_t n_guide_targets_{0U};
+  bool guided_{false};  // set_guide() got targets, see take_guide()
 };
 
 }  // namespace nigiri::routing::gpu

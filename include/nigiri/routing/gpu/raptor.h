@@ -143,11 +143,9 @@ struct gpu_raptor {
     relax_origin_ = origin;
     relax_on_ = true;
   }
-  // reach_matrix() on the device, into the state's slot for its kind
-  void build_reach_bounds(bmrap_bounds& out,
-                          std::uint8_t budget,
-                          bool sub_transfer,
-                          bool host_copy);
+  // reach_matrix() on the device, into the state's `slot` (0 or 1; no host
+  // copy: only the device engines read it)
+  void build_reach_bounds(bmrap_bounds& out, std::uint8_t max_k, unsigned slot);
 
 private:
   date::sys_days base() const {

@@ -3,6 +3,7 @@
 #include <cinttypes>
 #include <iosfwd>
 #include <optional>
+#include <string>
 #include <tuple>
 #include <variant>
 #include <vector>
@@ -135,13 +136,16 @@ struct journey {
     return start_time_ <= dest_time_ ? dest_time_ : start_time_;
   }
 
-  auto criteria(mc_crits const c = mc_crits::all()) const {
-    return std::tuple{departure_time(),
-                      arrival_time(),
-                      transfers_,
-                      c.non_transit_ ? non_transit_minutes_ : std::uint16_t{0U},
+  auto mc_criteria(mc_crits const c = mc_crits::all()) const {
+    return std::tuple{c.non_transit_ ? non_transit_minutes_ : std::uint16_t{0U},
                       c.avoided_modes_ && uses_avoided_mode_,
                       c.mode_switches_ ? mode_switches_ : std::uint8_t{0U}};
+  }
+
+  auto criteria(mc_crits const c = mc_crits::all()) const {
+    return std::tuple_cat(
+        std::tuple{departure_time(), arrival_time(), transfers_},
+        mc_criteria(c));
   }
 
   void print(std::ostream&,
@@ -171,5 +175,8 @@ inline bool result_order(journey const& a, journey const& b) {
                   b.non_transit_minutes_, b.uses_avoided_mode_,
                   b.mode_switches_, b);
 }
+
+// fmt: one line, times and criteria (print() has the legs)
+std::string format_as(journey const&);
 
 }  // namespace nigiri::routing

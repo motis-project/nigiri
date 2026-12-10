@@ -29,16 +29,18 @@ struct td_footpath {
   duration_t duration_;
 };
 
-template <direction SearchDir, typename Collection>
-std::optional<std::pair<duration_t, typename Collection::value_type>>
-get_td_duration(Collection const& c, unixtime_t const t) {
+// The usable entries from t on as (duration incl. waiting, entry), each walking
+// less than the ones before: the Pareto options over time and walk (the first
+// is the fastest). fn returns false to stop.
+template <direction SearchDir, typename Collection, typename Fn>
+void for_each_td_duration(Collection const& c, unixtime_t const t, Fn&& fn) {
   using namespace std::chrono_literals;
 
+  auto walk = kTdFootpathBan;  // skips banned entries, too
   if constexpr (SearchDir == direction::kForward) {
     for (auto i = cbegin(c); i != cend(c); ++i) {
-      if (i->duration_ == kTdFootpathBan ||
-          (i->valid_from_ < t && (i + 1) != cend(c) &&
-           (i + 1)->valid_from_ <= t)) {
+      if (i->duration_ >= walk || (i->valid_from_ < t && (i + 1) != cend(c) &&
+                                   (i + 1)->valid_from_ <= t)) {
         continue;
       }
 
@@ -46,12 +48,15 @@ get_td_duration(Collection const& c, unixtime_t const t) {
         break;
       }
 
-      return std::pair{std::max(i->valid_from_, t) + i->duration_ - t, *i};
+      walk = i->duration_;
+      if (!fn(std::max(i->valid_from_, t) + i->duration_ - t, *i)) {
+        return;
+      }
     }
 
   } else /* (SearchDir == direction::kBackward) */ {
     for (auto i = crbegin(c); i != crend(c); ++i) {
-      if (i->duration_ == kTdFootpathBan || i->valid_from_ + i->duration_ > t) {
+      if (i->duration_ >= walk || i->valid_from_ + i->duration_ > t) {
         continue;
       }
 
@@ -65,11 +70,26 @@ get_td_duration(Collection const& c, unixtime_t const t) {
         break;
       }
 
-      return std::pair{t - (latest_arr - i->duration_), *i};
+      walk = i->duration_;
+      if (!fn(t - (latest_arr - i->duration_), *i)) {
+        return;
+      }
     }
   }
+}
 
-  return std::nullopt;
+// the fastest of for_each_td_duration()
+template <direction SearchDir, typename Collection>
+std::optional<std::pair<duration_t, typename Collection::value_type>>
+get_td_duration(Collection const& c, unixtime_t const t) {
+  auto first =
+      std::optional<std::pair<duration_t, typename Collection::value_type>>{};
+  for_each_td_duration<SearchDir>(
+      c, t, [&](duration_t const d, typename Collection::value_type const& e) {
+        first = std::pair{d, e};
+        return false;
+      });
+  return first;
 }
 
 template <typename Collection>
@@ -97,6 +117,25 @@ void for_each_footpath(Collection const& c, unixtime_t const t, Fn&& f) {
         if (fp.has_value()) {
           f(from->target_, fp->first, fp->second.duration_);
         }
+      });
+}
+
+// for_each_footpath() with every Pareto option per target (time vs. walk, see
+// for_each_td_duration()): for searches that count the walk
+template <direction SearchDir, typename Collection, typename Fn>
+void for_each_footpath_option(Collection const& c, unixtime_t const t, Fn&& f) {
+  utl::equal_ranges_linear(
+      begin(c), end(c),
+      [](td_footpath const& a, td_footpath const& b) {
+        return a.target_ == b.target_;
+      },
+      [&](auto&& from, auto&& to) {
+        for_each_td_duration<SearchDir>(
+            std::span{from, to}, t,
+            [&](duration_t const d, td_footpath const& fp) {
+              f(from->target_, d, fp.duration_);
+              return true;
+            });
       });
 }
 

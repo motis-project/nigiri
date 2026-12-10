@@ -9,6 +9,7 @@
 #include <numeric>
 #include <thread>
 #include <tuple>
+#include <variant>
 
 #include "boost/program_options.hpp"
 
@@ -145,8 +146,11 @@ std::vector<std::string> leg_problems(timetable const& tt,
     fail("no legs");
     return problems;
   }
-  if (j.legs_.front().dep_time_ != j.departure_time() ||
-      j.legs_.back().arr_time_ != j.arrival_time()) {
+  auto const is_ontrip = std::holds_alternative<unixtime_t>(q.start_time_);
+  if (is_ontrip ? (j.legs_.front().dep_time_ < j.departure_time() ||
+                   j.legs_.back().arr_time_ > j.arrival_time())
+                : (j.legs_.front().dep_time_ != j.departure_time() ||
+                   j.legs_.back().arr_time_ != j.arrival_time())) {
     fail("legs span {}..{}, journey {}..{}", j.legs_.front().dep_time_,
          j.legs_.back().arr_time_, j.departure_time(), j.arrival_time());
   }
@@ -266,20 +270,6 @@ std::vector<std::string> leg_problems(timetable const& tt,
 // What bmrapp computes, the slow way: range McRAPTOR over every criterion,
 // cut down by the restriction (bmrap_common.h) with its own 2-criteria
 // journeys as the anchors.
-std::vector<routing::anchor> anchors_of(pareto_set<journey> const& res) {
-  auto anchors = std::vector<routing::anchor>{};
-  for (auto const& j : res) {
-    if (utl::none_of(res, [&](journey const& o) {
-          return o.dominates_without_mc_criteria(j) &&
-                 !j.dominates_without_mc_criteria(o);
-        })) {
-      anchors.push_back({j.start_time_, j.dest_time_,
-                         static_cast<std::uint8_t>(j.transfers_ + 1U)});
-    }
-  }
-  return anchors;
-}
-
 template <direction SearchDir>
 routing::routing_result restricted_range_search(timetable const& tt,
                                                 search_state& ss,
@@ -288,7 +278,7 @@ routing::routing_result restricted_range_search(timetable const& tt,
   auto r = routing::raptor_search<bmrapp_criteria_t>(tt, nullptr, ss, state,
                                                      std::move(q), SearchDir);
   auto& res = ss.results_;
-  auto const anchors = anchors_of(res);
+  auto const anchors = routing::anchors_of(res);
   utl::erase_if(res.els_, [&](journey const& j) {
     return routing::outside_restriction<SearchDir>(
         anchors, j.start_time_, j.dest_time_,
@@ -311,11 +301,6 @@ restricted_diff compare_restricted(result_set const& bm,
   auto const is_better = [&](unixtime_t const a, unixtime_t const b) {
     return fwd ? a < b : a > b;
   };
-  auto const criteria = [](journey const& j) {
-    return std::tuple{j.start_time_,        j.dest_time_,
-                      j.transfers_,         j.non_transit_minutes_,
-                      j.uses_avoided_mode_, j.mode_switches_};
-  };
   auto d = restricted_diff{};
   for (auto i = 0U; i != bm.res_.size(); ++i) {
     auto const& itv = ref.intervals_[i];
@@ -323,54 +308,49 @@ restricted_diff compare_restricted(result_set const& bm,
         interval<unixtime_t>{std::max(itv.from_, bm.intervals_[i].from_),
                              std::min(itv.to_, bm.intervals_[i].to_)};
     auto const edge = fwd ? itv.to_ : itv.from_;
-    auto const anchors = anchors_of(ref.res_[i]);
-    auto const decidable = [&](journey const& j) {
-      return window.contains(j.start_time_) &&
-             j.travel_time() < kCheckedMaxTravelTime &&
-             utl::any_of(
-                 anchors,
-                 [&](routing::anchor const& y) {
-                   return !is_better(y.anchored_, j.start_time_) &&
-                          y.trips_ <= j.transfers_ + 1U &&
-                          !is_better(edge, y.found_);
-                 });
-    };
+    auto const anchors = routing::anchors_of(ref.res_[i]);
+    auto const is_ontrip = itv.from_ == itv.to_;
     auto const set = [&](pareto_set<journey> const& res) {
       auto v = std::vector<journey const*>{};
       for (auto const& j : res) {
-        if (decidable(j)) {
+        auto const is_decidable =
+            j.travel_time() < kCheckedMaxTravelTime &&
+            (is_ontrip || (window.contains(j.start_time_) &&
+                           utl::any_of(
+                               anchors,
+                               [&](routing::anchor const& y) {
+                                 return !is_better(y.anchored_,
+                                                   j.start_time_) &&
+                                        y.trips_ <= j.transfers_ + 1U &&
+                                        !is_better(edge, y.found_);
+                               })));
+        if (is_decidable) {
           v.push_back(&j);
         }
       }
       utl::sort(v, [&](journey const* a, journey const* b) {
-        return criteria(*a) < criteria(*b);
+        return a->criteria() < b->criteria();
       });
       return v;
     };
     auto const b = set(bm.res_[i]);
     auto const r = set(ref.res_[i]);
     auto problems = std::vector<std::string>{};
-    auto const key = [](journey const& j) {
-      return fmt::format("dep={} arr={} tr={} walk={} avoided={} switches={}",
-                         j.departure_time(), j.arrival_time(), j.transfers_,
-                         j.non_transit_minutes_, j.uses_avoided_mode_,
-                         j.mode_switches_);
-    };
     d.compared_ += b.size();
     for (auto const* x : b) {
       auto const it = utl::find_if(
-          r, [&](journey const* y) { return criteria(*x) == criteria(*y); });
+          r, [&](journey const* y) { return x->criteria() == y->criteria(); });
       if (it == end(r)) {
-        problems.push_back(fmt::format("only {}: {}", bm.label_, key(*x)));
+        problems.push_back(fmt::format("only {}: {}", bm.label_, *x));
       } else if ((*it)->legs_ != x->legs_) {
         ++d.other_legs_;
       }
     }
     for (auto const* y : r) {
       if (utl::none_of(b, [&](journey const* x) {
-            return criteria(*x) == criteria(*y);
+            return x->criteria() == y->criteria();
           })) {
-        problems.push_back(fmt::format("only {}: {}", ref.label_, key(*y)));
+        problems.push_back(fmt::format("only {}: {}", ref.label_, *y));
       }
     }
     if (!problems.empty()) {
@@ -523,18 +503,9 @@ std::uint64_t compare_bmrapp(
     std::vector<nigiri::query_generation::start_dest_query> const& queries,
     direction const search_dir,
     unsigned const min_connection_count) {
-  auto const front_criteria = [](journey const& j) {
-    return std::tuple{j.start_time_, j.transfers_, j.dest_time_};
-  };
   auto const front_dominates = [](journey const& a, journey const& b) {
     return a.departure_time() >= b.departure_time() &&
            a.arrival_time() <= b.arrival_time() && a.transfers_ <= b.transfers_;
-  };
-  auto const key = [](journey const& j) {
-    return fmt::format(
-        "dep={} arr={} transfers={} cost={} avoided_modes={} mode_switches={}",
-        j.departure_time(), j.arrival_time(), j.transfers_,
-        j.non_transit_minutes_, j.uses_avoided_mode_, j.mode_switches_);
   };
   auto const max_window = [&](query const& q) {
     return search_dir == direction::kForward
@@ -590,17 +561,17 @@ std::uint64_t compare_bmrapp(
     }
     for (auto const* a : front(t)) {
       if (utl::none_of(b, [&](journey const* x) {
-            return front_criteria(*a) == front_criteria(*x);
+            return a->criteria({}) == x->criteria({});
           })) {
         ++misses;
         problems.push_back(
-            fmt::format("{} lacks {} [{}]", bm.label_, two.label_, key(*a)));
+            fmt::format("{} lacks {} [{}]", bm.label_, two.label_, *a));
       }
       for (auto const* x : b) {
         if (front_dominates(*x, *a) && !front_dominates(*a, *x)) {
           ++misses;
-          problems.push_back(fmt::format("{} [{}] beats {} [{}]", bm.label_,
-                                         key(*x), two.label_, key(*a)));
+          problems.push_back(fmt::format("{} [{}] beats {} [{}]", bm.label_, *x,
+                                         two.label_, *a));
         }
       }
     }
@@ -844,7 +815,6 @@ int main(int argc, char* argv[]) {
   auto threads_v =
       std::vector<unsigned>{std::max(std::thread::hardware_concurrency(), 1U)};
   auto gpu_states_v = std::vector<unsigned>{2U};
-  auto bmrap_gpu_mc_v = std::vector<int>{1};
 #if defined(NIGIRI_CUDA)
   auto mc_limits = routing::gpu::gpu_mcraptor_limits{};
 #endif
@@ -888,9 +858,6 @@ int main(int argc, char* argv[]) {
        "concurrency)")  //
       ("gpu_states", bpo::value(&gpu_states_v)->multitoken(),
        "concurrent GPU pipeline counts to sweep (default: 2)")  //
-      ("bmrap_gpu_mc", bpo::value(&bmrap_gpu_mc_v)->multitoken(),
-       "bmrapp on the GPU: where the multicriteria phases run, one cell "
-       "each (0 = CPU, 1 = device; default: 1)")  //
 #if defined(NIGIRI_CUDA)
       ("mc_et_tasks",
        bpo::value<std::uint32_t>()->notifier(
@@ -1196,7 +1163,6 @@ int main(int argc, char* argv[]) {
                        std::string{mc.non_transit_ ? "+nt" : ""} +
                        (mc.avoided_modes_ ? "+am" : "") +
                        (mc.mode_switches_ ? "+ms" : ""));
-        auto bmrap_gpu_mc = true;  // the GPU bmrapp cell's mc placement
 
         auto const run = [&]<typename AlgoState, typename Criteria = void>(
                              std::string const& engine,
@@ -1213,16 +1179,8 @@ int main(int argc, char* argv[]) {
                 if constexpr (std::is_void_v<Criteria>) {
                   // Criteria = void => plain bi-criteria (or bmrapp)
                   if (use_bmrap) {
-                    if constexpr (std::is_same_v<
-                                      AlgoState,
-                                      routing::gpu::gpu_raptor_state>) {
-                      return routing::bmrap_profile_search<bmrapp_criteria_t>(
-                          tt, nullptr, w.ss_, *w.rs_, w.mc_, std::move(q), dir,
-                          std::nullopt, bmrap_gpu_mc);
-                    } else {
-                      return routing::bmrap_profile_search<bmrapp_criteria_t>(
-                          tt, nullptr, w.ss_, *w.rs_, w.mc_, std::move(q), dir);
-                    }
+                    return routing::bmrap_search<bmrapp_criteria_t>(
+                        tt, nullptr, w.ss_, *w.rs_, w.mc_, std::move(q), dir);
                   }
                   return use_pong
                              ? routing::pong_search(tt, nullptr, w.ss_, *w.rs_,
@@ -1275,16 +1233,9 @@ int main(int argc, char* argv[]) {
 
 #if defined(NIGIRI_CUDA)
           if (run_gpu && use_bmrap) {
-            // one cell per mc placement ("gpu.mc0": mc phases on the CPU,
-            // "gpu.mc1": on the device); keeping the engine the last label
-            // token checks all of them as one algorithm
-            for (auto const m : bmrap_gpu_mc_v) {
-              bmrap_gpu_mc = m != 0;
-              cells.push_back(
-                  run.template operator()<routing::gpu::gpu_raptor_state>(
-                      "gpu.mc" + std::to_string(m != 0 ? 1 : 0), gpu_states_v,
-                      *gpu_tt, mc_limits));
-            }
+            cells.push_back(
+                run.template operator()<routing::gpu::gpu_raptor_state>(
+                    "gpu", gpu_states_v, *gpu_tt, mc_limits));
           } else if (run_gpu && !use_restricted) {  // a cpu reference
             cells.push_back(
                 is_mc

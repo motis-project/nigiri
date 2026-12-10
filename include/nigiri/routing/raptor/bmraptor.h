@@ -12,13 +12,10 @@ namespace nigiri::routing {
 
 struct mcraptor_state;
 
-// Restricted Pareto sets (Delling, Dibbelt, Pajor, ALENEX'19) as a profile
-// search, see bmrap_profile.cc. AlgoState: the 2-criteria state (raptor_state
-// or gpu::gpu_raptor_state). mc_state: the state of the mc phases when they run
-// on the CPU. gpu_mc: run the mc phases on the device too if AlgoState is
-// the device state and its mc state can be allocated.
+// mcraptor_state: the mc phases' state on the CPU; a GPU AlgoState brings its
+// own (gpu_raptor_state::mc_state()) and ignores it
 template <typename Criteria, typename AlgoState>
-routing_result bmrap_profile_search(
+routing_result bmrap_search(
     timetable const&,
     rt_timetable const*,
     search_state&,
@@ -26,7 +23,6 @@ routing_result bmrap_profile_search(
     mcraptor_state&,
     query,
     direction search_dir,
-    std::optional<std::chrono::seconds> timeout = std::nullopt,
-    bool gpu_mc = true);
+    std::optional<std::chrono::seconds> timeout = std::nullopt);
 
 }  // namespace nigiri::routing

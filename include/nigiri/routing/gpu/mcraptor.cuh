@@ -133,8 +133,8 @@ struct gpu_mcraptor_state::impl {
     pairwise_.resize(static_cast<std::size_t>(n_sms * sm_threads) / kWarpSize *
                      kPairwiseBufferSize);
 
+    guide_labels_.resize(limits.guide_labels_);
     for (auto& g : guide_) {
-      g.labels_.resize(limits.guide_labels_);
       g.begin_.resize(n_locations);
       g.n_.resize(n_locations);
       g.count_.resize(1U);
@@ -202,14 +202,16 @@ struct gpu_mcraptor_state::impl {
   thrust::device_vector<std::uint32_t> counters_;
 
   // one guide copy per direction, taken by its searches and read by the other
-  // direction's; outlives the search, and so does its overflow flag
+  // direction's; outlives the search, and so does its overflow flag. Both
+  // share the labels: a guided search's copy goes behind the copy guiding it
+  // (still in use), an unguided one's starts at the front.
   struct guide_copy {
-    thrust::device_vector<mc_guide_entry> labels_;
     thrust::device_vector<std::uint32_t> begin_;
     thrust::device_vector<std::uint32_t> n_;
-    thrust::device_vector<std::uint32_t> count_;
+    thrust::device_vector<std::uint32_t> count_;  // end in guide_labels_
     thrust::device_vector<std::uint32_t> overflow_;
   };
+  thrust::device_vector<mc_guide_entry> guide_labels_;
   std::array<guide_copy, 2> guide_;
   thrust::device_vector<mc_guide_target> guide_targets_;
   pinned_host_buffer<mc_guide_target> guide_targets_pin_;
@@ -406,14 +408,16 @@ gpu_mcraptor<SearchDir, Criteria>::gpu_mcraptor(
   reset_arrivals();
 }
 
-inline mc_guide_copy guide_view(gpu_mcraptor_state::impl::guide_copy& g) {
+inline mc_guide_copy guide_view(gpu_mcraptor_state::impl& s,
+                                unsigned const dir_idx) {
   auto const ptr = [](auto& v) { return thrust::raw_pointer_cast(v.data()); };
-  return {.labels_ = ptr(g.labels_),
+  auto& g = s.guide_[dir_idx];
+  return {.labels_ = ptr(s.guide_labels_),
           .begin_ = ptr(g.begin_),
           .n_ = ptr(g.n_),
           .count_ = ptr(g.count_),
           .overflow_ = ptr(g.overflow_),
-          .cap_ = static_cast<std::uint32_t>(g.labels_.size())};
+          .cap_ = static_cast<std::uint32_t>(s.guide_labels_.size())};
 }
 
 // guided by the other direction's copy (take_guide() points at its own)
@@ -475,7 +479,7 @@ mcraptor_impl<SearchDir, Criteria> make_impl(
                  .parents_ = {to_mutable_view(s.board_parents_)},
                  .criteria_ = {to_mutable_view(s.board_criteria_)}},
       .pairwise_ = to_mutable_view(s.pairwise_),
-      .guide_ = guide_view(s.guide_[dir_idx ^ 1U])};
+      .guide_ = guide_view(s, dir_idx ^ 1U)};
 }
 
 template <direction SearchDir, typename Criteria>
@@ -535,17 +539,19 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
   worst_at_dest_ = kFwd ? std::min(d_worst, worst_at_dest_)
                         : std::max(d_worst, worst_at_dest_);
 
-  auto const to_label = [&](std::pair<location_idx_t, unixtime_t> const& st) {
-    return start_label<SearchDir>(tt_, rtt_, start_, base(), start_time,
-                                  st.first, st.second);
-  };
-  auto* const starts_dev = s.starts_pin_.upload_async(
-      s.starts_dev_, starts_ | std::views::transform(to_label), s.stream_);
+  start_labels_.clear();
+  for (auto const& [l, t] : starts_) {
+    for_each_start_label<SearchDir>(
+        tt_, rtt_, start_, base(), start_time, l, t,
+        [&](mc_start_label const& sl) { start_labels_.push_back(sl); });
+  }
+  auto* const starts_dev =
+      s.starts_pin_.upload_async(s.starts_dev_, start_labels_, s.stream_);
 
   auto r = make_impl<SearchDir, Criteria>(
       s, kDirIdx, transfer_time_settings_, allowed_claszes_, required_filters_,
       ctx_, prf_idx_, base_, worst_at_dest_,
-      cuda::std::span<mc_start_label const>{starts_dev, starts_.size()});
+      cuda::std::span<mc_start_label const>{starts_dev, start_labels_.size()});
 
   // rt: the rt traffic days make rt-updated static transports inactive (the rt
   // scan covers them); tt_.bitfields_ stays static (is_route_active reads it).
@@ -564,10 +570,10 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
     r.bounds_ =
         cuda::std::span<delta_t const>{bounds_->device_, bounds_->size()};
     r.bounds_n_locations_ = bounds_->n_locations_;
-    r.bounds_budget_ = bounds_->budget_;
+    r.bounds_max_k_ = bounds_->max_k_;
     r.bounds_staggered_ = bounds_->staggered_;
   }
-  r.cur_budget_ = end_k - 1U;  // trips allowed for this start time
+  r.cur_max_k_ = end_k - 1U;  // trips allowed for this start time
   if (n_guide_targets_ != 0U) {
     r.guide_targets_ = cuda::std::span<mc_guide_target const>{
         thrust::raw_pointer_cast(s.guide_targets_.data()), n_guide_targets_};
@@ -720,12 +726,19 @@ void gpu_mcraptor<SearchDir, Criteria>::take_guide() {
   auto& s = *state_.impl_;
   auto& g = s.guide_[kDirIdx];
   async_byte_fill(g.n_, 0, s.stream_);
-  async_byte_fill(g.count_, 0, s.stream_);
   async_byte_fill(g.overflow_, 0, s.stream_);
+  if (guided_) {  // behind the copy guiding this search
+    CUDA_CHECK(cudaMemcpyAsync(
+        thrust::raw_pointer_cast(g.count_.data()),
+        thrust::raw_pointer_cast(s.guide_[kDirIdx ^ 1U].count_.data()),
+        sizeof(std::uint32_t), cudaMemcpyDeviceToDevice, s.stream_));
+  } else {
+    async_byte_fill(g.count_, 0, s.stream_);
+  }
   auto r = make_impl<SearchDir, Criteria>(s, kDirIdx, transfer_time_settings_,
                                           allowed_claszes_, required_filters_,
                                           ctx_, 0U, base_, worst_at_dest_, {});
-  r.guide_ = guide_view(g);  // its own direction's copy
+  r.guide_ = guide_view(s, kDirIdx);  // its own direction's copy
   launch(mc_take_guide_kernel<SearchDir, Criteria>, s.stream_, r);
 }
 
@@ -733,6 +746,7 @@ template <direction SearchDir, typename Criteria>
 void gpu_mcraptor<SearchDir, Criteria>::set_guide(
     std::vector<journey const*> const& targets) {
   auto& s = *state_.impl_;
+  guided_ = !targets.empty();  // even when unguided below: see take_guide()
   // beyond the target buffer: unguided, which is complete, only slower
   n_guide_targets_ = targets.size() <= kMcGuideTargetCap
                          ? static_cast<std::uint32_t>(targets.size())

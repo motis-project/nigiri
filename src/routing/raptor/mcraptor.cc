@@ -8,6 +8,7 @@
 
 #include "nigiri/location_routes.h"
 #include "nigiri/routing/raptor/mc_reconstruct.h"
+#include "nigiri/routing/search_location.h"
 #include "nigiri/rt/rt_timetable.h"
 #include "nigiri/special_stations.h"
 #include "nigiri/td_footpath.h"
@@ -41,10 +42,9 @@ basic_mcraptor<SearchDir, Criteria>::basic_mcraptor(
     mc_context const& ctx)
     : tt_{tt},
       rtt_{rtt},
-      state_{
-          state.resize(rtt != nullptr ? rtt->n_locations() : tt.n_locations(),
-                       tt.n_routes(),
-                       rtt != nullptr ? rtt->n_rt_transports() : 0U)},
+      state_{state.resize(n_search_locations(tt, rtt),
+                          tt.n_routes(),
+                          rtt != nullptr ? rtt->n_rt_transports() : 0U)},
       is_dest_{is_dest},
       dist_to_end_{dist_to_dest},
       td_dist_to_end_{td_dist_to_dest},
@@ -109,8 +109,10 @@ bool basic_mcraptor<SearchDir, Criteria>::bag_insert(
   }
   auto const bag = layer.span(l);
   auto const separate = no_transfer(l);
+  // A start (round 0) neither rejects nor evicts later rounds' labels: a
+  // walk-only start is no journey (as raptor's best_ without the starts).
   for (auto const& e : bag) {
-    if (e.round_ <= round &&
+    if (e.round_ <= round && (e.round_ != 0U || round == 0U) &&
         (separate ? e.by_route_ == by_route : !by_route || e.by_route_) &&
         dominates(e.crit_, crit)) {
       return false;
@@ -118,7 +120,7 @@ bool basic_mcraptor<SearchDir, Criteria>::bag_insert(
   }
   auto removed = std::size_t{0U};
   for (auto i = std::size_t{0U}; i != bag.size(); ++i) {
-    if (bag[i].round_ >= round &&
+    if (bag[i].round_ >= round && (round != 0U || bag[i].round_ == 0U) &&
         (separate ? bag[i].by_route_ == by_route
                   : by_route || !bag[i].by_route_) &&
         dominates(crit, bag[i].crit_)) {
@@ -177,7 +179,7 @@ void basic_mcraptor<SearchDir, Criteria>::execute(
     std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
     pareto_set<journey>& results) {
   auto const end_k = max_transfers + 2U;
-  cur_budget_ = end_k - 1U;
+  cur_max_k_ = end_k - 1U;
 
   auto const worst = kFwd ? std::ranges::max(worst_time_at_dest)
                           : std::ranges::min(worst_time_at_dest);
@@ -186,10 +188,13 @@ void basic_mcraptor<SearchDir, Criteria>::execute(
   auto const d_start = unix_to_delta(base(), start_time);
   cur_dep_ = d_start;
   for (auto const& [l, t] : starts_) {
-    auto const s =
-        start_label<SearchDir>(tt_, rtt_, start_, base(), start_time, l, t);
-    bag_insert(to_idx(s.l_), {s.arr_, Criteria::after_walk(0U, s.walk_)},
-               state_t::kNoBreadcrumb, /*round=*/0U, /*by_route=*/false);
+    for_each_start_label<SearchDir>(
+        tt_, rtt_, start_, base(), start_time, l, t,
+        [&](mc_start_label const& s) {
+          bag_insert(to_idx(s.l_), {s.arr_, Criteria::after_walk(0U, s.walk_)},
+                     state_t::kNoBreadcrumb, /*round=*/0U,
+                     /*by_route=*/false);
+        });
   }
   starts_.clear();
 
@@ -312,9 +317,10 @@ bool basic_mcraptor<SearchDir, Criteria>::alight(unsigned const k,
                                                  std::uint32_t const transport,
                                                  day_idx_t const day) {
   auto const lb = effective_lb(l_idx);
+  auto const post_arr = clamp(by_transport + transfer_time(l_idx));
   if (!is_better(by_transport, worst_at_dest_) || lb == kUnreachable ||
       !is_better(by_transport + dir(lb), worst_at_dest_) ||
-      bound_prunes(k, l_idx, by_transport)) {
+      bound_prunes(k, l_idx, post_arr)) {
     ++stats_.route_update_prevented_by_lower_bound_;
     return false;
   }
@@ -325,8 +331,7 @@ bool basic_mcraptor<SearchDir, Criteria>::alight(unsigned const k,
     ++stats_.route_update_prevented_by_lower_bound_;
     return false;
   }
-  auto const post_crit =
-      mc_value{clamp(by_transport + transfer_time(l_idx)), ride_crit.criteria_};
+  auto const post_crit = mc_value{post_arr, ride_crit.criteria_};
   auto const bc = mc_breadcrumb{.transport_ = transport,
                                 .parent_ = rl.parent_,
                                 .day_ = day,
@@ -566,7 +571,7 @@ void basic_mcraptor<SearchDir, Criteria>::update_footpaths(unsigned const k) {
               !is_better(crit.arr_ + dir(lb), worst_at_dest_) ||
               dest_dominates(k, crit, lb) ||
               !guide_feasible(target, k, crit.arr_, crit.criteria_) ||
-              bound_prunes(k, target, crit.arr_, transfer_time(target))) {
+              bound_prunes(k, target, crit.arr_)) {
             ++stats_.fp_update_prevented_by_lower_bound_;
             return;
           }
@@ -590,15 +595,15 @@ void basic_mcraptor<SearchDir, Criteria>::update_footpaths(unsigned const k) {
       }
     }
 
-    if (has_td_egress) {
+    if (has_td_egress) {  // each window can trade time for walk
       for (auto const& te : fp_labels_) {
-        auto const fp = get_td_duration<SearchDir>(td_egress->second,
-                                                   to_unix(te.crit_.arr_));
-        if (fp.has_value()) {
-          relax_egress(
-              te, static_cast<std::uint16_t>(fp->first.count()),
-              static_cast<std::uint16_t>(fp->second.duration_.count()));
-        }
+        for_each_td_duration<SearchDir>(
+            td_egress->second, to_unix(te.crit_.arr_),
+            [&](duration_t const d, td_offset const& o) {
+              relax_egress(te, static_cast<std::uint16_t>(d.count()),
+                           static_cast<std::uint16_t>(o.duration_.count()));
+              return true;
+            });
       }
     }
 
@@ -606,7 +611,7 @@ void basic_mcraptor<SearchDir, Criteria>::update_footpaths(unsigned const k) {
       auto const& td_fps = kFwd ? rtt_->td_footpaths_out_[prf_idx_][l]
                                 : rtt_->td_footpaths_in_[prf_idx_][l];
       for (auto const& te : fp_labels_) {
-        for_each_footpath<SearchDir>(
+        for_each_footpath_option<SearchDir>(
             td_fps, to_unix(te.crit_.arr_),
             [&](location_idx_t const fp_target, duration_t const duration,
                 duration_t const walk) {

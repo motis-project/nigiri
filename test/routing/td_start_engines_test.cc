@@ -112,7 +112,7 @@ std::vector<tuple_t> bmrapp(fixture const& f, routing::query q) {
   auto as = routing::raptor_state{};
   auto ms = routing::mcraptor_state{};
   return tuples(
-      *routing::bmrap_profile_search<routing::mc_criteria<>>(
+      *routing::bmrap_search<routing::mc_criteria<>>(
            f.tt_, nullptr, ss, as, ms, std::move(q), direction::kForward)
            .journeys_);
 }

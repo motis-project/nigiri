@@ -1041,11 +1041,11 @@ struct raptor_impl {
     if (bm_bounds_.empty()) {
       return false;
     }
-    if (k > bounds_budget_) {
+    if (k > bounds_max_k_) {
       return true;
     }
     return !is_better_or_eq(
-        t, bm_bounds_[static_cast<std::size_t>(bounds_budget_ - k) *
+        t, bm_bounds_[static_cast<std::size_t>(bounds_max_k_ - k) *
                           bounds_n_locations_ +
                       l]);
   }
@@ -1067,7 +1067,7 @@ struct raptor_impl {
   // empty: not bound-pruned
   cuda::std::span<delta_t const> bm_bounds_{};
   std::uint32_t bounds_n_locations_{0U};
-  std::uint8_t bounds_budget_{0U};
+  std::uint8_t bounds_max_k_{0U};
   // the starts' round (staggered runs)
   std::uint8_t start_round_{0U};
   // relaxed target pruning, see update_time_at_dest()

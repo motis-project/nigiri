@@ -79,6 +79,29 @@ TEST(routing, walk_to_destination_does_not_hide_journey) {
   EXPECT_EQ(kTen + 7min, results.begin()->dest_time_);
 }
 
+// The same arriving at 10:07 (a fixed time, backward): the walk-only start at
+// S (D -> S, 10:02) must not hide the journey's walk S -> P (10:01) either.
+TEST(routing, walk_to_destination_does_not_hide_journey_bwd) {
+  auto const tt = loader::load(loader::mem_dir::read(kWalkToDestination),
+                               {2019_y / May / 1, 2019_y / May / 2});
+  auto const loc = [&](std::string_view const id) {
+    return tt.find(location_id{id, source_idx_t{0}}).value();
+  };
+  auto const results = raptor_search(
+      tt, nullptr,
+      routing::query{
+          .start_time_ = kTen + 7min,
+          .start_match_mode_ = routing::location_match_mode::kEquivalent,
+          .dest_match_mode_ = routing::location_match_mode::kEquivalent,
+          .start_ = {{loc("D"), 0min, 0U}},
+          .destination_ = {{loc("S"), 0min, 0U}},
+          .fastest_direct_factor_ = 10.0},
+      direction::kBackward);
+  ASSERT_EQ(1U, results.size());
+  EXPECT_EQ(kTen + 7min, results.begin()->start_time_);
+  EXPECT_EQ(kTen + 1min, results.begin()->dest_time_);
+}
+
 // Origin = destination: walking to P and taking BUS back to S is no journey.
 // PONG must not throw ("no pong found") for the round trip.
 constexpr auto const kOriginIsDestination = R"(

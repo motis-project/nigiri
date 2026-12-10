@@ -1,7 +1,7 @@
 #pragma once
 
 // The restricted Pareto set of BM-RAPTOR (bmrap_profile.cc): anchors, their
-// trip budget and deadline, and the restriction they define.
+// slacked k and deadline, and the restriction they define.
 
 #include <cmath>
 #include <cstdint>
@@ -12,7 +12,9 @@
 
 #include "utl/helpers/algorithm.h"
 
+#include "nigiri/routing/journey.h"
 #include "nigiri/routing/limits.h"
+#include "nigiri/routing/pareto_set.h"
 #include "nigiri/routing/raptor/bmrap_bounds.h"
 #include "nigiri/types.h"
 
@@ -23,7 +25,7 @@ constexpr bool is_better(auto const a, auto const b) {
   return Dir == direction::kForward ? a < b : a > b;
 }
 
-// sigma_tr of the paper: the extra trips of a budget, clamped
+// sigma_tr of the paper: the extra trips of a slacked k, clamped
 inline constexpr auto kTripSlack = 1.5;
 inline constexpr auto kTripSlackMin = 1.0;
 inline constexpr auto kTripSlackCap = 2.0;
@@ -33,6 +35,21 @@ struct anchor {
   unixtime_t anchored_, found_;
   std::uint8_t trips_;
 };
+
+// the anchors of a multicriteria result set: its 2-criteria front
+inline std::vector<anchor> anchors_of(pareto_set<journey> const& res) {
+  auto anchors = std::vector<anchor>{};
+  for (auto const& j : res) {
+    if (utl::none_of(res, [&](journey const& o) {
+          return o.dominates_without_mc_criteria(j) &&
+                 !j.dominates_without_mc_criteria(o);
+        })) {
+      anchors.push_back({j.start_time_, j.dest_time_,
+                         static_cast<std::uint8_t>(j.transfers_ + 1U)});
+    }
+  }
+  return anchors;
+}
 
 // Latest arrival of a journey with A(J) = a. The single definition for bounds
 // and restriction, which must agree.
@@ -46,8 +63,8 @@ inline unixtime_t anchor_deadline(anchor const& a) {
 }
 
 // floor(sigma_tr * |J|), clamped to `max`
-inline std::uint8_t trip_budget(std::uint8_t const trips,
-                                std::uint8_t const max) {
+inline std::uint8_t slacked_k(std::uint8_t const trips,
+                              std::uint8_t const max) {
   auto const extra =
       std::clamp(trips * (kTripSlack - 1.0), kTripSlackMin, kTripSlackCap);
   return static_cast<std::uint8_t>(
@@ -75,7 +92,7 @@ anchor const* anchor_of(std::vector<anchor> const& anchors,
   return best;
 }
 
-// J_R: an anchor, or within the trip budget and deadline of one of J_A(J) =
+// J_R: an anchor, or within the slacked k and deadline of one of J_A(J) =
 // the anchors on the front of the search from J's departure (each its own A
 // for its trips: what that search finds) arriving no later than A(J)
 template <direction SearchDir>
@@ -98,8 +115,7 @@ bool outside_restriction(std::vector<anchor> const& anchors,
 
            // Condition (3)
            auto const is_part_of_restricted_pareto_set =
-               trips <=
-                   trip_budget(o.trips_, std::uint8_t{kMaxTransfers + 1U}) &&
+               trips <= slacked_k(o.trips_, std::uint8_t{kMaxTransfers + 1U}) &&
                !is_better<SearchDir>(anchor_deadline(o), found);
 
            // J^R := { J | exists J' in J^A(J):
@@ -110,8 +126,8 @@ bool outside_restriction(std::vector<anchor> const& anchors,
 }
 
 // tau_dep^<-(v, i): the paper's reverse search per anchor from its deadline,
-// capped at its trip budget (compute_bounds() in bmrap_profile.cc). These are
-// its runs before reduction: per anchor its deadline and trip budget. The
+// capped at its slacked k (compute_bounds() in bmrap_profile.cc). These are
+// its runs before reduction: per anchor its deadline and slacked k. The
 // paper's cap: a journey with as many trips as an earlier-arriving anchor has
 // that one (or a better one) as A(J). A journey departing after that anchor is
 // found by a later step, which no longer has it - if the anchor departs at or
@@ -121,18 +137,19 @@ using bound_run = std::pair<unixtime_t, std::uint8_t>;
 template <direction SearchDir>
 std::vector<bound_run> bound_runs(std::vector<anchor> const& anchors,
                                   unixtime_t const horizon,
-                                  std::uint8_t const budget) {
+                                  std::uint8_t const max_k) {
   auto runs = std::vector<bound_run>{};
   runs.reserve(anchors.size());
   for (auto const& a : anchors) {
-    auto b = trip_budget(a.trips_, budget);
+    auto run_max_k = slacked_k(a.trips_, max_k);
     for (auto const& x : anchors) {
       if (x.trips_ > a.trips_ && is_better<SearchDir>(x.found_, a.found_) &&
           is_better<SearchDir>(horizon, x.anchored_)) {
-        b = std::min(b, static_cast<std::uint8_t>(x.trips_ - 1U));
+        run_max_k =
+            std::min(run_max_k, static_cast<std::uint8_t>(x.trips_ - 1U));
       }
     }
-    runs.emplace_back(anchor_deadline(a), b);
+    runs.emplace_back(anchor_deadline(a), run_max_k);
   }
   return runs;
 }

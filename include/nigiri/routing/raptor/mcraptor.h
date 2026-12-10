@@ -82,6 +82,40 @@ mc_start_label start_label(timetable const& tt,
   return label;
 }
 
+// start_label() and, at a td start, one label per later window walking less:
+// later, but less walking can be Pareto-optimal (for_each_td_duration())
+template <direction SearchDir, typename Fn>
+void for_each_start_label(timetable const& tt,
+                          rt_timetable const* rtt,
+                          mc_start const& start,
+                          date::sys_days const base,
+                          unixtime_t const start_time,
+                          location_idx_t const l,
+                          unixtime_t const t,
+                          Fn&& fn) {
+  auto const label =
+      start_label<SearchDir>(tt, rtt, start, base, start_time, l, t);
+  fn(label);
+  if (start.td_ == nullptr) {
+    return;
+  }
+  if (auto const it = start.td_->find(l); it != end(*start.td_)) {
+    for_each_td_duration<SearchDir>(
+        it->second, start_time, [&](duration_t const d, td_offset const& o) {
+          auto const walk = static_cast<std::uint16_t>(o.duration_.count());
+          if (walk < label.walk_) {
+            fn(mc_start_label{
+                .l_ = l,
+                .arr_ = unix_to_delta(base, SearchDir == direction::kForward
+                                                ? start_time + d
+                                                : start_time - d),
+                .walk_ = walk});
+          }
+          return true;
+        });
+  }
+}
+
 // A label's time (arrival; backward: departure) and criteria bits.
 struct mc_value {
   mc_value() = default;
@@ -384,23 +418,22 @@ private:
                       delta_t t,
                       criteria_bits_t criteria) const;
 
-  // t worse than tau_dep^<-(l, trips left)? The bound is post-transfer:
-  // footpath arrivals pay no buffer and pass it as `slack`.
+  // t worse than tau_dep^<-(l, trips left)? t and the matrix are post-
+  // transfer (see reach_matrix()): a transport arrival plus l's transfer, a
+  // footpath arrival as is.
   bool bound_prunes(unsigned const k,
                     std::uint32_t const l,
-                    delta_t const t,
-                    int const slack = 0) const {
+                    delta_t const t) const {
     if (bounds_ == nullptr) {
       return false;
     }
     // row: see bmrap_bounds::staggered_
-    auto const budget = std::min<unsigned>(cur_budget_, bounds_->budget_);
-    if (k > budget) {
+    auto const max_k = std::min<unsigned>(cur_max_k_, bounds_->max_k_);
+    if (k > max_k) {
       return true;
     }
-    auto const row = bounds_->staggered_ ? bounds_->budget_ - k : budget - k;
-    return !is_better_or_eq(
-        t, clamp(static_cast<int>(bounds_->at(row, l)) + slack));
+    auto const row = bounds_->staggered_ ? bounds_->max_k_ - k : max_k - k;
+    return !is_better_or_eq(t, bounds_->at(row, l));
   }
 
   // bounded, bound_prunes() is the tighter cutoff
@@ -465,7 +498,7 @@ private:
   delta_t worst_at_dest_;
   bmrap_bounds const* bounds_{nullptr};
   std::vector<mc_guide_target> guide_targets_;  // see set_guide()
-  unsigned cur_budget_{0U};  // trips of the current start time
+  unsigned cur_max_k_{0U};  // trips of the current start time
   std::vector<dest_entry> dest_bag_;
   delta_t cur_dep_{};
   std::vector<std::pair<location_idx_t, unixtime_t>> starts_;

@@ -393,8 +393,7 @@ void expect_bmrapp(query const& q,
   auto ss = search_state{};
   auto as = raptor_state{};
   auto ms = mcraptor_state{};
-  check(*bmrap_profile_search<Criteria>(test_tt(), rtt, ss, as, ms, q, dir)
-             .journeys_,
+  check(*bmrap_search<Criteria>(test_tt(), rtt, ss, as, ms, q, dir).journeys_,
         "bmrapp");
 #if defined(NIGIRI_CUDA)
   if (rtt != nullptr) {
@@ -403,8 +402,7 @@ void expect_bmrapp(query const& q,
   }
   auto const gtt = gpu::gpu_timetable{test_tt()};
   auto gs = gpu::gpu_raptor_state{gtt, gpu::gpu_mcraptor_limits{}};
-  check(*bmrap_profile_search<Criteria>(test_tt(), rtt, ss, gs, ms, q, dir)
-             .journeys_,
+  check(*bmrap_search<Criteria>(test_tt(), rtt, ss, gs, ms, q, dir).journeys_,
         "gpu bmrapp");
 #endif
 }

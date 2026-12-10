@@ -56,7 +56,7 @@ TEST(mcraptor_transfer_rules, banned_stop_keeps_walk_ins) {
   auto ss = routing::search_state{};
   auto as = routing::raptor_state{};
   auto ms = routing::mcraptor_state{};
-  EXPECT_EQ(1U, routing::bmrap_profile_search<routing::non_transit_criteria>(
+  EXPECT_EQ(1U, routing::bmrap_search<routing::non_transit_criteria>(
                     tt, nullptr, ss, as, ms, q, direction::kForward)
                     .journeys_->size());
 }
