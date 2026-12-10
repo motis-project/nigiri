@@ -571,10 +571,6 @@ bool update_run(source_idx_t const src,
   return true;
 }
 
-// Without a start_date the UTC date of the feed is not always the service date:
-// not west of UTC in the evening, nor for trips running past midnight. Take the
-// instance whose scheduled run is closest to the time of the feed (within 12
-// hours); keep `today` if there is none.
 date::sys_days guess_start_date(timetable const& tt,
                                 source_idx_t const src,
                                 gtfsrt::TripDescriptor const& td,
