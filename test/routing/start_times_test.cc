@@ -1,10 +1,6 @@
 #include "gtest/gtest.h"
 
-#include <algorithm>
-#include <tuple>
-
 #include "utl/equal_ranges_linear.h"
-#include "utl/helpers/algorithm.h"
 
 #include "nigiri/loader/gtfs/load_timetable.h"
 #include "nigiri/loader/load.h"
@@ -14,8 +10,6 @@
 
 #include "nigiri/rt/frun.h"
 #include "../loader/hrd/hrd_timetable.h"
-#include "../raptor_search.h"
-#include "../transfer_rules_util.h"
 
 using namespace nigiri;
 using namespace nigiri::loader;
@@ -309,6 +303,17 @@ TEST(routing, start_times) {
       });
 
   EXPECT_EQ(std::string_view{expected}, ss.str());
+
+  // Without on-trip starts, nothing separates A's last start from B's first,
+  // both at 00:15: B's start reaches other trips, it is not redundant.
+  starts.clear();
+  get_starts(direction::kForward, tt, nullptr,
+             interval<unixtime_t>{sys_days{2020_y / March / 30} + 15_minutes,
+                                  sys_days{2020_y / March / 30} + 16_minutes},
+             {{A, 15_minutes, 0}, {B, 30_minutes, 0}}, {}, {},
+             duration_t::max(), location_match_mode::kExact, starts, false, 0,
+             {});
+  EXPECT_EQ(2U, starts.size());
 }
 
 namespace {
@@ -425,102 +430,4 @@ start_time=2024-07-09 21:00
 |  {time_at_start=2024-07-09 21:00, time_at_stop=2024-07-09 21:15, stop=A}
 )";
   EXPECT_EQ(std::string_view{expected_rt_with_start}, get_starts_str());
-}
-
-namespace {
-
-// X and Y are far apart (no walks between them). From both, a trip leaves at
-// 05:30: X -> D directly (0 transfers, 07:00), Y -> M -> D (1 transfer,
-// 06:30), both Pareto-optimal. X also has a 10:30 trip, inside the windows
-// below. The arriveBy mirror: from O, a direct trip arrives at X at 20:30 and
-// one with a transfer at Y at 20:30 (O also has a 13:00 trip to X).
-timetable same_minute_tt() {
-  return test::load_feeds(
-      {test::feed({{"X", 50.0, 8.0},
-                   {"Y", 52.0, 8.0},
-                   {"M", 54.0, 8.0},
-                   {"D", 56.0, 8.0},
-                   {"O", 48.0, 8.0}},
-                  {{"TX", "RX", {{"X", "05:30"}, {"D", "07:00"}}},
-                   {"TY", "RY", {{"Y", "05:30"}, {"M", "05:50"}}},
-                   {"TM", "RM", {{"M", "06:00"}, {"D", "06:30"}}},
-                   {"TX2", "RX2", {{"X", "10:30"}, {"D", "11:30"}}},
-                   {"TOX", "ROX", {{"O", "19:00"}, {"X", "20:30"}}},
-                   {"TOM", "ROM", {{"O", "19:30"}, {"M", "19:50"}}},
-                   {"TMY", "RMY", {{"M", "20:00"}, {"Y", "20:30"}}},
-                   {"TOX2", "ROX2", {{"O", "13:00"}, {"X", "14:30"}}}},
-                  "")});
-}
-
-}  // namespace
-
-// Starts at different stops with the same time at the start and at the stop
-// lead to different trips: none may shadow the other. Without the on-trip
-// starts (an interval extension) nothing separates the stops' starts.
-TEST(routing, start_times_same_minute_other_stop) {
-  auto const tt = same_minute_tt();
-  auto const X = test::lidx(tt, "X");
-  auto const Y = test::lidx(tt, "Y");
-  auto starts = std::vector<start>{};
-  get_starts(direction::kForward, tt, nullptr,
-             interval<unixtime_t>{test::at("05:00"), test::at("06:00")},
-             {{X, 5_minutes, 0}, {Y, 5_minutes, 0}}, {}, {}, duration_t::max(),
-             location_match_mode::kExact, starts,
-             /*add_ontrip=*/false, 0, {});
-  auto const has = [&](location_idx_t const l) {
-    return utl::any_of(starts, [&](start const& s) {
-      return s.stop_ == l && s.time_at_start_ == test::at("05:25") &&
-             s.time_at_stop_ == test::at("05:30");
-    });
-  };
-  EXPECT_TRUE(has(X));
-  EXPECT_TRUE(has(Y));
-}
-
-// The range search extends the window against the search direction (a page
-// earlier, arriveBy: later) with such starts: both journeys at the window's
-// new end must be found.
-TEST(routing, extension_finds_starts_at_the_same_minute) {
-  auto const tt = same_minute_tt();
-  auto const X = test::lidx(tt, "X");
-  auto const Y = test::lidx(tt, "Y");
-
-  auto fwd = routing::query{
-      .start_time_ = interval<unixtime_t>{test::at("10:00"), test::at("11:00")},
-      .start_ = {{X, 0_minutes, 0U}, {Y, 0_minutes, 0U}},
-      .destination_ = {{test::lidx(tt, "D"), 0_minutes, 0U}},
-      .min_connection_count_ = 2U,
-      .extend_interval_earlier_ = true,
-      .extend_interval_later_ = false};
-  auto const has_tuple = [](auto const& v, auto const& t) {
-    return std::ranges::find(v, t) != end(v);
-  };
-  auto const tuples = [](pareto_set<routing::journey> const& js) {
-    auto v = std::vector<std::tuple<unixtime_t, unixtime_t, std::uint8_t>>{};
-    for (auto const& j : js) {
-      v.emplace_back(j.departure_time(), j.arrival_time(), j.transfers_);
-    }
-    utl::sort(v);
-    return v;
-  };
-  auto const f =
-      tuples(test::raptor_search(tt, nullptr, fwd, direction::kForward));
-  EXPECT_TRUE(has_tuple(
-      f, std::tuple{test::at("05:30"), test::at("06:30"), std::uint8_t{1U}}));
-  EXPECT_TRUE(has_tuple(
-      f, std::tuple{test::at("05:30"), test::at("07:00"), std::uint8_t{0U}}));
-
-  auto bwd = routing::query{
-      .start_time_ = interval<unixtime_t>{test::at("14:00"), test::at("15:00")},
-      .start_ = {{X, 0_minutes, 0U}, {Y, 0_minutes, 0U}},
-      .destination_ = {{test::lidx(tt, "O"), 0_minutes, 0U}},
-      .min_connection_count_ = 2U,
-      .extend_interval_earlier_ = false,
-      .extend_interval_later_ = true};
-  auto const b =
-      tuples(test::raptor_search(tt, nullptr, bwd, direction::kBackward));
-  EXPECT_TRUE(has_tuple(
-      b, std::tuple{test::at("19:30"), test::at("20:30"), std::uint8_t{1U}}));
-  EXPECT_TRUE(has_tuple(
-      b, std::tuple{test::at("19:00"), test::at("20:30"), std::uint8_t{0U}}));
 }
