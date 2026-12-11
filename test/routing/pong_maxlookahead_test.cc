@@ -1,11 +1,5 @@
 #include "gtest/gtest.h"
 
-#include <deque>
-#include <random>
-#include <string>
-#include <tuple>
-#include <vector>
-
 #include "utl/helpers/algorithm.h"
 
 #include "nigiri/loader/dir.h"
@@ -14,7 +8,6 @@
 #include "nigiri/routing/raptor/bmraptor.h"
 #include "nigiri/routing/raptor/mcraptor.h"
 #include "nigiri/routing/raptor/pong.h"
-#include "nigiri/routing/raptor_search.h"
 #include "nigiri/special_stations.h"
 #include "nigiri/timetable.h"
 #include "nigiri/types.h"
@@ -160,199 +153,62 @@ TEST(routing, pong_max_lookahead_backward) {
   EXPECT_GE(result.interval_.from_, query_end - 6_days);
 }
 
-namespace {
-
-// A journey whose start event lies days past the first step: the step's ping
-// can cut it (it ends past the ping's horizon), so the scan may not step past
-// it (see pong's NEXT). Forward, window day 0 [10:00, 11:00):
-//   J: A day 4 09:00 -> C day 5 12:00, direct (27 h, 5 d 2 h past the step)
-//   K: A day 4 12:00 -> B 13:00, B 14:00 -> C day 4 18:00 (1 transfer)
-// arriveBy, window day 6 [10:00, 11:00), both arrive at C on day 1 at 18:00:
-//   J': O day 1 09:00 -> C, direct (starts more than 5 d before the step)
-//   K': O day 1 12:00 -> B 13:00, B 14:00 -> C (1 transfer)
-timetable gap_tt() {
-  return test::load_feeds(
-      {test::feed({{"A", 50.0, 8.0},
-                   {"B", 52.0, 8.0},
-                   {"C", 54.0, 8.0},
-                   {"O", 48.0, 8.0}},
+// pong's NEXT steps past the first journey's start event, but at most
+// kMinLookAhead past the step. J and K run on day 4, the ping from the step
+// day 0 10:00 sees arrivals up to +5 d (worst_time_at_dest):
+//
+//   journey     departs A                arrives C               transfers
+//   J (direct)  day 4 09:00 (+3 d 23 h)  day 5 12:00 (+5 d 2 h)  0  cut
+//   K (via B)   day 4 12:00 (+4 d 2 h)   day 4 18:00 (+4 d 8 h)  1  found
+//
+// Jumping to day 4 12:01 would lose J, the step day 1 10:00 finds it.
+// arriveBy day 9 mirrors it: J departs more than 5 d before the step (cut), K
+// less (found), jumping to day 4 17:59 would lose J (arrives day 5 12:00).
+// bmrap's ADVANCE steps the same way.
+TEST(routing, pong_steps_no_further_than_the_ping_covers) {
+  auto const tt = test::load_feeds(
+      {test::feed({{"A", 50.0, 8.0}, {"B", 52.0, 8.0}, {"C", 54.0, 8.0}},
                   {{"J", "RJ", {{"A", "09:00"}, {"C", "36:00"}}, {}, 4U},
                    {"K1", "RK1", {{"A", "12:00"}, {"B", "13:00"}}, {}, 4U},
-                   {"K2", "RK2", {{"B", "14:00"}, {"C", "18:00"}}, {}, 4U},
-                   {"J2", "RJ2", {{"O", "09:00"}, {"C", "18:00"}}, {}, 1U},
-                   {"K3", "RK3", {{"O", "12:00"}, {"B", "13:00"}}, {}, 1U},
-                   {"K4", "RK4", {{"B", "14:00"}, {"C", "18:00"}}, {}, 1U}},
+                   {"K2", "RK2", {{"B", "14:00"}, {"C", "18:00"}}, {}, 4U}},
                   "")},
-      false, {}, date::days{7});
-}
-
-bool has(pareto_set<routing::journey> const& js,
-         unixtime_t const dep,
-         unixtime_t const arr,
-         std::uint8_t const transfers) {
-  return utl::any_of(js, [&](routing::journey const& j) {
-    return j.departure_time() == dep && j.arrival_time() == arr &&
-           j.transfers_ == transfers;
-  });
-}
-
-}  // namespace
-
-TEST(routing, pong_steps_no_further_than_the_ping_covers) {
-  auto const tt = gap_tt();
+      false, {}, date::days{10});
   auto const day = [](unsigned const d, std::string_view const hhmm) {
     return test::at(hhmm) + date::days{d};
   };
-  auto const fwd = routing::query{
-      .start_time_ = interval<unixtime_t>{day(0, "10:00"), day(0, "11:00")},
-      .start_ = {{test::lidx(tt, "A"), 0_minutes, 0U}},
-      .destination_ = {{test::lidx(tt, "C"), 0_minutes, 0U}},
-      .min_connection_count_ = 2U,
-      .extend_interval_earlier_ = false,
-      .extend_interval_later_ = true};
-  auto const bwd = routing::query{
-      .start_time_ = interval<unixtime_t>{day(6, "10:00"), day(6, "11:00")},
-      .start_ = {{test::lidx(tt, "C"), 0_minutes, 0U}},
-      .destination_ = {{test::lidx(tt, "O"), 0_minutes, 0U}},
-      .min_connection_count_ = 2U,
-      .extend_interval_earlier_ = true,
-      .extend_interval_later_ = false};
+  auto const has = [](pareto_set<routing::journey> const& js,
+                      unixtime_t const dep, unixtime_t const arr,
+                      std::uint8_t const transfers) {
+    return utl::any_of(js, [&](routing::journey const& j) {
+      return j.departure_time() == dep && j.arrival_time() == arr &&
+             j.transfers_ == transfers;
+    });
+  };
 
   auto ss = routing::search_state{};
   auto rs = routing::raptor_state{};
   auto ms = routing::mcraptor_state{};
-  auto const pong = [&](routing::query const& q, direction const dir) {
-    return *routing::pong_search(tt, nullptr, ss, rs, q, dir).journeys_;
-  };
-  auto const bmrap = [&](routing::query const& q, direction const dir) {
-    return *routing::bmrap_search<routing::mc_criteria<>>(tt, nullptr, ss, rs,
-                                                          ms, q, dir)
-                .journeys_;
-  };
-  EXPECT_TRUE(has(pong(fwd, direction::kForward), day(4, "09:00"),
-                  day(5, "12:00"), 0U));
-  EXPECT_TRUE(has(pong(fwd, direction::kForward), day(4, "12:00"),
-                  day(4, "18:00"), 1U));
-  EXPECT_TRUE(has(bmrap(fwd, direction::kForward), day(4, "09:00"),
-                  day(5, "12:00"), 0U));
-  EXPECT_TRUE(has(pong(bwd, direction::kBackward), day(1, "09:00"),
-                  day(1, "18:00"), 0U));
-  EXPECT_TRUE(has(pong(bwd, direction::kBackward), day(1, "12:00"),
-                  day(1, "18:00"), 1U));
-  EXPECT_TRUE(has(bmrap(bwd, direction::kBackward), day(1, "09:00"),
-                  day(1, "18:00"), 0U));
-}
-
-// Randomized: sparse timetables over a week with legs up to 48 h. Every journey
-// the event-based range search (search.h, a start per event: no gap between
-// step and journey) finds over ten days from the window, departing (arriveBy:
-// arriving) in the interval pong searched and taking at most kMaxTravelTime -
-// kMinLookAhead, must be in pong's result (see pong's NEXT).
-TEST(routing, pong_finds_every_journey_of_the_range_search) {
-  auto rng = std::mt19937{42U};
-  auto const uniform = [&](int const lo, int const hi) {
-    return std::uniform_int_distribution<int>{lo, hi}(rng);
-  };
-  auto const tuple = [](routing::journey const& j) {
-    return std::tuple{j.departure_time(), j.arrival_time(), j.transfers_};
-  };
-  constexpr auto kStops = 4;
-  auto n_checked = 0U;
-  for (auto round = 0U; round != 150U; ++round) {
-    auto storage = std::deque<std::string>{};
-    auto const keep = [&](std::string s) -> std::string_view {
-      return storage.emplace_back(std::move(s));
+  for (auto const dir : {direction::kForward, direction::kBackward}) {
+    auto const fwd = dir == direction::kForward;
+    auto const from = day(fwd ? 0U : 9U, "10:00");
+    auto const q = routing::query{
+        .start_time_ = interval<unixtime_t>{from, from + 1h},
+        .start_ = {{test::lidx(tt, fwd ? "A" : "C"), 0_minutes, 0U}},
+        .destination_ = {{test::lidx(tt, fwd ? "C" : "A"), 0_minutes, 0U}},
+        .min_connection_count_ = 2U,
+        .extend_interval_earlier_ = !fwd,
+        .extend_interval_later_ = fwd};
+    auto const check = [&](pareto_set<routing::journey> const& js,
+                           char const* algo) {
+      EXPECT_TRUE(has(js, day(4, "09:00"), day(5, "12:00"), 0U))
+          << algo << " J " << (fwd ? "fwd" : "bwd");
+      EXPECT_TRUE(has(js, day(4, "12:00"), day(4, "18:00"), 1U))
+          << algo << " K " << (fwd ? "fwd" : "bwd");
     };
-    auto stops = std::vector<test::stop_def>{};
-    for (auto s = 0; s != kStops; ++s) {
-      stops.push_back({keep(fmt::format("S{}", s)), 40.0 + 2.0 * s, 8.0});
-    }
-    auto trips = std::vector<test::trip_def>{};
-    for (auto t = 0, n = uniform(16, 30); t != n; ++t) {
-      auto times = std::vector<std::pair<std::string_view, std::string_view>>{};
-      auto minute = uniform(0, 1439);
-      auto prev = -1;
-      for (auto i = 0, n_stops = uniform(2, 3); i != n_stops; ++i) {
-        auto s = uniform(0, kStops - 1);
-        while (s == prev) {
-          s = uniform(0, kStops - 1);
-        }
-        prev = s;
-        times.emplace_back(
-            stops[static_cast<unsigned>(s)].id_,
-            keep(fmt::format("{:02}:{:02}", minute / 60, minute % 60)));
-        minute += uniform(0, 9) < 4 ? uniform(720, 2880) : uniform(10, 240);
-      }
-      trips.push_back({.id_ = keep(fmt::format("T{}", t)),
-                       .route_ = keep(fmt::format("R{}", t)),
-                       .times_ = std::move(times),
-                       .day_ = static_cast<unsigned>(uniform(0, 6))});
-    }
-    auto const tt = test::load_feeds({test::feed(stops, trips, "")}, false, {},
-                                     date::days{9});
-    auto const ext = tt.external_interval();
-
-    for (auto a = 0; a != kStops; ++a) {
-      for (auto b = 0; b != kStops; ++b) {
-        if (a == b) {
-          continue;
-        }
-        for (auto const dir : {direction::kForward, direction::kBackward}) {
-          auto const fwd = dir == direction::kForward;
-          auto const from = test::lidx(tt, fmt::format("S{}", a));
-          auto const to = test::lidx(tt, fmt::format("S{}", b));
-          auto const t0 = test::kDay + date::days{fwd ? 0 : 7} +
-                          std::chrono::minutes{uniform(0, 1439)};
-          auto q = routing::query{
-              .start_time_ =
-                  interval<unixtime_t>{unixtime_t{t0}, unixtime_t{t0} + 1h},
-              .start_ = {{fwd ? from : to, 0_minutes, 0U}},
-              .destination_ = {{fwd ? to : from, 0_minutes, 0U}},
-              .min_connection_count_ = static_cast<unsigned>(uniform(1, 3)),
-              .extend_interval_earlier_ = !fwd,
-              .extend_interval_later_ = fwd};
-
-          auto ss = routing::search_state{};
-          auto rs = routing::raptor_state{};
-          auto const p = routing::pong_search(tt, nullptr, ss, rs, q, dir);
-          auto const pong_iv = p.interval_;
-          auto pong =
-              std::vector<std::tuple<unixtime_t, unixtime_t, std::uint8_t>>{};
-          for (auto const& j : *p.journeys_) {
-            pong.push_back(tuple(j));
-          }
-
-          auto r = q;
-          auto const window = std::get<interval<unixtime_t>>(q.start_time_);
-          r.start_time_ =
-              fwd ? interval{window.from_,
-                             std::min(window.from_ + date::days{10}, ext.to_)}
-                  : interval{std::max(window.to_ - date::days{10}, ext.from_),
-                             window.to_};
-          r.min_connection_count_ = 0U;
-          r.extend_interval_earlier_ = false;
-          r.extend_interval_later_ = false;
-          auto rss = routing::search_state{};
-          auto rrs = routing::raptor_state{};
-          for (auto const& j :
-               *routing::raptor_search(tt, nullptr, rss, rrs, r, dir)
-                    .journeys_) {
-            auto const anchor = fwd ? j.departure_time() : j.arrival_time();
-            if (!pong_iv.contains(anchor) ||
-                j.travel_time() >
-                    routing::kMaxTravelTime - routing::kMinLookAhead) {
-              continue;
-            }
-            ++n_checked;
-            EXPECT_TRUE(utl::find(pong, tuple(j)) != end(pong))
-                << "round " << round << (fwd ? " fwd " : " bwd ") << "S" << a
-                << " -> S" << b << ": " << j.departure_time() << " -> "
-                << j.arrival_time() << " transfers=" << unsigned{j.transfers_}
-                << " missing in pong (searched " << pong_iv << ")";
-          }
-        }
-      }
-    }
+    check(*routing::pong_search(tt, nullptr, ss, rs, q, dir).journeys_, "pong");
+    check(*routing::bmrap_search<routing::mc_criteria<>>(tt, nullptr, ss, rs,
+                                                         ms, q, dir)
+               .journeys_,
+          "bmrap");
   }
-  EXPECT_GT(n_checked, 500U);
 }

@@ -361,15 +361,7 @@ routing_result pong(timetable const& tt,
     }
     q.flip_dir();
 
-    // NEXT: past the first pong journey's start event, at most kMinLookAhead
-    // past the step. Example, step Mon 10:00, the ping sees arrivals up to
-    // +5 d (worst_time_at_dest), both journeys run on Fridays:
-    //
-    //   journey     departs A            arrives C            transfers
-    //   J (direct)  Fri 09:00 (+3 d 23h) Sat 12:00 (+5 d 2 h) 0  cut
-    //   K (via B)   Fri 12:00 (+4 d 2 h) Fri 18:00 (+4 d 8 h) 1  found
-    //
-    // Jumping to Fri 12:01 would lose J, the step Tue 10:00 finds it.
+    // NEXT
     auto const first_it =
         utl::min_element(ping_results, [&](journey const& a, journey const& b) {
           return is_better(a.start_time_, b.start_time_);

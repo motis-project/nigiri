@@ -142,7 +142,7 @@ delay_propagation update_event(timetable const& tt,
                                event_type const ev_type,
                                gtfsrt::TripUpdate_StopTimeEvent const& ev,
                                std::optional<unixtime_t> const pred_time) {
-  if (ev.has_delay() && r.is_scheduled()) {
+  if (ev.has_delay() && !ev.has_time() && r.is_scheduled()) {
     return update_delay(tt, rtt, r, stop_idx, ev_type,
                         std::chrono::duration_cast<unixtime_t::duration>(
                             std::chrono::seconds{ev.delay()}),
