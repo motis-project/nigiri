@@ -138,6 +138,36 @@ TEST(rt, delay_test) {
   EXPECT_EQ(to_unix(journey->dest_time_), to_unix(expected_arrival));
 }
 
+TEST(rt, time_takes_precedence_over_delay) {
+  auto const tt =
+      loader::load(test_files(), {2019_y / March / 25, 2019_y / November / 1});
+  auto rtt = rt::create_rt_timetable(tt, date::sys_days{2019_y / May / 1});
+
+  // Arrival at B: scheduled 09:00Z, time = 09:10Z, conflicting delay = +3min.
+  rt::gtfsrt_update_buf(tt, rtt, source_idx_t{0}, "tag",
+                        rt::json_to_protobuf(R"({
+ "header": {
+  "gtfsRealtimeVersion": "2.0",
+  "incrementality": "FULL_DATASET",
+  "timestamp": "1556697600"
+ },
+ "entity": [{
+  "id": "1",
+  "tripUpdate": {
+   "trip": {"tripId": "T1", "startDate": "20190501"},
+   "stopTimeUpdate": [
+    {"stopSequence": 2, "arrival": {"time": "1556701800", "delay": 180}}
+   ]
+  }
+ }]
+})"));
+
+  auto const fr = resolve(tt, &rtt, "T1", "20190501");
+  ASSERT_TRUE(fr.is_rt());
+  EXPECT_EQ(sys_days{2019_y / May / 1} + 9h + 10min,
+            fr[1].time(event_type::kArr));
+}
+
 TEST(rt, stop_time_update_matching) {
   auto const tt = loader::load(mem_dir::read(R"(
 # agency.txt
