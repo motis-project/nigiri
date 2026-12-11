@@ -27,7 +27,7 @@ namespace nigiri::routing::gpu {
 // transfer, else a footpath l' -> location.
 //
 // Two special cases avoid needing a kind tag:
-//   * start seed: transport == kStartSentinel (reconstruction stops here)
+//   * start label: transport == kStartSentinel (reconstruction stops here)
 //   * intermodal egress: detected by location == kIntermodalTarget; the
 //     breadcrumb is the egress ride's regular transport payload (the journey
 //     terminal is its alighting stop; the last-mile leg is added on the

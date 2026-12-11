@@ -6,8 +6,9 @@
 #include "nigiri/types.h"
 
 namespace nigiri {
+struct shapes_storage;
 struct timetable;
-}
+}  // namespace nigiri
 
 namespace nigiri::loader {
 
@@ -25,9 +26,11 @@ struct import_context;
 
 void merge_duplicates(timetable&,
                       import_context&,
+                      shapes_storage*,
                       merge_threshold_t const&,
                       bool intra_src,
                       bool inter_src,
+                      bool identical,
                       std::filesystem::path const& stats_dir,
                       vector_map<source_idx_t, std::string> const& src_tags);
 

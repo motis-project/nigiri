@@ -11,6 +11,7 @@
 
 #include "../raptor_search.h"
 #include "../rt/util.h"
+#include "../transfer_rules_util.h"
 #include "results_to_string.h"
 
 using namespace date;
@@ -84,6 +85,8 @@ constexpr auto const kTests =
                                      {"A", "D", 2025_y / June / 18, true},
                                      {"B", "D", 2025_y / June / 18, true}};
 
+// The walk C -> C2 takes 6 minutes: after the delays, C at 00:00 only reaches
+// i+x (C1, 00:59), not k+x (C2, 00:05) with the same arrival as well.
 template <typename... Args>
 mem_dir test_files(Args... order) {
   constexpr auto const kTrips =
@@ -153,7 +156,7 @@ l,03:00:00,03:00:00,D2,1,0,0
 l,04:00:00,04:00:00,F,2,0,0
 
 # transfers.txt
-transfer_type,from_trip_id,to_trip_id
+transfer_type,from_trip_id,to_trip_id,from_stop_id,to_stop_id,min_transfer_time
 4,i,x
 4,k,x
 4,x,j
@@ -162,6 +165,7 @@ transfer_type,from_trip_id,to_trip_id
 4,k,x1
 4,x1,j
 4,x1,l
+2,,,C,C2,360
 )",
                                    kTrips[order]...));
 }
@@ -254,7 +258,7 @@ TEST(join_split, complex) {
     // x1: 18  // > 48:00
     // jl: 13, 14, 15, 17, 20, 21
     EXPECT_EQ(
-        R"([{"idx":0,"firstDay":"2025-06-11","lastDay":"2025-06-21","noLocations":10,"noTrips":6,"transportsXDays":30}])",
+        R"({"feeds":[{"idx":0,"firstDay":"2025-06-11","lastDay":"2025-06-21","noLocations":10,"noTrips":6,"transportsXDays":30}],"noRoutes":12,"profiles":[{"prf":0,"noFootpaths":12}]})",
         to_str(get_metrics(tt), tt));
   };
 
@@ -392,7 +396,7 @@ std::string cross_linked_duplicates_test_files(unsigned const n) {
   auto stop_times = std::string{};
   auto transfers = std::string{};
   for (auto i = 0U; i <= n; ++i) {
-    stops += fmt::format("S{0},S{0},,{0}.0,{0}.0,,\n", i);
+    stops += fmt::format("S{0},S{0},,{1}.0,{1}.0,,\n", i, i + 10U);
   }
   for (auto i = 0U; i != n; ++i) {
     auto const dep = 360U + 10U * i;
@@ -440,6 +444,26 @@ transfer_type,from_trip_id,to_trip_id
 
 }  // namespace
 
+// A trip that stays seated in itself is just a trip.
+TEST(join_split, self_loop_keeps_trip) {
+  auto const tt = load_feeds(
+      {feed({{"A", 50.0, 6.0}, {"B", 50.0, 6.5}},
+            {{"T", "R", {{"A", "10:00"}, {"B", "10:30"}}}}, "B,A,4,,,,T,T\n")});
+  EXPECT_EQ(at("10:30"), arrival_at(tt, "A", "B", "10:00"));
+}
+
+// T1 -> T2 -> T1: T2 -> T1 is no valid dwell (T1 leaves 23 h after T2
+// arrives), so the chain starts with T1 - neither trip may get lost.
+TEST(join_split, back_edge_keeps_trips) {
+  auto const tt =
+      load_feeds({feed({{"A", 50.0, 6.0}, {"B", 50.0, 6.5}},
+                       {{"T1", "R", {{"A", "10:00"}, {"B", "10:30"}}},
+                        {"T2", "R", {{"B", "10:40"}, {"A", "11:00"}}}},
+                       "B,B,4,,,,T1,T2\nA,A,4,,,,T2,T1\n")});
+  EXPECT_EQ(at("10:30"), arrival_at(tt, "A", "B", "10:00"));
+  EXPECT_EQ(at("11:00"), arrival_at(tt, "B", "A", "10:35"));
+}
+
 TEST(join_split, cross_linked_duplicates) {
   constexpr auto const kN = 20U;
   auto const tt =
@@ -449,7 +473,8 @@ TEST(join_split, cross_linked_duplicates) {
                    {}, {2026_y / March / 27, 2026_y / March / 28});
 
   // Too many combinations: all trips added without stay-seated transfers.
-  EXPECT_EQ(2U * kN, tt.transport_traffic_days_.size());
+  // The copies a and b are duplicates: merged into one transport each.
+  EXPECT_EQ(kN, tt.transport_traffic_days_.size());
   for (auto const ranges : tt.trip_transport_ranges_) {
     ASSERT_EQ(1U, ranges.size());
     EXPECT_EQ((interval<stop_idx_t>{0U, 2U}), ranges[0].second);

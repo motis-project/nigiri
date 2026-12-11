@@ -56,10 +56,22 @@ jobs:
         run: |
           ./build/cuda/nigiri-benchmark -p tt.bin \
             --engines cpu gpu \
-            --algo range pong \
-            --modes s2s c2c \
+            --algo range pong mcraptor \
+            --modes s2s c2c s2c c2s \
             --dirs fwd bwd \
             -n 25
+
+      - name: Validate Germany (all criteria, CPU + GPU)
+        run: |
+          ./build/cuda/nigiri-benchmark -p tt.bin \
+            --engines cpu gpu \
+            --algo mcraptor+nt+am+ms \
+            --modes s2s c2c \
+            --dirs fwd bwd \
+            --threads 8 \
+            --mc_breadcrumbs 56000000 \
+            --mc_bag_pool_blocks 3000000 \
+            -n 10
 
       - name: Validate Germany (vias=1, CPU)
         run: |

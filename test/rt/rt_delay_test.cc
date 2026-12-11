@@ -2,6 +2,7 @@
 
 #include "nigiri/loader/gtfs/load_timetable.h"
 #include "nigiri/loader/load.h"
+#include "nigiri/resolve.h"
 #include "nigiri/routing/query.h"
 #include "nigiri/rt/create_rt_timetable.h"
 #include "nigiri/rt/frun.h"
@@ -30,6 +31,7 @@ DB,Deutsche Bahn,https://deutschebahn.com,Europe/Berlin
 stop_id,stop_name,stop_desc,stop_lat,stop_lon,stop_url,location_type,parent_station
 A,A,,0.0,1.0,,
 B,B,,0.02,1.03,,
+Z,Z,,-5.0,-5.0,,
 
 # calendar_dates.txt
 service_id,date,exception_type
@@ -38,15 +40,26 @@ S1,20190501,1
 # routes.txt
 route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
 R1,DB,RE 1,,,3
+R9,DB,9,,,3
 
 # trips.txt
 route_id,service_id,trip_id,trip_headsign,block_id
 R1,S1,T1,RE 1,
+R1,S1,T0,RE 1,
+R9,S1,TZ,9,
 
 # stop_times.txt
 trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
 T1,10:00:00,10:00:00,A,1,0,0
 T1,11:00:00,11:00:00,B,2,0,0
+T0,08:00:00,08:00:00,A,1,0,0
+T0,09:00:00,09:00:00,B,2,0,0
+TZ,07:00:00,07:00:00,Z,1,0,0
+TZ,07:55:00,07:55:00,A,2,0,0
+
+# transfers.txt
+from_stop_id,to_stop_id,transfer_type,min_transfer_time,from_route_id,to_route_id,from_trip_id,to_trip_id
+A,A,3,,,,TZ,T1
 )");
 }
 
@@ -88,6 +101,10 @@ TEST(rt, delay_test) {
   stop_update_b->set_stop_sequence(2U);
   stop_update_b->mutable_arrival()->set_delay(0);  // on time
 
+  // The forbidden transfer TZ -> T1 at A (TZ -> T0 stays allowed) moves T1 to
+  // a split route (stop A becomes a virtual location of A).
+  ASSERT_EQ(3U, tt.n_routes());
+
   auto const stats =
       rt::gtfsrt_update_msg(tt, rtt, source_idx_t{0}, "tag", msg);
   EXPECT_EQ(stats.total_entities_success_, 1U);
@@ -98,7 +115,6 @@ TEST(rt, delay_test) {
                                           sys_days{2019_y / May / 1} + 9h},
       .start_match_mode_ = routing::location_match_mode::kEquivalent,
       .dest_match_mode_ = routing::location_match_mode::kEquivalent,
-      .use_start_footpaths_ = true,
       .start_ = {{tt.locations_.location_id_to_idx_.at({"A", source_idx_t{0}}),
                   0_minutes, 0U}},
       .destination_ = {{tt.locations_.location_id_to_idx_.at(
@@ -110,8 +126,6 @@ TEST(rt, delay_test) {
       .extend_interval_later_ = false,
       .prf_idx_ = 0,
       .allowed_claszes_ = routing::all_clasz_allowed(),
-      .require_bike_transport_ = false,
-      .require_car_transport_ = false,
       .via_stops_ = {}};
 
   auto const result =
@@ -122,6 +136,36 @@ TEST(rt, delay_test) {
 
   auto const expected_arrival = sys_days{2019_y / May / 1} + 9h;
   EXPECT_EQ(to_unix(journey->dest_time_), to_unix(expected_arrival));
+}
+
+TEST(rt, time_takes_precedence_over_delay) {
+  auto const tt =
+      loader::load(test_files(), {2019_y / March / 25, 2019_y / November / 1});
+  auto rtt = rt::create_rt_timetable(tt, date::sys_days{2019_y / May / 1});
+
+  // Arrival at B: scheduled 09:00Z, time = 09:10Z, conflicting delay = +3min.
+  rt::gtfsrt_update_buf(tt, rtt, source_idx_t{0}, "tag",
+                        rt::json_to_protobuf(R"({
+ "header": {
+  "gtfsRealtimeVersion": "2.0",
+  "incrementality": "FULL_DATASET",
+  "timestamp": "1556697600"
+ },
+ "entity": [{
+  "id": "1",
+  "tripUpdate": {
+   "trip": {"tripId": "T1", "startDate": "20190501"},
+   "stopTimeUpdate": [
+    {"stopSequence": 2, "arrival": {"time": "1556701800", "delay": 180}}
+   ]
+  }
+ }]
+})"));
+
+  auto const fr = resolve(tt, &rtt, "T1", "20190501");
+  ASSERT_TRUE(fr.is_rt());
+  EXPECT_EQ(sys_days{2019_y / May / 1} + 9h + 10min,
+            fr[1].time(event_type::kArr));
 }
 
 TEST(rt, stop_time_update_matching) {
@@ -139,6 +183,7 @@ C1,C,,0.02,1.03,,0,C
 C2,C,,0.0201,1.03,,0,C
 D,D,,0.04,1.06,,
 E,E,,0.06,1.09,,
+Z,Z,,-5.0,-5.0,,
 
 # calendar_dates.txt
 service_id,date,exception_type
@@ -153,6 +198,8 @@ route_id,service_id,trip_id,trip_headsign,block_id
 R1,S1,T1,RE 1,
 R1,S1,T2,RE 1,
 R1,S1,T3,RE 1,
+R1,S1,T3a,RE 1,
+R1,S1,TZ,RE 1,
 
 # stop_times.txt
 trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
@@ -169,8 +216,28 @@ T3,12:00:00,12:00:00,A,1,0,0
 T3,12:10:00,12:10:00,C1,2,0,0
 T3,12:20:00,12:20:00,D,3,0,0
 T3,12:30:00,12:30:00,E,4,0,0
+T3a,11:45:00,11:45:00,A,1,0,0
+T3a,11:55:00,11:55:00,C1,2,0,0
+T3a,12:05:00,12:05:00,D,3,0,0
+T3a,12:15:00,12:15:00,E,4,0,0
+TZ,11:00:00,11:00:00,Z,1,0,0
+TZ,11:50:00,11:50:00,C1,2,0,0
+
+# transfers.txt
+from_stop_id,to_stop_id,transfer_type,min_transfer_time,from_route_id,to_route_id,from_trip_id,to_trip_id
+C1,C1,3,,,,TZ,T3
 )"),
                                {2019_y / May / 1, 2019_y / May / 2});
+
+  // The forbidden transfer TZ -> T3 at C1 (TZ -> T3a stays allowed) moves T3
+  // to a split route (stop C1 becomes a virtual location of C1).
+  {
+    auto const route_of = [&](std::string const& id) {
+      return tt
+          .transport_route_[resolve(tt, nullptr, id, "20190501").t_.t_idx_];
+    };
+    ASSERT_NE(route_of("T3"), route_of("T3a"));
+  }
 
   auto rtt = rt::create_rt_timetable(tt, sys_days{2019_y / May / 1});
   rt::gtfsrt_update_buf(tt, rtt, source_idx_t{0}, "tag",

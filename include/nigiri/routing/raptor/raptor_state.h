@@ -99,11 +99,14 @@ struct raptor_state {
             n_locations_};
   }
 
+  bool skip_optimize_footpaths_{false};
+
   unsigned n_locations_{};
   std::vector<delta_t> tmp_storage_;
   std::vector<delta_t> best_storage_;
   std::vector<delta_t> round_times_storage_;
   std::vector<delta_t> bounds_storage_;
+  cista::raw::flat_matrix<delta_t> one_to_all_arrivals_;
   bitvec station_mark_;
   bitvec prev_station_mark_;
   bitvec route_mark_;

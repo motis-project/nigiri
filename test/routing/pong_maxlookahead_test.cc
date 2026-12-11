@@ -1,5 +1,7 @@
 #include "gtest/gtest.h"
 
+#include "utl/helpers/algorithm.h"
+
 #include "nigiri/loader/dir.h"
 #include "nigiri/loader/load.h"
 
@@ -7,6 +9,8 @@
 #include "nigiri/special_stations.h"
 #include "nigiri/timetable.h"
 #include "nigiri/types.h"
+
+#include "../transfer_rules_util.h"
 
 using namespace date;
 using namespace nigiri;
@@ -66,7 +70,6 @@ routing::query make_query(timetable const& tt,
       .start_time_ = start_time,
       .start_match_mode_ = routing::location_match_mode::kEquivalent,
       .dest_match_mode_ = routing::location_match_mode::kEquivalent,
-      .use_start_footpaths_ = false,
       .start_ = {{fwd ? S0 : S1, 0min, 0U}},
       .destination_ = {{fwd ? S1 : S0, 0min, 0U}},
       .min_connection_count_ = kMinConnectionCount,
@@ -146,4 +149,56 @@ TEST(routing, pong_max_lookahead_backward) {
     EXPECT_GT(t, query_end - 6_days);
   }
   EXPECT_GE(result.interval_.from_, query_end - 6_days);
+}
+
+// pong's NEXT steps past the first journey's start event, but at most
+// kMinLookAhead past the step. J and K run on day 4, the ping from the step
+// day 0 10:00 sees arrivals up to +5 d (worst_time_at_dest):
+//
+//   journey     departs A                arrives C               transfers
+//   J (direct)  day 4 09:00 (+3 d 23 h)  day 5 12:00 (+5 d 2 h)  0  cut
+//   K (via B)   day 4 12:00 (+4 d 2 h)   day 4 18:00 (+4 d 8 h)  1  found
+//
+// Jumping to day 4 12:01 would lose J, the step day 1 10:00 finds it.
+// arriveBy day 9 mirrors it: J departs more than 5 d before the step (cut), K
+// less (found), jumping to day 4 17:59 would lose J (arrives day 5 12:00).
+TEST(routing, pong_steps_no_further_than_the_ping_covers) {
+  auto const tt = test::load_feeds(
+      {test::feed({{"A", 50.0, 8.0}, {"B", 52.0, 8.0}, {"C", 54.0, 8.0}},
+                  {{"J", "RJ", {{"A", "09:00"}, {"C", "36:00"}}, {}, 4U},
+                   {"K1", "RK1", {{"A", "12:00"}, {"B", "13:00"}}, {}, 4U},
+                   {"K2", "RK2", {{"B", "14:00"}, {"C", "18:00"}}, {}, 4U}},
+                  "")},
+      false, {}, date::days{10});
+  auto const day = [](unsigned const d, std::string_view const hhmm) {
+    return test::at(hhmm) + date::days{d};
+  };
+  auto const has = [](pareto_set<routing::journey> const& js,
+                      unixtime_t const dep, unixtime_t const arr,
+                      std::uint8_t const transfers) {
+    return utl::any_of(js, [&](routing::journey const& j) {
+      return j.departure_time() == dep && j.arrival_time() == arr &&
+             j.transfers_ == transfers;
+    });
+  };
+
+  auto ss = routing::search_state{};
+  auto rs = routing::raptor_state{};
+  for (auto const dir : {direction::kForward, direction::kBackward}) {
+    auto const fwd = dir == direction::kForward;
+    auto const from = day(fwd ? 0U : 9U, "10:00");
+    auto const q = routing::query{
+        .start_time_ = interval<unixtime_t>{from, from + 1h},
+        .start_ = {{test::lidx(tt, fwd ? "A" : "C"), 0_minutes, 0U}},
+        .destination_ = {{test::lidx(tt, fwd ? "C" : "A"), 0_minutes, 0U}},
+        .min_connection_count_ = 2U,
+        .extend_interval_earlier_ = !fwd,
+        .extend_interval_later_ = fwd};
+    auto const& js =
+        *routing::pong_search(tt, nullptr, ss, rs, q, dir).journeys_;
+    EXPECT_TRUE(has(js, day(4, "09:00"), day(5, "12:00"), 0U))
+        << "J " << (fwd ? "fwd" : "bwd");
+    EXPECT_TRUE(has(js, day(4, "12:00"), day(4, "18:00"), 1U))
+        << "K " << (fwd ? "fwd" : "bwd");
+  }
 }

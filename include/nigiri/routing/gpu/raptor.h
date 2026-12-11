@@ -6,8 +6,10 @@
 
 #include "nigiri/common/delta_t.h"
 #include "nigiri/routing/clasz_mask.h"
+#include "nigiri/routing/filter_mask.h"
 #include "nigiri/routing/journey.h"
 #include "nigiri/routing/limits.h"
+#include "nigiri/routing/mc_context.h"
 #include "nigiri/routing/pareto_set.h"
 #include "nigiri/routing/query.h"
 #include "nigiri/routing/raptor/raptor_stats.h"
@@ -20,8 +22,12 @@
 
 namespace nigiri::routing::gpu {
 
-inline bool gpu_supported(query const& q, rt_timetable const* = nullptr) {
-  return q.via_stops_.empty();
+constexpr auto kRtLocationCapacity = 8192U;
+
+inline bool is_gpu_supported(query const& q,
+                             rt_timetable const* rtt = nullptr) {
+  return q.via_stops_.empty() &&
+         (rtt == nullptr || rtt->n_rt_locations() <= kRtLocationCapacity);
 }
 
 struct gpu_timetable {
@@ -65,7 +71,7 @@ struct gpu_raptor {
       timetable const& tt,
       rt_timetable const* rtt,
       gpu_raptor_state& state,
-      bitvec& is_dest,
+      bitvec const& is_dest,
       std::array<bitvec, kMaxVias> const& is_via,
       std::vector<std::uint16_t> const& dist_to_dest,
       hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest,
@@ -73,12 +79,10 @@ struct gpu_raptor {
       std::vector<via_stop> const& via_stops,
       day_idx_t const base,
       clasz_mask_t const allowed_claszes,
-      bool const require_bike_transport,
-      bool const require_car_transport,
-      bool const is_wheelchair,
-      bool const no_compulsory_reservation_,
+      filter_mask_t const required_filters,
       transfer_time_settings const& tts,
-      profile_idx_t const prf_idx);
+      profile_idx_t const prf_idx,
+      mc_context const& = {});
 
   raptor_stats get_stats() const { return stats_; }
   void reset_arrivals();
@@ -94,10 +98,11 @@ struct gpu_raptor {
 
   void add_start(location_idx_t, unixtime_t, via_offset_t = 0U);
 
-  void execute(unixtime_t start_time,
-               std::uint8_t max_transfers,
-               unixtime_t worst_time_at_dest,
-               pareto_set<journey>& results);
+  void execute(
+      unixtime_t start_time,
+      std::uint8_t max_transfers,
+      std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
+      pareto_set<journey>& results);
 
   void reconstruct(query const&, journey&);
 
@@ -115,10 +120,7 @@ private:
   day_idx_t base_;
   raptor_stats stats_;
   clasz_mask_t allowed_claszes_;
-  bool require_bike_transport_;
-  bool require_car_transport_;
-  bool is_wheelchair_;
-  bool no_compulsory_reservation_;
+  filter_mask_t required_filters_;
   transfer_time_settings transfer_time_settings_;
 
   profile_idx_t prf_idx_;

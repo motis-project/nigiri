@@ -278,8 +278,8 @@ TEST(routing, start_times) {
              interval<unixtime_t>{sys_days{2020_y / March / 30},
                                   sys_days{2020_y / March / 31}},
              {{A, 15_minutes, 0}, {B, 30_minutes, 0}}, {}, {},
-             duration_t::max(), location_match_mode::kExact, false, starts,
-             true, 0, {});
+             duration_t::max(), location_match_mode::kExact, starts, true, 0,
+             {});
   std::sort(begin(starts), end(starts),
             [](auto&& a, auto&& b) { return a > b; });
   starts.erase(std::unique(begin(starts), end(starts)), end(starts));
@@ -303,6 +303,17 @@ TEST(routing, start_times) {
       });
 
   EXPECT_EQ(std::string_view{expected}, ss.str());
+
+  // Without on-trip starts, nothing separates A's last start from B's first,
+  // both at 00:15: B's start reaches other trips, it is not redundant.
+  starts.clear();
+  get_starts(direction::kForward, tt, nullptr,
+             interval<unixtime_t>{sys_days{2020_y / March / 30} + 15_minutes,
+                                  sys_days{2020_y / March / 30} + 16_minutes},
+             {{A, 15_minutes, 0}, {B, 30_minutes, 0}}, {}, {},
+             duration_t::max(), location_match_mode::kExact, starts, false, 0,
+             {});
+  EXPECT_EQ(2U, starts.size());
 }
 
 namespace {
@@ -362,7 +373,7 @@ TEST(routing, rt_start_times) {
                interval<unixtime_t>{sys_days{2024_y / July / 9} + 21_hours,
                                     sys_days{2024_y / July / 9} + 23_hours},
                {{A, 15_minutes, 0}}, {}, {}, duration_t::max(),
-               location_match_mode::kExact, false, starts, true, 0, {});
+               location_match_mode::kExact, starts, true, 0, {});
     std::sort(begin(starts), end(starts),
               [](auto&& a, auto&& b) { return a > b; });
     starts.erase(std::unique(begin(starts), end(starts)), end(starts));

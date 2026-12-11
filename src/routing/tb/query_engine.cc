@@ -35,12 +35,10 @@ query_engine<UseLowerBounds>::query_engine(
     std::vector<via_stop> const&,
     day_idx_t const base,
     clasz_mask_t,
-    bool,
-    bool,
-    bool,
-    bool,
+    filter_mask_t,
     transfer_time_settings,
-    profile_idx_t)
+    profile_idx_t,
+    mc_context const&)
     : tt_{tt},
       state_{state},
       is_dest_{is_dest},
@@ -96,15 +94,16 @@ query_engine<UseLowerBounds>::query_engine(
 }
 
 template <bool UseLowerBounds>
-void query_engine<UseLowerBounds>::execute(unixtime_t const start_time,
-                                           std::uint8_t const max_transfers,
-                                           unixtime_t const worst_time_at_dest,
-                                           pareto_set<journey>& results) {
+void query_engine<UseLowerBounds>::execute(
+    unixtime_t const start_time,
+    std::uint8_t const max_transfers,
+    std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
+    pareto_set<journey>& results) {
   tb_queue_dbg("--- EXECUTE START_TIME={}", start_time);
 
   for (auto k = 0U; k != kMaxTransfers; ++k) {
-    if (state_.t_min_[k] >= worst_time_at_dest) {
-      state_.t_min_[k] = worst_time_at_dest;
+    if (state_.t_min_[k] >= worst_time_at_dest[k + 1U]) {
+      state_.t_min_[k] = worst_time_at_dest[k + 1U];
       state_.parent_[k] = queue_entry::kNoParent;
     }
   }
@@ -277,7 +276,7 @@ void query_engine<UseLowerBounds>::reconstruct(query const& q,
                               location_match_mode const match_mode,
                               location_idx_t const l) {
     return utl::any_of(offsets, [&](offset const& o) {
-      return matches(tt_, match_mode, o.target(), l);
+      return matches(tt_, nullptr, match_mode, o.target(), l);
     });
   };
 

@@ -1,5 +1,6 @@
 #include "nigiri/transliteration.h"
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -16,11 +17,11 @@ namespace nigiri {
 
 /// lang_code needs to be null-terminated
 std::vector<UScriptCode> lang_get_scripts(char const* lang_code) {
-  UErrorCode status = U_ZERO_ERROR;
-  char locale[ULOC_FULLNAME_CAPACITY];
+  auto status = U_ZERO_ERROR;
+  auto locale = std::array<char, ULOC_FULLNAME_CAPACITY>{};
 
   auto const locale_len =
-      uloc_addLikelySubtags(lang_code, locale, sizeof(locale), &status);
+      uloc_addLikelySubtags(lang_code, locale.data(), locale.size(), &status);
 
   if (U_FAILURE(status)) {
     log(log_lvl::error, "timetable.lang_get_scripts",
@@ -28,15 +29,15 @@ std::vector<UScriptCode> lang_get_scripts(char const* lang_code) {
     return {};
   }
 
-  if (static_cast<std::size_t>(locale_len) >= sizeof(locale)) {
+  if (static_cast<std::size_t>(locale_len) >= locale.size()) {
     return {};
   }
 
-  char script[USCRIPT_CODE_LIMIT];
+  auto script = std::array<char, USCRIPT_CODE_LIMIT>{};
   status = U_ZERO_ERROR;
 
   auto const script_len =
-      uloc_getScript(locale, script, sizeof(script), &status);
+      uloc_getScript(locale.data(), script.data(), script.size(), &status);
 
   if (U_FAILURE(status)) {
     log(log_lvl::error, "timetable.lang_get_scripts",
@@ -45,14 +46,15 @@ std::vector<UScriptCode> lang_get_scripts(char const* lang_code) {
   }
 
   if (script_len == 0 ||
-      static_cast<std::size_t>(script_len) >= sizeof(script)) {
+      static_cast<std::size_t>(script_len) >= script.size()) {
     return {};
   }
 
-  UScriptCode codes[10];
+  auto codes = std::array<UScriptCode, 10>{};
   status = U_ZERO_ERROR;
 
-  auto const count = uscript_getCode(script, codes, 10, &status);
+  auto const count =
+      uscript_getCode(script.data(), codes.data(), codes.size(), &status);
 
   if (U_FAILURE(status)) {
     log(log_lvl::error, "timetable.lang_get_scripts",
@@ -64,34 +66,34 @@ std::vector<UScriptCode> lang_get_scripts(char const* lang_code) {
     return {};
   }
 
-  return {codes, codes + count};
+  return {begin(codes), begin(codes) + count};
 }
 
 std::string lang_code_without_country(std::string const& locale) {
-  UErrorCode status = U_ZERO_ERROR;
-  char language[ULOC_LANG_CAPACITY];
-  char script[ULOC_SCRIPT_CAPACITY];
+  auto status = U_ZERO_ERROR;
+  auto language = std::array<char, ULOC_LANG_CAPACITY>{};
+  auto script = std::array<char, ULOC_SCRIPT_CAPACITY>{};
 
-  uloc_getLanguage(locale.c_str(), language, sizeof(language), &status);
+  uloc_getLanguage(locale.c_str(), language.data(), language.size(), &status);
   if (U_FAILURE(status)) {
     return locale;
   }
 
   status = U_ZERO_ERROR;
-  uloc_getScript(locale.c_str(), script, sizeof(script), &status);
+  uloc_getScript(locale.c_str(), script.data(), script.size(), &status);
   if (U_FAILURE(status)) {
     return locale;
   }
 
   if (script[0] != '\0') {
-    return std::string{language} + "-" + script;
+    return std::string{language.data()} + "-" + script.data();
   }
 
-  return language;
+  return language.data();
 }
 
 std::string find_best_transliterator(std::string_view source_lang) {
-  UErrorCode ec = U_ZERO_ERROR;
+  auto ec = U_ZERO_ERROR;
 
   auto const ids = std::unique_ptr<icu::StringEnumeration>(
       icu::Transliterator::getAvailableIDs(ec));
@@ -100,7 +102,7 @@ std::string find_best_transliterator(std::string_view source_lang) {
   auto const prefix = std::format("{}-{}_Latn", source_lang, source_lang);
 
   while (auto const* id = ids->snext(ec)) {
-    std::string candidate;
+    auto candidate = std::string{};
     id->toUTF8String(candidate);
 
     if (candidate.starts_with(prefix)) {
@@ -122,7 +124,7 @@ std::optional<translation> transliterate(std::string_view source_string,
 
   auto const translit_id = find_best_transliterator(source_lang);
 
-  UErrorCode ec = U_ZERO_ERROR;
+  auto ec = U_ZERO_ERROR;
   auto const transliterator =
       std::unique_ptr<icu::Transliterator>(icu::Transliterator::createInstance(
           icu::UnicodeString::fromUTF8(translit_id),

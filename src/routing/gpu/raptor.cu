@@ -2,12 +2,10 @@
 
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <algorithm>
 #include <array>
 #include <iostream>
 #include <limits>
-#include <optional>
 
 // date/date.h (pulled in transitively via nigiri/types.h above) leaks a
 // `#define NOEXCEPT noexcept`. CCCL's concept machinery builds a requirement
@@ -17,315 +15,35 @@
 // concept header. Undo the leak before including any CUDA std header.
 #undef NOEXCEPT
 
-#include "cuda/std/array"
-#include "cuda/std/span"
+#include "nigiri/routing/gpu/cccl.cuh"
 
-#include "thrust/copy.h"
 #include "thrust/device_vector.h"
-#include "thrust/fill.h"
-#include "thrust/host_vector.h"
 
-#include "utl/get_or_create.h"
 #include "utl/helpers/algorithm.h"
 #include "utl/timer.h"
+#include "utl/visit.h"
 
 #include "nigiri/for_each_meta.h"
 #include "nigiri/logging.h"
 #include "nigiri/routing/gpu/cuda_check.cuh"
 #include "nigiri/routing/gpu/device_buffer.cuh"
+#include "nigiri/routing/gpu/device_query.cuh"
 #include "nigiri/routing/gpu/device_timetable.cuh"
+#include "nigiri/routing/gpu/launch.cuh"
 #include "nigiri/routing/gpu/pinned_host_buffer.cuh"
 #include "nigiri/routing/gpu/raptor_impl.cuh"
+#include "nigiri/routing/gpu/timetable_impl.cuh"
 #include "nigiri/routing/gpu/types.cuh"
+#include "nigiri/routing/raptor/reconstruct.h"
+#include "nigiri/rt/rt_timetable.h"
 #include "nigiri/td_footpath.h"
 
 namespace nigiri::routing::gpu {
-
-// words a device_bitvec<std::uint32_t> needs to hold n bits
-constexpr std::uint32_t n_bitvec_words(std::uint32_t const n) {
-  return n / 32U + 1U;
-}
-
-struct gpu_timetable::impl {
-  using t = timetable;
-  using fp_t = decltype(t{}.locations_.footpaths_out_[0]);
-
-  static std::vector<std::uint32_t> build_route_stop_offset(
-      timetable const& tt) {
-    auto v = std::vector<std::uint32_t>(tt.n_routes() + 1U);
-    for (auto r = 0U; r < tt.n_routes(); ++r) {
-      v[r + 1U] = v[r] + static_cast<std::uint32_t>(
-                             tt.route_location_seq_[route_idx_t{r}].size());
-    }
-    return v;
-  }
-
-  static std::vector<std::uint32_t> build_route_of_stop(
-      timetable const& tt, std::vector<std::uint32_t> const& off) {
-    auto v = std::vector<std::uint32_t>(off.back());
-    for (auto r = 0U; r < tt.n_routes(); ++r) {
-      for (auto s = off[r]; s < off[r + 1U]; ++s) {
-        v[s] = r;
-      }
-    }
-    return v;
-  }
-
-  explicit impl(timetable const& tt)
-      : n_locations_{tt.n_locations()},
-        n_routes_{tt.n_routes()},
-        transfer_time_{to_device(tt.locations_.transfer_time_)},
-        first_dep_{to_device(tt.transport_first_dep_)},
-        transport_pattern_{to_device(tt.transport_pattern_)},
-        route_times_{to_device(tt.route_times_)},
-        patterns_{to_device(tt.pattern_offsets_)},
-        route_clasz_{to_device(tt.route_clasz_)},
-        route_location_seq_{tt.route_location_seq_},
-        location_routes_{tt.location_routes_},
-        transport_traffic_days_{to_device(tt.transport_traffic_days_)},
-        route_traffic_days_{to_device(tt.route_traffic_days_)},
-        transport_route_{to_device(tt.transport_route_)},
-        bitfields_{to_device(tt.bitfields_)},
-        route_bikes_allowed_{to_device(tt.route_flags_[kBikesAllowed].blocks_)},
-        route_cars_allowed_{to_device(tt.route_flags_[kCarsAllowed].blocks_)},
-        route_wheelchair_accessible_{
-            to_device(tt.route_flags_[kWheelchairAccessible].blocks_)},
-        route_reservation_not_required_{
-            to_device(tt.route_flags_[kReservationNotRequired].blocks_)},
-        route_bike_sections_{tt.route_flags_per_section_[kBikesAllowed]},
-        route_car_sections_{tt.route_flags_per_section_[kCarsAllowed]},
-        route_wheelchair_sections_{
-            tt.route_flags_per_section_[kWheelchairAccessible]},
-        route_reservation_not_required_sections_{
-            tt.route_flags_per_section_[kReservationNotRequired]},
-        internal_interval_days_{tt.internal_interval_days()} {
-    auto const off = build_route_stop_offset(tt);
-    route_stop_offset_.assign(off.begin(), off.end());
-    auto const ros = build_route_of_stop(tt, off);
-    route_of_stop_.assign(ros.begin(), ros.end());
-    for (auto p = profile_idx_t{0U}; p != kNProfiles; ++p) {
-      footpaths_out_[p] = device_vecvec<fp_t>{tt.locations_.footpaths_out_[p]};
-      footpaths_in_[p] = device_vecvec<fp_t>{tt.locations_.footpaths_in_[p]};
-    }
-
-    // device-resident (launch-arg size, see device_transport_filters)
-    auto f = device_transport_filters<route_idx_t>{
-        .bike_ = {{to_view(route_bikes_allowed_)},
-                  to_view(route_bike_sections_)},
-        .car_ = {{to_view(route_cars_allowed_)}, to_view(route_car_sections_)},
-        .wheelchair_ = {{to_view(route_wheelchair_accessible_)},
-                        to_view(route_wheelchair_sections_)},
-        .reservation_not_required_ = {
-            {to_view(route_reservation_not_required_)},
-            to_view(route_reservation_not_required_sections_)}};
-    filters_ctx_.resize(1);
-    thrust::copy_n(&f, 1, filters_ctx_.begin());
-  }
-
-  device_timetable to_device_timetable() const {
-    auto dt = device_timetable{
-        .n_locations_ = n_locations_,
-        .n_routes_ = n_routes_,
-        .transfer_time_ = transfer_time_,
-        .first_dep_ = first_dep_,
-        .transport_pattern_ = transport_pattern_,
-        .route_times_ = route_times_,
-        .patterns_ = to_view(patterns_),
-        .route_clasz_ = to_view(route_clasz_),
-        .route_location_seq_ = to_view(route_location_seq_),
-        .location_routes_ = to_view(location_routes_),
-        .transport_traffic_days_ = to_view(transport_traffic_days_),
-        .route_traffic_days_ = to_view(route_traffic_days_),
-        .transport_route_ = to_view(transport_route_),
-        .bitfields_ = to_view(bitfields_),
-        .filters_ = thrust::raw_pointer_cast(filters_ctx_.data()),
-        .route_stop_offset_ = to_view(route_stop_offset_),
-        .route_of_stop_ = to_view(route_of_stop_),
-        .internal_interval_days_ = internal_interval_days_};
-    for (auto p = 0U; p != kNProfiles; ++p) {
-      dt.footpaths_out_[p] = to_view(footpaths_out_[p]);
-      dt.footpaths_in_[p] = to_view(footpaths_in_[p]);
-    }
-    return dt;
-  }
-
-  std::uint32_t n_locations_;
-  std::uint32_t n_routes_;
-
-  thrust::device_vector<u8_minutes> transfer_time_;
-  std::array<device_vecvec<fp_t>, kNProfiles> footpaths_out_;
-  std::array<device_vecvec<fp_t>, kNProfiles> footpaths_in_;
-
-  thrust::device_vector<delta> first_dep_;
-  thrust::device_vector<std::uint16_t> transport_pattern_;
-  thrust::device_vector<route_times> route_times_;
-  thrust::device_vector<delta> patterns_;
-  thrust::device_vector<clasz> route_clasz_;
-
-  device_vecvec<decltype(t{}.route_location_seq_)> route_location_seq_;
-  device_vecvec<decltype(t{}.location_routes_)> location_routes_;
-
-  thrust::device_vector<bitfield_idx_t> transport_traffic_days_;
-  thrust::device_vector<bitfield_idx_t> route_traffic_days_;
-  thrust::device_vector<route_idx_t> transport_route_;
-  thrust::device_vector<bitfield> bitfields_;
-  thrust::device_vector<std::uint64_t> route_bikes_allowed_;
-  thrust::device_vector<std::uint64_t> route_cars_allowed_;
-  thrust::device_vector<std::uint64_t> route_wheelchair_accessible_;
-  thrust::device_vector<std::uint64_t> route_reservation_not_required_;
-  device_vecvec<decltype(t{}.route_flags_per_section_[0])> route_bike_sections_;
-  device_vecvec<decltype(t{}.route_flags_per_section_[0])> route_car_sections_;
-  device_vecvec<decltype(t{}.route_flags_per_section_[0])>
-      route_wheelchair_sections_;
-  device_vecvec<decltype(t{}.route_flags_per_section_[0])>
-      route_reservation_not_required_sections_;
-  thrust::device_vector<device_transport_filters<route_idx_t>> filters_ctx_;
-  thrust::device_vector<std::uint32_t> route_stop_offset_;
-  thrust::device_vector<std::uint32_t> route_of_stop_;
-
-  interval<date::sys_days> internal_interval_days_;
-};
 
 gpu_timetable::gpu_timetable(timetable const& tt)
     : impl_{std::make_unique<impl>(tt)} {}
 
 gpu_timetable::~gpu_timetable() = default;
-
-struct gpu_rt_timetable::impl {
-  using rtt_t = rt_timetable;
-
-  static std::vector<clasz> build_rt_transport_clasz(rt_timetable const& rtt) {
-    auto v = std::vector<clasz>{};
-    v.reserve(rtt.n_rt_transports());
-    for (auto rt_t = 0U; rt_t != rtt.n_rt_transports(); ++rt_t) {
-      auto const sections =
-          rtt.rt_transport_section_clasz_[rt_transport_idx_t{rt_t}];
-      v.push_back(sections.empty() ? clasz::kOther : sections[0]);
-    }
-    return v;
-  }
-
-  impl(timetable const& tt, rt_timetable const& rtt)
-      : n_rt_transports_{rtt.n_rt_transports()},
-        base_day_idx_{rtt.base_day_idx_},
-        location_rt_transports_{
-            cista::raw::make_vecvec(rtt.location_rt_transports_)},
-        rt_transport_location_seq_{rtt.rt_transport_location_seq_},
-        rt_transport_stop_times_{rtt.rt_transport_stop_times_},
-        rt_transport_clasz_{to_device(build_rt_transport_clasz(rtt))},
-        transport_traffic_days_{to_device(rtt.transport_traffic_days_)},
-        bitfields_{to_device(rtt.bitfields_)},
-        rt_transport_bikes_allowed_{
-            to_device(rtt.rt_transport_flags_[kBikesAllowed].blocks_)},
-        rt_transport_cars_allowed_{
-            to_device(rtt.rt_transport_flags_[kCarsAllowed].blocks_)},
-        rt_transport_wheelchair_accessibility_{
-            to_device(rtt.rt_transport_flags_[kWheelchairAccessible].blocks_)},
-        rt_transport_reservation_not_required_{to_device(
-            rtt.rt_transport_flags_[kReservationNotRequired].blocks_)},
-        rt_bike_sections_{rtt.rt_flags_per_section_[kBikesAllowed]},
-        rt_car_sections_{rtt.rt_flags_per_section_[kCarsAllowed]},
-        rt_wheelchair_sections_{
-            rtt.rt_flags_per_section_[kWheelchairAccessible]},
-        rt_reservation_not_required_sections_{
-            rtt.rt_flags_per_section_[kReservationNotRequired]} {
-    utl::verify(
-        bc_transport_space_fits(tt.transport_route_.size(), n_rt_transports_),
-        "transport idx space too small: {} static + {} rt",
-        tt.transport_route_.size(), n_rt_transports_);
-
-    // Copy filters.
-    auto f = device_transport_filters<rt_transport_idx_t>{
-        .bike_ = {{to_view(rt_transport_bikes_allowed_)},
-                  to_view(rt_bike_sections_)},
-        .car_ = {{to_view(rt_transport_cars_allowed_)},
-                 to_view(rt_car_sections_)},
-        .wheelchair_ = {{to_view(rt_transport_wheelchair_accessibility_)},
-                        to_view(rt_wheelchair_sections_)},
-        .reservation_not_required_ = {
-            {to_view(rt_transport_reservation_not_required_)},
-            to_view(rt_reservation_not_required_sections_)}};
-    rt_filters_ctx_.resize(1);
-    thrust::copy_n(&f, 1, rt_filters_ctx_.begin());
-
-    // Copy td-footpaths.
-    for (auto p = profile_idx_t{0U}; p != kNProfiles; ++p) {
-      // for the host-side kernel dispatch
-      has_td_fps_[p] = rtt.has_td_footpaths_out_[p].any() ||
-                       rtt.has_td_footpaths_in_[p].any();
-
-      if (!has_td_fps_[p]) {
-        continue;
-      }
-
-      td_footpaths_out_[p] = device_vecvec<td_fp_t>{rtt.td_footpaths_out_[p]};
-      has_td_out_[p] = to_device(rtt.has_td_footpaths_out_[p].blocks_);
-      td_footpaths_in_[p] = device_vecvec<td_fp_t>{rtt.td_footpaths_in_[p]};
-      has_td_in_[p] = to_device(rtt.has_td_footpaths_in_[p].blocks_);
-    }
-
-    // device-resident view struct (the launch-parameter struct only carries
-    // a pointer; ~480B of views inline cost ~0.5% pong throughput)
-    auto td = device_rt_timetable::td_footpaths{};
-    for (auto p = 0U; p != kNProfiles; ++p) {
-      td.out_[p] = to_view(td_footpaths_out_[p]);
-      td.in_[p] = to_view(td_footpaths_in_[p]);
-      td.has_out_[p] = {to_view(has_td_out_[p])};
-      td.has_in_[p] = {to_view(has_td_in_[p])};
-    }
-    td_ctx_.resize(1);
-    thrust::copy_n(&td, 1, td_ctx_.begin());
-  }
-
-  device_rt_timetable to_device_rt_timetable() const {
-    auto d = device_rt_timetable{
-        .n_rt_transports_ = n_rt_transports_,
-        .base_day_idx_ = base_day_idx_,
-        .location_rt_transports_ = to_view(location_rt_transports_),
-        .rt_transport_location_seq_ = to_view(rt_transport_location_seq_),
-        .rt_transport_stop_times_ = to_view(rt_transport_stop_times_),
-        .rt_transport_clasz_ = to_view(rt_transport_clasz_),
-        .transport_traffic_days_ = to_view(transport_traffic_days_),
-        .bitfields_ = to_view(bitfields_),
-        .filters_ = thrust::raw_pointer_cast(rt_filters_ctx_.data()),
-        .td_ = thrust::raw_pointer_cast(td_ctx_.data())};
-    return d;
-  }
-
-  std::uint32_t n_rt_transports_;
-  day_idx_t base_day_idx_;
-
-  device_vecvec<vecvec<location_idx_t, rt_transport_idx_t>>
-      location_rt_transports_;
-  device_vecvec<decltype(rtt_t{}.rt_transport_location_seq_)>
-      rt_transport_location_seq_;
-  device_vecvec<decltype(rtt_t{}.rt_transport_stop_times_)>
-      rt_transport_stop_times_;
-  thrust::device_vector<clasz> rt_transport_clasz_;
-
-  thrust::device_vector<bitfield_idx_t> transport_traffic_days_;
-  thrust::device_vector<bitfield> bitfields_;
-  thrust::device_vector<std::uint64_t> rt_transport_bikes_allowed_;
-  thrust::device_vector<std::uint64_t> rt_transport_cars_allowed_;
-  thrust::device_vector<std::uint64_t> rt_transport_wheelchair_accessibility_;
-  thrust::device_vector<std::uint64_t> rt_transport_reservation_not_required_;
-  device_vecvec<decltype(rtt_t{}.rt_flags_per_section_[0])> rt_bike_sections_;
-  device_vecvec<decltype(rtt_t{}.rt_flags_per_section_[0])> rt_car_sections_;
-  device_vecvec<decltype(rtt_t{}.rt_flags_per_section_[0])>
-      rt_wheelchair_sections_;
-  device_vecvec<decltype(rtt_t{}.rt_flags_per_section_[0])>
-      rt_reservation_not_required_sections_;
-  thrust::device_vector<device_transport_filters<rt_transport_idx_t>>
-      rt_filters_ctx_;
-
-  using td_fp_t = decltype(rtt_t{}.td_footpaths_out_[0]);
-  std::array<device_vecvec<td_fp_t>, kNProfiles> td_footpaths_out_;
-  std::array<device_vecvec<td_fp_t>, kNProfiles> td_footpaths_in_;
-  std::array<thrust::device_vector<std::uint64_t>, kNProfiles> has_td_out_;
-  std::array<thrust::device_vector<std::uint64_t>, kNProfiles> has_td_in_;
-  std::array<bool, kNProfiles> has_td_fps_{};
-  thrust::device_vector<device_rt_timetable::td_footpaths> td_ctx_;
-};
 
 gpu_rt_timetable::gpu_rt_timetable(timetable const& tt, rt_timetable const& rtt)
     : impl_{std::make_unique<impl>(tt, rtt)} {}
@@ -343,8 +61,8 @@ struct gpu_raptor_state::impl {
       : tt_{gtt.impl_->to_device_timetable()} {
     cudaStreamCreate(&stream_);
 
-    auto const n_route_stops = tt_.route_of_stop_.size();
-    et_result_.resize(n_route_stops);
+    auto const n_route_stops = tt_.route_of_stop_.data_.size();
+    et_result_.resize(n_route_stops, kEtInvalid);  // all-invalid between rounds
     et_task_list_.resize(n_route_stops);
     et_task_count_.resize(1U);
     route_list_.resize(tt_.n_routes_);
@@ -357,12 +75,9 @@ struct gpu_raptor_state::impl {
     tmp_.resize(tt_.n_locations_);
     best_.resize(tt_.n_locations_);
     round_times_.resize(tt_.n_locations_ * (kMaxTransfers + 2));
-    cudaMemsetAsync(thrust::raw_pointer_cast(round_times_.data()), 0xFF,
-                    round_times_.size() * sizeof(std::uint64_t), stream_);
-    cudaMemsetAsync(thrust::raw_pointer_cast(best_.data()), 0xFF,
-                    best_.size() * sizeof(std::uint64_t), stream_);
-    cudaMemsetAsync(thrust::raw_pointer_cast(tmp_.data()), 0xFF,
-                    tmp_.size() * sizeof(std::uint64_t), stream_);
+    async_byte_fill(round_times_, 0xFF, stream_);
+    async_byte_fill(best_, 0xFF, stream_);
+    async_byte_fill(tmp_, 0xFF, stream_);
     auto const n_loc_words = n_bitvec_words(tt_.n_locations_);
     station_mark_.resize(n_loc_words);
     prev_station_mark_.resize(n_loc_words);
@@ -376,120 +91,26 @@ struct gpu_raptor_state::impl {
         static_cast<std::size_t>(tt_.n_locations_) * (kMaxTransfers + 2U),
         stream_);
 
-    // is_dest + dist_to_dest differ between ping vs pong -> handled in
-    // upload_query (called by the gpu_raptor ctor -> one per dir)
+    // is_dest + dist_to_dest differ between ping vs pong -> query_[dir],
+    // uploaded by the gpu_raptor ctor
   }
 
-  ~impl() { cudaStreamDestroy(stream_); }
+  // Work still queued on the stream (e.g. the selective clears at the end of
+  // a query) would otherwise run on the buffers the members free below.
+  ~impl() {
+    cudaStreamSynchronize(stream_);
+    cudaStreamDestroy(stream_);
+  }
 
   // the only per-query sizing: the rt timetable may be absent or may have
   // grown (rt updates) since the last query on this state
   void resize_rt(unsigned const n_rt_transports) {
-    rt_transport_mark_.resize(n_bitvec_words(n_rt_transports));
+    rt_transport_mark_.ensure(n_bitvec_words(n_rt_transports), stream_);
   }
 
-  void upload_query(
-      unsigned const dir /* fwd=0 bwd=1 -> ping/pong can coexist */,
-      nigiri::bitvec const& is_dest,
-      std::vector<std::uint16_t> const& dist_to_dest,
-      hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest) {
-    is_intermodal_dest_[dir] = !dist_to_dest.empty();
-    // td dest offsets: flatten into sorted (loc, range, data) groups.
-    if (td_dist_to_dest.empty()) {
-      // reset used sizes: the state may have served a flex query before
-      td_dest_locs_dev_[dir].clear();
-      td_dest_ranges_dev_[dir].clear();
-      td_dest_data_dev_[dir].clear();
-    } else {
-      auto locs = std::vector<location_idx_t>{};
-      locs.reserve(td_dist_to_dest.size());
-      for (auto const& [l, _] : td_dist_to_dest) {
-        locs.push_back(l);
-      }
-      utl::sort(locs);  // hash_map order is not deterministic
-      auto ranges = std::vector<std::uint32_t>{0U};
-      auto td_data = std::vector<td_offset>{};
-      for (auto const l : locs) {
-        auto const& v = td_dist_to_dest.at(l);
-        td_data.insert(end(td_data), begin(v), end(v));
-        ranges.push_back(static_cast<std::uint32_t>(td_data.size()));
-      }
-
-      auto* const locs_pin = td_dest_locs_pin_[dir].ensure(locs.size());
-      std::copy(locs.begin(), locs.end(), locs_pin);
-      auto* const ranges_pin = td_dest_ranges_pin_[dir].ensure(ranges.size());
-      std::copy(ranges.begin(), ranges.end(), ranges_pin);
-      auto* const data_pin = td_dest_data_pin_[dir].ensure(td_data.size());
-      std::copy(td_data.begin(), td_data.end(), data_pin);
-      utl::verify(
-          cudaSuccess ==
-                  cudaMemcpyAsync(
-                      td_dest_locs_dev_[dir].ensure(locs.size(), stream_),
-                      locs_pin, locs.size() * sizeof(location_idx_t),
-                      cudaMemcpyHostToDevice, stream_) &&
-              cudaSuccess ==
-                  cudaMemcpyAsync(
-                      td_dest_ranges_dev_[dir].ensure(ranges.size(), stream_),
-                      ranges_pin, ranges.size() * sizeof(std::uint32_t),
-                      cudaMemcpyHostToDevice, stream_) &&
-              cudaSuccess ==
-                  cudaMemcpyAsync(
-                      td_dest_data_dev_[dir].ensure(td_data.size(), stream_),
-                      data_pin, td_data.size() * sizeof(td_offset),
-                      cudaMemcpyHostToDevice, stream_),
-          "could not copy td dest offsets");
-    }
-
-    // Copy dense list of destination locations.
-    {
-      auto dest_locs = std::vector<location_idx_t>{};
-      for (auto i = std::size_t{0U}; i != is_dest.size(); ++i) {
-        if (is_dest[i]) {
-          dest_locs.push_back(location_idx_t{static_cast<std::uint32_t>(i)});
-        }
-      }
-      n_dest_locs_[dir] = static_cast<std::uint32_t>(dest_locs.size());
-      if (!dest_locs.empty()) {
-        auto* const pin = dest_locs_pin_[dir].ensure(dest_locs.size());
-        std::copy(dest_locs.begin(), dest_locs.end(), pin);
-        utl::verify(
-            cudaSuccess ==
-                cudaMemcpyAsync(
-                    dest_locs_dev_[dir].ensure(dest_locs.size(), stream_), pin,
-                    dest_locs.size() * sizeof(location_idx_t),
-                    cudaMemcpyHostToDevice, stream_),
-            "could not copy dest locs");
-      }
-    }
-
-    // Copy is_dest.
-    is_dest_[dir].resize(is_dest.blocks_.size());
-    auto* const is_dest_pin = is_dest_pin_[dir].ensure(is_dest.blocks_.size());
-    std::copy(is_dest.blocks_.begin(), is_dest.blocks_.end(), is_dest_pin);
-    utl::verify(
-        cudaSuccess == cudaMemcpyAsync(
-                           thrust::raw_pointer_cast(is_dest_[dir].data()),
-                           is_dest_pin,
-                           is_dest.blocks_.size() *
-                               sizeof(std::decay_t<decltype(is_dest)>::block_t),
-                           cudaMemcpyHostToDevice, stream_),
-        "could not copy is_dest");
-
-    // Copy dist_to_dest.
-    dist_to_dest_dev_[dir].resize(dist_to_dest.size());
-    auto* const dd_pinned = dist_to_dest_[dir].ensure(dist_to_dest.size());
-    std::copy(dist_to_dest.begin(), dist_to_dest.end(), dd_pinned);
-    utl::verify(cudaSuccess ==
-                    cudaMemcpyAsync(
-                        thrust::raw_pointer_cast(dist_to_dest_dev_[dir].data()),
-                        dd_pinned, dist_to_dest.size() * sizeof(std::uint16_t),
-                        cudaMemcpyHostToDevice, stream_),
-                "could not copy dist to dest");
-  }
-
-  bool is_intermodal_dest_[2];  // per direction: [0]=fwd, [1]=bwd
   thrust::device_vector<std::uint32_t> any_marked_;
   thrust::device_vector<std::uint32_t> done_;
+  pinned_host_buffer<std::uint32_t> done_pin_;
 
   // 16bit time | 48bit breadcrumb
   thrust::device_vector<std::uint64_t> time_at_dest_;
@@ -500,33 +121,17 @@ struct gpu_raptor_state::impl {
   thrust::device_vector<std::uint32_t> station_mark_;
   thrust::device_vector<std::uint32_t> prev_station_mark_;
   thrust::device_vector<std::uint32_t> route_mark_;
-  thrust::device_vector<std::uint32_t> rt_transport_mark_;
+  device_buffer<std::uint32_t> rt_transport_mark_;  // zeroed by next_start_time
   thrust::device_vector<std::uint32_t> round_touched_;
   std::uint32_t round_touched_stride_{0U};
   bool has_reusable_round_times_{false};
 
   // per-direction query data: [0]=fwd, [1]=bwd (ping/pong interleave on the
   // shared state, each direction uploads its slot once in the ctor)
-  thrust::device_vector<std::uint64_t> is_dest_[2];
-  pinned_host_buffer<std::uint64_t> is_dest_pin_[2];
+  device_query query_[2];
 
-  thrust::device_vector<std::uint16_t> dist_to_dest_dev_[2];
-
-  // td egress offsets (q.td_dest_), sparse groups per direction;
-  // used size 0 = no td offsets (device never touched)
-  device_buffer<location_idx_t> td_dest_locs_dev_[2];
-  device_buffer<location_idx_t> dest_locs_dev_[2];
-  pinned_host_buffer<location_idx_t> dest_locs_pin_[2];
-  std::uint32_t n_dest_locs_[2]{0U, 0U};
-  device_buffer<std::uint32_t> td_dest_ranges_dev_[2];
-  device_buffer<td_offset> td_dest_data_dev_[2];
-  pinned_host_buffer<location_idx_t> td_dest_locs_pin_[2];
-  pinned_host_buffer<std::uint32_t> td_dest_ranges_pin_[2];
-  pinned_host_buffer<td_offset> td_dest_data_pin_[2];
-
-  pinned_host_buffer<std::uint16_t> dist_to_dest_[2];
   pinned_host_buffer<std::pair<location_idx_t, unixtime_t>> starts_;
-  thrust::device_vector<std::pair<location_idx_t, unixtime_t>> starts_dev_;
+  device_buffer<std::pair<location_idx_t, unixtime_t>> starts_dev_;
 
   // reusable reconstruction buffers
   pinned_host_buffer<location_idx_t> rec_dest_pin_;
@@ -536,8 +141,8 @@ struct gpu_raptor_state::impl {
 
   device_timetable tt_;
 
-  thrust::device_vector<std::uint32_t> et_result_;
-  thrust::device_vector<std::uint32_t> et_task_list_;
+  thrust::device_vector<packed_trip_t> et_result_;
+  thrust::device_vector<et_task> et_task_list_;
   thrust::device_vector<std::uint32_t> et_task_count_;
   thrust::device_vector<std::uint32_t> route_list_;
   thrust::device_vector<std::uint32_t> route_list_count_;
@@ -557,7 +162,7 @@ gpu_raptor<SearchDir, WithBounds>::gpu_raptor(
     timetable const& tt,
     rt_timetable const* rtt,
     gpu_raptor_state& state,
-    nigiri::bitvec& is_dest,
+    nigiri::bitvec const& is_dest,
     std::array<nigiri::bitvec, kMaxVias> const& /* is_via (GPU: no vias) */,
     std::vector<std::uint16_t> const& dist_to_dest,
     hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest,
@@ -565,26 +170,21 @@ gpu_raptor<SearchDir, WithBounds>::gpu_raptor(
     std::vector<via_stop> const& via_stops,
     day_idx_t const base,
     clasz_mask_t const allowed_claszes,
-    bool const require_bike_transport,
-    bool const require_car_transport,
-    bool const is_wheelchair,
-    bool const no_compulsory_reservation,
+    filter_mask_t const required_filters,
     transfer_time_settings const& tts,
-    profile_idx_t const prf_idx)
+    profile_idx_t const prf_idx,
+    mc_context const&)
     : tt_{tt},
       rtt_{rtt},
       gpu_rtt_{rtt == nullptr ? nullptr
                               : static_cast<gpu_rt_timetable const*>(
                                     rtt->gpu_rtt_.ptr_.get())},
-      n_locations_{tt_.n_locations()},
+      n_locations_{state.impl_->tt_.n_locations_},
       state_{state},
       is_dest_{is_dest},
       base_{base},
       allowed_claszes_{allowed_claszes},
-      require_bike_transport_{require_bike_transport},
-      require_car_transport_{require_car_transport},
-      is_wheelchair_{is_wheelchair},
-      no_compulsory_reservation_{no_compulsory_reservation},
+      required_filters_{required_filters},
       transfer_time_settings_{tts},
       prf_idx_{prf_idx},
       bounds_{state.impl_->bounds_dev_.ptr_} {
@@ -593,12 +193,14 @@ gpu_raptor<SearchDir, WithBounds>::gpu_raptor(
               "timetable (rt_timetable::gpu_rtt_)");
   state_.impl_->resize_rt(rtt == nullptr ? 0U : rtt->n_rt_transports());
   reset_arrivals();
-  state_.impl_->upload_query(kDirIdx, is_dest, dist_to_dest, td_dist_to_dest);
+  state_.impl_->query_[kDirIdx].upload_async(
+      is_dest, dist_to_dest, td_dist_to_dest, {}, state_.impl_->stream_);
 }
 
 template <direction SearchDir, bool WithBounds>
-__global__ void init_arrivals_kernel(raptor_impl<SearchDir, WithBounds> r,
-                                     unixtime_t const worst_time_at_dest) {
+__global__ void init_arrivals_kernel(
+    raptor_impl<SearchDir, WithBounds> r,
+    cuda::std::array<delta_t, kMaxTransfers + 2U> const worst_time_at_dest) {
   r.init_arrivals(worst_time_at_dest);
 }
 
@@ -632,15 +234,13 @@ __global__ void mark_rt_transports_kernel(raptor_impl<SearchDir, WithBounds> r,
 template <direction SearchDir,
           bool WithBounds,
           bool WithClaszFilter,
-          bool IsWheelchair,
           bool WithFilters>
 __global__ void update_rt_transports_kernel(
     raptor_impl<SearchDir, WithBounds> r, unsigned const k) {
   if (*r.done_) {
     return;
   }
-  r.template update_rt_transports<WithClaszFilter, IsWheelchair, WithFilters>(
-      k);
+  r.template update_rt_transports<WithClaszFilter, WithFilters>(k);
 }
 
 template <direction SearchDir, bool WithBounds>
@@ -667,13 +267,13 @@ __global__ void et_build_route_list_kernel(
   r.et_build_route_list();
 }
 
-template <direction SearchDir, bool WithBounds, bool IsWheelchair>
+template <direction SearchDir, bool WithBounds, bool WithFilters>
 __global__ void et_collect_tasks_kernel(raptor_impl<SearchDir, WithBounds> r,
                                         unsigned const k) {
   if (*r.done_) {
     return;
   }
-  r.template et_collect_tasks<IsWheelchair>(k);
+  r.template et_collect_tasks<WithFilters>(k);
 }
 
 template <direction SearchDir, bool WithBounds>
@@ -688,14 +288,13 @@ __global__ void et_run_lookups_kernel(raptor_impl<SearchDir, WithBounds> r,
 template <direction SearchDir,
           bool WithBounds,
           bool WithClaszFilter,
-          bool IsWheelchair,
           bool WithFilters>
 __global__ void loop_routes_kernel(raptor_impl<SearchDir, WithBounds> r,
                                    unsigned const k) {
   if (*r.done_) {
     return;
   }
-  r.template loop_routes<WithClaszFilter, IsWheelchair, WithFilters>(k);
+  r.template loop_routes<WithClaszFilter, WithFilters>(k);
 }
 
 template <direction SearchDir, bool WithBounds>
@@ -713,48 +312,28 @@ __global__ void begin_footpath_phase_kernel(
   r.begin_footpath_phase();
 }
 
-template <direction SearchDir,
-          bool WithBounds,
-          bool WithTdDest,
-          bool WithTdFootpaths>
+template <direction SearchDir, bool WithBounds, bool WithTdDest>
 __global__ void transfers_footpaths_kernel(raptor_impl<SearchDir, WithBounds> r,
                                            unsigned const k) {
   if (*r.done_) {
     return;
   }
-  r.template update_transfers_and_footpaths<WithTdDest, WithTdFootpaths>(k);
+  r.template update_transfers_and_footpaths<WithTdDest>(k);
   r.route_mark_.reset();
   r.rt_transport_mark_.reset();
 }
 
-template <typename Kernel>
-std::pair<int, int> launch_dims(Kernel kernel) {
-  thread_local auto cache = hash_map<void const*, std::pair<int, int>>{};
-  return utl::get_or_create(
-      cache, reinterpret_cast<void const*>(kernel), [&]() {
-        auto blocks = 0;
-        auto threads = 0;
-        cudaOccupancyMaxPotentialBlockSize(&blocks, &threads, kernel, 0, 0);
-        return std::pair{blocks, threads};
-      });
-}
-
-template <typename Kernel, typename... Args>
-void launch(Kernel kernel, cudaStream_t stream, Args&&... args) {
-  auto const [blocks, threads] = launch_dims(kernel);
-  kernel<<<blocks, threads, 0, stream>>>(std::forward<Args>(args)...);
-}
-
 template <direction PingDir>
-__global__ void fill_bounds_kernel(std::uint64_t const* const round_times,
-                                   delta_t* const bounds,
-                                   std::uint32_t const n_locations,
-                                   std::uint32_t const n_rows,
-                                   std::uint64_t const* const td_stops) {
+__global__ void fill_bounds_kernel(
+    std::uint64_t const* const round_times,
+    delta_t* const bounds,
+    std::uint32_t const n_locations,
+    std::uint32_t const n_rows,
+    cuda::std::span<std::uint64_t const> const td_stops) {
   auto const gid = get_global_thread_id();
   auto const stride = get_global_stride();
   for (auto l = gid; l < n_locations; l += stride) {
-    if (td_stops != nullptr && test_bit(td_stops, l)) {
+    if (l / 64U < td_stops.size() && test_bit(td_stops.data(), l)) {
       // Stop has td_footpaths -> no bounds.
       constexpr auto const kPassAll = PingDir == direction::kForward
                                           ? std::numeric_limits<delta_t>::min()
@@ -779,38 +358,28 @@ __global__ void fill_bounds_kernel(std::uint64_t const* const round_times,
 template <direction SearchDir, bool WithBounds>
 void gpu_raptor<SearchDir, WithBounds>::fill_bounds(std::size_t const n_rows) {
   auto& s = *state_.impl_;
-  auto const* td_stops = static_cast<std::uint64_t const*>(nullptr);
-  if (rtt_ != nullptr && has_profile_td_footpaths(prf_idx_) &&
-      rtt_->gpu_rtt_.ptr_ != nullptr) {
-    auto const* const gpu_rtt =
-        static_cast<gpu_rt_timetable const*>(rtt_->gpu_rtt_.ptr_.get());
+  auto td_stops = cuda::std::span<std::uint64_t const>{};
+  if (gpu_rtt_ != nullptr && has_profile_td_footpaths(prf_idx_)) {
     auto const& blocks = SearchDir == direction::kForward
-                             ? gpu_rtt->impl_->has_td_out_[prf_idx_]
-                             : gpu_rtt->impl_->has_td_in_[prf_idx_];
-    if (!blocks.empty()) {
-      td_stops = thrust::raw_pointer_cast(blocks.data());
-    }
+                             ? gpu_rtt_->impl_->has_td_out_[prf_idx_]
+                             : gpu_rtt_->impl_->has_td_in_[prf_idx_];
+    td_stops = to_view(blocks);
   }
-  launch(fill_bounds_kernel<SearchDir>, s.stream_,
-         thrust::raw_pointer_cast(s.round_times_.data()), s.bounds_dev_.ptr_,
-         s.tt_.n_locations_, static_cast<std::uint32_t>(n_rows), td_stops);
+  launch(fill_bounds_kernel<SearchDir>, s.stream_, ptr(s.round_times_),
+         s.bounds_dev_.ptr_, s.tt_.n_locations_,
+         static_cast<std::uint32_t>(n_rows), td_stops);
 }
 
 template <typename Fn>
 void dispatch_filtered(bool const with_clasz,
-                       bool const is_wheelchair,
                        bool const with_filters,
                        Fn&& fn) {
-  switch ((static_cast<unsigned>(with_clasz) << 2) |
-          (static_cast<unsigned>(is_wheelchair) << 1) |
+  switch ((static_cast<unsigned>(with_clasz) << 1) |
           static_cast<unsigned>(with_filters)) {
-    case 0b000: fn.template operator()<false, false, false>(); break;
-    case 0b001: fn.template operator()<false, false, true>(); break;
-    case 0b011: fn.template operator()<false, true, true>(); break;
-    case 0b100: fn.template operator()<true, false, false>(); break;
-    case 0b101: fn.template operator()<true, false, true>(); break;
-    case 0b111: fn.template operator()<true, true, true>(); break;
-    default: __builtin_unreachable();  // no 010/110 (wheelchair => filters)
+    case 0b00: fn.template operator()<false, false>(); break;
+    case 0b01: fn.template operator()<false, true>(); break;
+    case 0b10: fn.template operator()<true, false>(); break;
+    default: fn.template operator()<true, true>(); break;
   }
 }
 
@@ -833,10 +402,11 @@ __global__ void reconstruct_kernel(location_idx_t const* const dest_list,
 }
 
 template <direction SearchDir, bool WithBounds>
-void gpu_raptor<SearchDir, WithBounds>::execute(unixtime_t start_time,
-                                                std::uint8_t max_transfers,
-                                                unixtime_t worst_time_at_dest,
-                                                pareto_set<journey>& results) {
+void gpu_raptor<SearchDir, WithBounds>::execute(
+    unixtime_t const start_time,
+    std::uint8_t const max_transfers,
+    std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
+    pareto_set<journey>& results) {
   auto& s = *state_.impl_;
 
   // No start = nothing to do.
@@ -846,54 +416,31 @@ void gpu_raptor<SearchDir, WithBounds>::execute(unixtime_t start_time,
   }
 
   // Copy starts.
-  auto* const starts_pinned = s.starts_.ensure(starts_.size());
-  std::memset(starts_pinned, 0,  // otherwise initcheck flags
-              starts_.size() * sizeof(std::pair<location_idx_t, unixtime_t>));
-  std::copy(starts_.begin(), starts_.end(), starts_pinned);
-  if (s.starts_dev_.size() < starts_.size()) {
-    s.starts_dev_.resize(starts_.size());
-  }
-  cudaMemcpyAsync(
-      thrust::raw_pointer_cast(s.starts_dev_.data()), starts_pinned,
-      starts_.size() * sizeof(std::pair<location_idx_t, unixtime_t>),
-      cudaMemcpyHostToDevice, s.stream_);
-  auto const starts =
-      cuda::std::span<std::pair<location_idx_t, unixtime_t> const>{
-          thrust::raw_pointer_cast(s.starts_dev_.data()), starts_.size()};
+  s.starts_.upload_async(s.starts_dev_, starts_, s.stream_);
+  auto const starts = to_view(s.starts_dev_);
 
-  cudaStreamSynchronize(s.stream_);
-  CUDA_CHECK(cudaPeekAtLastError());
+  CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
 
   auto const rt_active = gpu_rtt_ != nullptr;
 
   auto const rt_transports_active =
       rt_active && gpu_rtt_->impl_->n_rt_transports_ != 0U;
-  auto const with_td_dest = s.td_dest_locs_dev_[kDirIdx].size() > 0U;
-  auto const with_td_fps = rt_active && has_profile_td_footpaths(prf_idx_) &&
-                           gpu_rtt_->impl_->has_td_fps_[prf_idx_];
+  auto const& q = s.query_[kDirIdx];
+  auto const with_td_dest = !q.td_dest_.locs().empty();
   auto r = raptor_impl<SearchDir, WithBounds>{
-      .any_marked_ = thrust::raw_pointer_cast(s.any_marked_.data()),
-      .done_ = thrust::raw_pointer_cast(s.done_.data()),
+      .any_marked_ = ptr(s.any_marked_),
+      .done_ = ptr(s.done_),
       .tt_ = s.tt_,
-      .rtt_ = rt_active ? gpu_rtt_->impl_->to_device_rt_timetable()
+      .rtt_ = rt_active ? gpu_rtt_->impl_->to_device_rt_timetable(prf_idx_)
                         : device_rt_timetable{},
       .transfer_time_settings_ = transfer_time_settings_,
       .max_transfers_ = max_transfers,
       .allowed_claszes_ = allowed_claszes_,
       .prf_idx_ = prf_idx_,
-      .require_bike_transport_ = require_bike_transport_,
-      .require_car_transport_ = require_car_transport_,
-      .no_compulsory_reservation_ = no_compulsory_reservation_,
+      .required_filters_ = required_filters_,
       .base_ = base_,
       .starts_ = starts,
-      .is_dest_ = {to_view(s.is_dest_[kDirIdx])},
-      .dist_to_end_ = to_view(s.dist_to_dest_dev_[kDirIdx]),
-      .td_dest_locs_ = {s.td_dest_locs_dev_[kDirIdx].data(),
-                        s.td_dest_locs_dev_[kDirIdx].size()},
-      .td_dest_ = {.data_ = {s.td_dest_data_dev_[kDirIdx].data(),
-                             s.td_dest_data_dev_[kDirIdx].size()},
-                   .bucket_starts_ = {s.td_dest_ranges_dev_[kDirIdx].data(),
-                                      s.td_dest_ranges_dev_[kDirIdx].size()}},
+      .q_ = q.view(),
       .round_times_ = {to_mutable_view(s.round_times_), n_locations_},
       .best_ = {to_mutable_view(s.best_), n_locations_},
       .tmp_ = {to_mutable_view(s.tmp_), n_locations_},
@@ -905,14 +452,11 @@ void gpu_raptor<SearchDir, WithBounds>::execute(unixtime_t start_time,
       .round_touched_ = to_mutable_view(s.round_touched_),
       .round_touched_stride_ = s.round_touched_stride_,
       .has_reusable_round_times_ = s.has_reusable_round_times_ ? 1U : 0U,
-      .dest_locs_ = {s.dest_locs_dev_[kDirIdx].data(), s.n_dest_locs_[kDirIdx]},
-      .n_dest_locs_ = s.n_dest_locs_[kDirIdx],
-      .et_result_ = to_mutable_view(s.et_result_),
+      .et_result_ = {to_mutable_view(s.et_result_)},
       .et_task_list_ = to_mutable_view(s.et_task_list_),
-      .et_task_count_ = thrust::raw_pointer_cast(s.et_task_count_.data()),
+      .et_task_count_ = ptr(s.et_task_count_),
       .route_list_ = to_mutable_view(s.route_list_),
-      .route_list_count_ =
-          thrust::raw_pointer_cast(s.route_list_count_.data())};
+      .route_list_count_ = ptr(s.route_list_count_)};
 
   if (rt_active) {
     r.tt_.transport_traffic_days_ = r.rtt_.transport_traffic_days_;
@@ -927,8 +471,13 @@ void gpu_raptor<SearchDir, WithBounds>::execute(unixtime_t start_time,
       static_cast<std::uint32_t>(std::min(max_transfers, kMaxTransfers) + 2U);
 
   // === ROUTING KERNELS ===
+  auto d_worst_time_at_dest = cuda::std::array<delta_t, kMaxTransfers + 2U>{};
+  for (auto k = 0U; k != d_worst_time_at_dest.size(); ++k) {
+    d_worst_time_at_dest[k] = unix_to_delta(base(), worst_time_at_dest[k]);
+  }
+  async_byte_fill(s.done_, 0x00, s.stream_);  // this execute's convergence
   launch(init_arrivals_kernel<SearchDir, WithBounds>, s.stream_, r,
-         worst_time_at_dest);
+         d_worst_time_at_dest);
   for (auto k = 1U; k != end_k; ++k) {
     launch(reuse_previous_arrivals_kernel<SearchDir, WithBounds>, s.stream_, r,
            k);
@@ -938,7 +487,8 @@ void gpu_raptor<SearchDir, WithBounds>::execute(unixtime_t start_time,
     }
     launch(begin_transit_phase_kernel<SearchDir, WithBounds>, s.stream_, r);
     launch(et_build_route_list_kernel<SearchDir, WithBounds>, s.stream_, r);
-    if (is_wheelchair_) {
+    auto const with_filters = r.required_filters_ != 0U;
+    if (with_filters) {
       launch(et_collect_tasks_kernel<SearchDir, WithBounds, true>, s.stream_, r,
              k);
     } else {
@@ -948,44 +498,39 @@ void gpu_raptor<SearchDir, WithBounds>::execute(unixtime_t start_time,
     launch(et_run_lookups_kernel<SearchDir, WithBounds>, s.stream_, r, k);
     {
       auto const with_clasz = allowed_claszes_ != all_clasz_allowed();
-      auto const with_filters = is_wheelchair_ || require_bike_transport_ ||
-                                require_car_transport_ ||
-                                no_compulsory_reservation_;
-      dispatch_filtered(
-          with_clasz, is_wheelchair_, with_filters,
-          [&]<bool WithClasz, bool IsWheelchair, bool WithFilters>() {
-            launch(loop_routes_kernel<SearchDir, WithBounds, WithClasz,
-                                      IsWheelchair, WithFilters>,
-                   s.stream_, r, k);
-          });
+      dispatch_filtered(with_clasz, with_filters,
+                        [&]<bool WithClasz, bool WithFilters>() {
+                          launch(loop_routes_kernel<SearchDir, WithBounds,
+                                                    WithClasz, WithFilters>,
+                                 s.stream_, r, k);
+                        });
       if (rt_transports_active) {
         dispatch_filtered(
-            with_clasz, is_wheelchair_, with_filters,
-            [&]<bool WithClasz, bool IsWheelchair, bool WithFilters>() {
-              launch(
-                  update_rt_transports_kernel<SearchDir, WithBounds, WithClasz,
-                                              IsWheelchair, WithFilters>,
-                  s.stream_, r, k);
+            with_clasz, with_filters, [&]<bool WithClasz, bool WithFilters>() {
+              launch(update_rt_transports_kernel<SearchDir, WithBounds,
+                                                 WithClasz, WithFilters>,
+                     s.stream_, r, k);
             });
       }
     }
     launch(begin_footpath_phase_kernel<SearchDir, WithBounds>, s.stream_, r);
-    if (!with_td_dest && !with_td_fps) {
-      launch(transfers_footpaths_kernel<SearchDir, WithBounds, false, false>,
-             s.stream_, r, k);
-    } else if (with_td_dest && !with_td_fps) {
-      launch(transfers_footpaths_kernel<SearchDir, WithBounds, true, false>,
-             s.stream_, r, k);
-    } else if (!with_td_dest && with_td_fps) {
-      launch(transfers_footpaths_kernel<SearchDir, WithBounds, false, true>,
-             s.stream_, r, k);
+    if (with_td_dest) {
+      launch(transfers_footpaths_kernel<SearchDir, WithBounds, true>, s.stream_,
+             r, k);
     } else {
-      launch(transfers_footpaths_kernel<SearchDir, WithBounds, true, true>,
+      launch(transfers_footpaths_kernel<SearchDir, WithBounds, false>,
              s.stream_, r, k);
     }
+    if (k + 1U != end_k) {
+      auto const* const done =
+          s.done_pin_.download_async(s.done_, 1U, s.stream_);
+      CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
+      if (*done != 0U) {
+        break;
+      }
+    }
   }
-  cudaStreamSynchronize(s.stream_);
-  CUDA_CHECK(cudaPeekAtLastError());
+  CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
 
   // round_times_ now holds this start time's results, so the next execute()
   // has something to fold; cleared again by reset_arrivals()
@@ -993,11 +538,12 @@ void gpu_raptor<SearchDir, WithBounds>::execute(unixtime_t start_time,
 
   // === DEVICE RECONSTRUCT ===
   auto dest_list = std::vector<location_idx_t>{};
-  if (s.is_intermodal_dest_[kDirIdx]) {
+  if (s.query_[kDirIdx].is_intermodal_dest_) {
     dest_list.push_back(get_special_station(special_station::kEnd));
   } else {
-    is_dest_.for_each_set_bit(
-        [&](auto const i) { dest_list.push_back(location_idx_t{i}); });
+    is_dest_.for_each_set_bit([&](auto const i) {
+      dest_list.push_back(location_idx_t{static_cast<std::uint32_t>(i)});
+    });
   }
   if (dest_list.empty()) {
     return;
@@ -1006,14 +552,9 @@ void gpu_raptor<SearchDir, WithBounds>::execute(unixtime_t start_time,
   auto const n_dest = static_cast<std::uint32_t>(dest_list.size());
   auto const total = n_dest * end_k;
 
-  auto* const dest_pin = s.rec_dest_pin_.ensure(dest_list.size());
-  std::copy(dest_list.begin(), dest_list.end(), dest_pin);
-  auto* const dest_dev = s.rec_dest_.ensure(dest_list.size(), s.stream_);
-  CUDA_CHECK(cudaMemcpyAsync(dest_dev, dest_pin,
-                             dest_list.size() * sizeof(location_idx_t),
-                             cudaMemcpyHostToDevice, s.stream_));
+  auto* const dest_dev =
+      s.rec_dest_pin_.upload_async(s.rec_dest_, dest_list, s.stream_);
   auto* const rec_out_dev = s.rec_out_.ensure(total, s.stream_);
-  auto* const rec_host = s.rec_host_out_.ensure(total);
 
   {
     auto const threads = 128U;
@@ -1021,12 +562,10 @@ void gpu_raptor<SearchDir, WithBounds>::execute(unixtime_t start_time,
     reconstruct_kernel<SearchDir, WithBounds>
         <<<blocks, threads, 0, s.stream_>>>(dest_dev, n_dest, end_k, r,
                                             rec_out_dev);
-    CUDA_CHECK(cudaMemcpyAsync(rec_host, rec_out_dev,
-                               total * sizeof(gpu_journey),
-                               cudaMemcpyDeviceToHost, s.stream_));
-    cudaStreamSynchronize(s.stream_);
   }
-  CUDA_CHECK(cudaPeekAtLastError());
+  auto const* const rec_host =
+      s.rec_host_out_.download_async(s.rec_out_, total, s.stream_);
+  CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
 
   // === CONVERT DEVICE JOURNEYS TO HOST JOURNEYS ===
   for (auto idx = std::uint32_t{0U}; idx != total; ++idx) {
@@ -1051,7 +590,6 @@ void gpu_raptor<SearchDir, WithBounds>::execute(unixtime_t start_time,
     auto j = journey{};
     j.start_time_ = start_time;
     j.dest_time_ = delta_to_unix(base(), gj.dest_time_);
-    j.dest_ = gj.dest_l_;
     j.transfers_ = gj.transfers_;
 
     for (auto li2 = 0U; li2 != gj.n_legs_; ++li2) {
@@ -1096,123 +634,44 @@ void gpu_raptor<SearchDir, WithBounds>::execute(unixtime_t start_time,
       }
     }
 
-    // Backward search requires to re-anchor footpath durations
-    // to the arrival of the previous trip
-    // instead of the departure of the next trip.
-    // No-op for forward search.
-    // A time-dependent footpath may only be usable later, so we don't want
-    // to move it.
-    for (auto i = std::size_t{1U}; i < j.legs_.size(); ++i) {
-      if (std::holds_alternative<footpath>(j.legs_[i].uses_) &&
-          !(j.legs_[i].from_ != j.legs_[i].to_ && rtt_ != nullptr &&
-            has_profile_td_footpaths(prf_idx_) &&
-            rtt_->has_td_footpaths_out_[prf_idx_].test(j.legs_[i].from_))) {
-        auto const dur = std::get<footpath>(j.legs_[i].uses_).duration();
-        j.legs_[i].dep_time_ = j.legs_[i - 1U].arr_time_;
-        j.legs_[i].arr_time_ = j.legs_[i].dep_time_ + dur;
-      }
-    }
-
-    // Shorten td footpaths to their actual duration (excluding waiting).
-    if (rtt_ != nullptr && has_profile_td_footpaths(prf_idx_) &&
-        !(SearchDir == direction::kForward ? rtt_->td_footpaths_in_[prf_idx_]
-                                           : rtt_->td_footpaths_out_[prf_idx_])
-             .empty()) {
-      constexpr auto const kIsFwd = SearchDir == direction::kForward;
-      auto const& has_td = kIsFwd ? rtt_->has_td_footpaths_in_[prf_idx_]
-                                  : rtt_->has_td_footpaths_out_[prf_idx_];
-      auto const& td_fps = kIsFwd ? rtt_->td_footpaths_in_[prf_idx_]
-                                  : rtt_->td_footpaths_out_[prf_idx_];
-      for (auto& lg : j.legs_) {
-        if (!std::holds_alternative<footpath>(lg.uses_)) {
-          continue;
-        }
-        auto const key_l = kIsFwd ? lg.to_ : lg.from_;
-        auto const target_l = kIsFwd ? lg.from_ : lg.to_;
-        if (!has_td.test(key_l)) {
-          continue;
-        }
-        // t is the arrival in both search directions.
-        auto const t = lg.arr_time_;
-        for_each_footpath<direction::kBackward>(
-            td_fps[key_l], t,
-            [&](location_idx_t const target, duration_t const duration,
-                duration_t const walk) {
-              if (target != target_l) {
-                return utl::cflow::kContinue;
-              }
-              lg.dep_time_ = t - duration;
-              lg.arr_time_ = lg.dep_time_ + walk;
-              lg.uses_ = footpath{lg.to_, walk};
-              return utl::cflow::kBreak;
-            });
-      }
-    }
-
-    // Backward search: time-dependent footpaths start as soon as they are
-    // usable after the arrival (as in the reconstruction).
-    if constexpr (SearchDir == direction::kBackward) {
-      if (rtt_ != nullptr && has_profile_td_footpaths(prf_idx_)) {
-        for (auto i = std::size_t{1U}; i < j.legs_.size(); ++i) {
-          auto& lg = j.legs_[i];
-          if (!std::holds_alternative<footpath>(lg.uses_) ||
-              lg.from_ == lg.to_ ||
-              !rtt_->has_td_footpaths_out_[prf_idx_].test(lg.from_)) {
-            continue;
-          }
-          auto const t = j.legs_[i - 1U].arr_time_;
-          for_each_footpath<direction::kForward>(
-              rtt_->td_footpaths_out_[prf_idx_][lg.from_], t,
-              [&](location_idx_t const target, duration_t const duration,
-                  duration_t const walk) {
-                if (target == lg.to_ && t + duration <= lg.arr_time_) {
-                  lg.dep_time_ = t + duration - walk;
-                  lg.arr_time_ = lg.dep_time_ + walk;
-                  lg.uses_ = footpath{lg.to_, walk};
-                }
-              });
-        }
-      }
-    }
-
     // is_reconstructed_ stays false
     // -> only reconstruct() called by pong/search.h might set it to true
     results.add(std::move(j));
   }
 }
 
+__global__ void clear_touched_round_times_kernel(
+    cuda::std::span<std::uint32_t> touched,
+    cuda::std::span<std::uint64_t> round_times,
+    std::uint32_t const stride,
+    std::uint32_t const n_locations) {
+  auto const row_bits = stride * 32U;
+  for_each_marked_bit(touched, true, [&](unsigned const i) {
+    round_times[static_cast<std::size_t>(i / row_bits) * n_locations +
+                i % row_bits] = ~std::uint64_t{0U};
+  });
+}
+
 template <direction SearchDir, bool WithBounds>
 void gpu_raptor<SearchDir, WithBounds>::reset_arrivals() {
   auto& s = *state_.impl_;
-  cudaMemsetAsync(thrust::raw_pointer_cast(s.time_at_dest_.data()), 0xFF,
-                  s.time_at_dest_.size() * sizeof(std::uint64_t), s.stream_);
+  async_byte_fill(s.time_at_dest_, 0xFF, s.stream_);
   s.has_reusable_round_times_ = false;
-  cudaMemsetAsync(thrust::raw_pointer_cast(s.round_touched_.data()), 0x00,
-                  s.round_touched_.size() * sizeof(std::uint32_t), s.stream_);
-  cudaMemsetAsync(thrust::raw_pointer_cast(s.round_times_.data()), 0xFF,
-                  s.round_times_.size() * sizeof(std::uint64_t), s.stream_);
+  launch(clear_touched_round_times_kernel, s.stream_,
+         to_mutable_view(s.round_touched_), to_mutable_view(s.round_times_),
+         s.round_touched_stride_, n_locations_);
 }
 
 template <direction SearchDir, bool WithBounds>
 void gpu_raptor<SearchDir, WithBounds>::next_start_time() {
   starts_.clear();
   auto& s = *state_.impl_;
-  cudaMemsetAsync(thrust::raw_pointer_cast(s.best_.data()), 0xFF,
-                  s.best_.size() * sizeof(std::uint64_t), s.stream_);
-  cudaMemsetAsync(thrust::raw_pointer_cast(s.tmp_.data()), 0xFF,
-                  s.tmp_.size() * sizeof(std::uint64_t), s.stream_);
-  thrust::fill(thrust::cuda::par.on(state_.impl_->stream_),
-               begin(state_.impl_->prev_station_mark_),
-               end(state_.impl_->prev_station_mark_), 0U);
-  thrust::fill(thrust::cuda::par.on(state_.impl_->stream_),
-               begin(state_.impl_->station_mark_),
-               end(state_.impl_->station_mark_), 0U);
-  thrust::fill(thrust::cuda::par.on(state_.impl_->stream_),
-               begin(state_.impl_->route_mark_), end(state_.impl_->route_mark_),
-               0U);
-  thrust::fill(thrust::cuda::par.on(state_.impl_->stream_),
-               begin(state_.impl_->rt_transport_mark_),
-               end(state_.impl_->rt_transport_mark_), 0U);
+  async_byte_fill(s.best_, 0xFF, s.stream_);
+  async_byte_fill(s.tmp_, 0xFF, s.stream_);
+  async_byte_fill(s.prev_station_mark_, 0x00, s.stream_);
+  async_byte_fill(s.station_mark_, 0x00, s.stream_);
+  async_byte_fill(s.route_mark_, 0x00, s.stream_);
+  async_byte_fill(s.rt_transport_mark_, 0x00, s.stream_);
 }
 
 // First/last mile mumo offset and start footpath legs are added here
@@ -1220,195 +679,17 @@ void gpu_raptor<SearchDir, WithBounds>::next_start_time() {
 template <direction SearchDir, bool WithBounds>
 void gpu_raptor<SearchDir, WithBounds>::reconstruct(query const& q,
                                                     journey& j) {
-  // The core legs (boarding station -> alighting station) reconstructed by the
-  // GPU kernel (breadcrumb pointer chase).
-  utl::verify(!j.legs_.empty(), "gpu reconstruct: journey without core legs");
-
-  // The legs are chronological (materialization reverses forward device order).
+  // The core legs (boarding station -> alighting station) come from the GPU
+  // kernel (breadcrumb pointer chase), chronological.
+  add_offset_legs(tt_, rtt_, SearchDir, q, j);
   constexpr auto const is_fwd = SearchDir == direction::kForward;
 
-  // Front-side mumo leg: special_station -> first transit stop.
-  auto const from = j.legs_.front().from_;
-  auto const dep_time = j.legs_.front().dep_time_;
-  auto const front_match_mode =
-      is_fwd ? q.start_match_mode_ : q.dest_match_mode_;
-  if (front_match_mode == location_match_mode::kIntermodal) {
-    auto const& offsets = is_fwd ? q.start_ : q.destination_;
-    auto const& td_offsets = is_fwd ? q.td_start_ : q.td_dest_;
-    auto const special = get_special_station(is_fwd ? special_station::kStart
-                                                    : special_station::kEnd);
-    auto const o = utl::find_if(offsets, [&](offset const& x) {
-      return matches(tt_, front_match_mode, x.target(), from) &&
-             (is_fwd
-                  // fwd: query start, check feasibility (allows ontrip start)
-                  ? dep_time - x.duration() >= j.start_time_
-                  // bwd: destination, anchored exactly at j.dest_time_
-                  : dep_time - x.duration() == j.dest_time_);
-    });
-    if (o != end(offsets)) {
-      auto const dep = dep_time - o->duration();
-      j.legs_.insert(begin(j.legs_), journey::leg{direction::kForward, special,
-                                                  from, dep, dep_time, *o});
-    } else {
-      // td offset (e.g. flex), mirrors the CPU reconstruct:
-      // - fwd = query start side (find_start_footpath): evaluated backward
-      //   from the first transit departure, feasible if not before the
-      //   journey start
-      // - bwd = td egress side (get_legs intermodal dest): evaluated forward
-      //   from the final label j.dest_time_
-      // specify_td_offsets() refines both to the raw entry duration below.
-      auto inserted = false;
-      for (auto const& [target, tds] : td_offsets) {
-        if (!matches(tt_, front_match_mode, target, from)) {
-          continue;
-        }
-        if (is_fwd) {
-          auto const fp = get_td_duration<direction::kBackward>(tds, dep_time);
-          if (!fp.has_value() || dep_time - fp->first < j.start_time_) {
-            continue;
-          }
-          j.legs_.insert(
-              begin(j.legs_),
-              journey::leg{direction::kForward, special, from,
-                           dep_time - fp->first, dep_time,
-                           offset{target, fp->first, fp->second.mode()}});
-        } else {
-          auto const t = j.dest_time_;
-          auto const fp = get_td_duration<direction::kForward>(tds, t);
-          if (!fp.has_value() || t + fp->first > dep_time) {
-            continue;  // must reach the stop before the transit departure
-          }
-          j.legs_.insert(
-              begin(j.legs_),
-              journey::leg{direction::kForward, special, from, t, t + fp->first,
-                           offset{target, fp->first, fp->second.mode()}});
-        }
-        inserted = true;
-        break;
-      }
-      utl::verify(inserted, "gpu reconstruct: no front mumo offset");
-    }
-  }
-
-  // offset: last transit stop -> special_station.
-  auto const to = j.legs_.back().to_;
-  auto const arr_time = j.legs_.back().arr_time_;
-  auto const back_match_mode =
-      is_fwd ? q.dest_match_mode_ : q.start_match_mode_;
-  if (back_match_mode == location_match_mode::kIntermodal) {
-    auto const& offsets = is_fwd ? q.destination_ : q.start_;
-    auto const& td_offsets = is_fwd ? q.td_dest_ : q.td_start_;
-    auto const special = get_special_station(is_fwd ? special_station::kEnd
-                                                    : special_station::kStart);
-    auto const o = utl::find_if(offsets, [&](offset const& x) {
-      return matches(tt_, back_match_mode, x.target(), to) &&
-             (is_fwd
-                  // fwd: destination, anchored exactly at j.dest_time_
-                  ? arr_time + x.duration() == j.dest_time_
-                  // bwd: query start, anchored by feasibility
-                  : arr_time + x.duration() <= j.start_time_);
-    });
-    if (o != end(offsets)) {
-      auto const arr = arr_time + o->duration();
-      j.legs_.push_back(
-          journey::leg{direction::kForward, to, special, arr_time, arr, *o});
-      j.dest_ = special;
-    } else {
-      // dest td offset
-      auto inserted = false;
-      for (auto const& [target, tds] : td_offsets) {
-        if (!matches(tt_, back_match_mode, target, to)) {
-          continue;
-        }
-
-        if (is_fwd) {
-          auto const fp =
-              get_td_duration<direction::kBackward>(tds, j.dest_time_);
-          if (!fp.has_value() ||
-              j.dest_time_ - fp->first /* duration*/ < arr_time) {
-            continue;
-          }
-
-          j.legs_.push_back(journey::leg{
-              direction::kForward, to, special, j.dest_time_ - fp->first,
-              j.dest_time_, offset{target, fp->first, fp->second.mode()}});
-        } else {
-          auto const fp = get_td_duration<direction::kForward>(tds, arr_time);
-          if (!fp.has_value() || arr_time + fp->first > j.start_time_) {
-            continue;
-          }
-
-          j.legs_.push_back(journey::leg{
-              direction::kForward, to, special, arr_time, arr_time + fp->first,
-              offset{target, fp->first, fp->second.mode()}});
-        }
-
-        j.dest_ = special;
-        inserted = true;
-
-        break;
-      }
-      utl::verify(inserted, "gpu reconstruct: no back mumo offset");
-    }
-  }
-
-  // use_start_footpaths_ == true:
-  // reconstruct the start footpath that seeded round k=0 at the first stop.
-  if (q.start_match_mode_ != location_match_mode::kIntermodal) {
-    auto const is_journey_start = [&](location_idx_t const l) {
-      for (auto const& o : q.start_) {
-        if (matches(tt_, q.start_match_mode_, o.target(), l)) {
-          return true;
-        }
-      }
-      return false;
-    };
-    auto const start_l = is_fwd ? j.legs_.front().from_ : j.legs_.back().to_;
-    auto const start_t =
-        is_fwd ? j.legs_.front().dep_time_ : j.legs_.back().arr_time_;
-    auto const direct_start_ok =
-        is_fwd ? j.start_time_ <= start_t : j.start_time_ >= start_t;
-    if (!is_journey_start(start_l) || !direct_start_ok) {
-      auto const fps = is_fwd
-                           ? tt_.locations_.footpaths_in_[q.prf_idx_][start_l]
-                           : tt_.locations_.footpaths_out_[q.prf_idx_][start_l];
-      auto best = std::optional<footpath>{};
-      for (auto const fp : fps) {
-        if ((!best.has_value() || fp.duration() < best->duration()) &&
-            is_journey_start(fp.target())) {
-          best = fp;
-        }
-      }
-      if (best.has_value()) {
-        auto const dur = duration_t{adjusted_transfer_time(
-            q.transfer_time_settings_, best->duration().count())};
-        auto const fp_arr = j.start_time_ + (is_fwd ? dur : -dur);
-        if (is_fwd ? fp_arr <= start_t : fp_arr >= start_t) {
-          auto const lg = journey::leg{
-              SearchDir,     best->target(), start_l,
-              j.start_time_, fp_arr,         footpath{best->target(), dur}};
-          if (is_fwd) {
-            j.legs_.insert(begin(j.legs_), lg);
-          } else {
-            j.legs_.push_back(lg);
-          }
-        }
-      }
-    }
-  }
-
-  if constexpr (is_fwd) {
-    optimize_footpaths(tt_, rtt_, q, j);
-    specify_td_offsets(q, j);
-  } else {
-    // The journey's legs are chronological, but q is in search direction.
-    auto journey_q = q;
+  // The journey's legs are chronological, but q is in search direction.
+  auto journey_q = q;
+  if constexpr (!is_fwd) {
     journey_q.flip_dir();
-    optimize_footpaths(tt_, rtt_, journey_q, j);
-    specify_td_offsets(journey_q, j);
   }
-
-  j.is_reconstructed_ = true;
+  finalize_journey(tt_, rtt_, journey_q, j);
 }
 
 template <direction SearchDir, bool WithBounds>

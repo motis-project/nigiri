@@ -1,14 +1,22 @@
 
 #include "nigiri/rt/vdv_aus.h"
 
+#include <cassert>
+#include <cctype>
+#include <algorithm>
 #include <optional>
+#include <ranges>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "pugixml.hpp"
 
 #include "utl/enumerate.h"
+#include "utl/erase_duplicates.h"
+#include "utl/helpers/algorithm.h"
 #include "utl/parser/arg_parser.h"
 
 #include "fmt/core.h"
@@ -17,6 +25,7 @@
 #include "nigiri/common/mam_dist.h"
 #include "nigiri/common/parse_time.h"
 #include "nigiri/for_each_meta.h"
+#include "nigiri/location_routes.h"
 #include "nigiri/rt/frun.h"
 #include "nigiri/rt/gtfsrt_resolve_run.h"
 #include "nigiri/rt/rt_timetable.h"
@@ -32,7 +41,8 @@ namespace nigiri::rt::vdv_aus {
 constexpr auto const kExactMatchScore = 230;
 constexpr auto const kFirstMatchThreshold = 0.5;
 constexpr auto const kFirstMatchThresholdIncomplete = 0.7;
-constexpr auto const kAdditionalMatchThreshold = 0.975;
+constexpr auto const kLineMatchBonus = std::uint32_t{kExactMatchScore};
+constexpr auto const kRootMatchWindow = std::size_t{3U};
 constexpr auto const kAllowedTimeDiscrepancy = []() {
   auto error = 0;
   while (kExactMatchScore - error * error > 0) {
@@ -141,6 +151,7 @@ std::ostream& operator<<(std::ostream& out, statistics const& s) {
       << "\ntotal stops: " << s.total_stops_
       << "\nresolved stops: " << s.resolved_stops_
       << "\nruns without stops: " << s.runs_without_stops_
+      << "\nruns outside rt interval: " << s.runs_outside_rt_interval_
       << "\ncancelled runs: " << s.cancelled_runs_
       << "\nskipped vdv stops: " << s.skipped_vdv_stops_
       << "\nexcess vdv stops: " << s.excess_vdv_stops_
@@ -291,18 +302,126 @@ vector<updater::vdv_stop> updater::resolve_stops(pugi::xml_node const vdv_run,
   return vdv_stops;
 }
 
+auto normalize_line(std::string_view const s) {
+  using namespace std::views;
+  return s | filter([](auto c) { return c != ' ' && c != '-' && c != '_'; })  //
+         | transform([](unsigned char c) { return std::tolower(c); });
+}
+
+bool same_line(std::string_view const a, std::string_view const b) {
+  return std::ranges::equal(normalize_line(a), normalize_line(b));
+}
+
+std::string_view resolve_line(pugi::xml_node const n, bool const is_vdv) {
+  auto const line = std::string_view{
+      n.child_value(is_vdv ? "LinienText" : "PublishedLineName")};
+  return is_vdv && std::ranges::empty(normalize_line(line))
+             ? n.child_value("LinienID")
+             : line;
+}
+
+bool line_matches(timetable const& tt,
+                  std::string_view const line,
+                  run const& r) {
+  if (std::ranges::empty(normalize_line(line))) {
+    return true;
+  }
+  auto const fr = frun{tt, nullptr, r};
+  auto has_name = false;
+  auto is_match = false;
+  fr.for_each_trip([&](trip_idx_t, interval<stop_idx_t> const subrange) {
+    if (subrange.intersect(fr.stop_range_).empty()) {
+      return;
+    }
+    auto const name =
+        fr[static_cast<stop_idx_t>(subrange.from_ - fr.stop_range_.from_)]
+            .route_short_name(event_type::kDep, std::nullopt);
+    if (name.empty() || name == "?") {
+      return;
+    }
+    has_name = true;
+    is_match = is_match || same_line(name, line);
+    for (auto rest = name; !rest.empty() && !is_match;) {
+      auto const slash = rest.find('/');
+      auto const dash = rest.find(" - ");
+      auto const end = std::min(slash, dash);
+      is_match = same_line(rest.substr(0U, end), line);
+      rest = end == std::string_view::npos
+                 ? std::string_view{}
+                 : rest.substr(end + (end == dash ? 3U : 1U));
+    }
+  });
+  return !has_name || is_match;
+}
+
+using vdv_call_idx_t = cista::strong<std::uint16_t, struct _vdv_call_idx>;
+
 struct candidate {
+  using call_match_idx_t = cista::strong<std::uint32_t, struct _call_match_idx>;
+
+  struct call_match {
+    vdv_call_idx_t vdv_call_;
+    stop_idx_t stop_idx_;
+    std::uint32_t score_;
+  };
+
   explicit candidate(run const& r, std::uint32_t const total_length)
       : r_{r}, total_length_{total_length} {}
 
-  void finish_stop() {
-    score_ += local_best_;
-    local_best_ = 0U;
+  void align() {
+    assert(std::ranges::is_sorted(call_matches_, {}, &call_match::vdv_call_));
+
+    // best_seq_score[i] = best score for the sequence ending at call match i
+    // best_seq_start[i] = best start for the sequence ending at call match i
+    auto best_seq_score =
+        vector_map<call_match_idx_t, std::uint32_t>(call_matches_.size());
+    auto best_seq_start =
+        vector_map<call_match_idx_t, stop_idx_t>(call_matches_.size());
+
+    // Dynamic programming:
+    // invariant = best start+score are available for i < to_idx
+    // => for the next to_idx select the best from_idx
+    //    WHERE from is an earlier VDV call (from_idx < call_start)
+    //      AND from.stop_idx <= to.stop_idx
+    auto call_start = call_match_idx_t{0U};
+    for (auto to_idx = call_match_idx_t{0U}; to_idx != call_matches_.size();
+         ++to_idx) {
+      auto const& to = call_matches_[to_idx];
+      if (to.vdv_call_ != call_matches_[call_start].vdv_call_) {
+        call_start = to_idx;
+      }
+
+      best_seq_score[to_idx] = to.score_;
+      best_seq_start[to_idx] = to.stop_idx_;
+
+      for (auto from_idx = call_match_idx_t{0U}; from_idx != call_start;
+           ++from_idx) {
+        auto const& from = call_matches_[from_idx];
+        if (from.stop_idx_ <= to.stop_idx_ &&  // == OK: >1 VDV stop VS 1 stop
+            best_seq_score[from_idx] + to.score_ > best_seq_score[to_idx]) {
+          best_seq_score[to_idx] = best_seq_score[from_idx] + to.score_;
+          best_seq_start[to_idx] = best_seq_start[from_idx];
+        }
+      }
+
+      if (best_seq_score[to_idx] > score_) {
+        score_ = best_seq_score[to_idx];
+        matched_stops_ = {best_seq_start[to_idx],
+                          static_cast<stop_idx_t>(to.stop_idx_ + 1U)};
+        r_.stop_range_.from_ = matched_stops_.from_;
+      }
+    }
+  }
+
+  std::uint32_t total() const {
+    return score_ + (line_match_ ? kLineMatchBonus : 0U);
   }
 
   friend bool operator<(candidate const& a, candidate const& b) {
-    return a.score_ > b.score_ ||
-           (a.score_ == b.score_ && a.total_length_ < b.total_length_);
+    return a.total() > b.total() ||
+           (a.total() == b.total() &&
+            (a.total_length_ < b.total_length_ ||
+             (a.total_length_ == b.total_length_ && a.r_.t_ < b.r_.t_)));
   }
 
   friend bool operator==(candidate const& a, candidate const& b) {
@@ -311,8 +430,10 @@ struct candidate {
 
   run r_;
   std::uint32_t score_{0U};
-  std::uint32_t local_best_{0U};
   std::uint32_t total_length_;
+  bool line_match_{true};
+  interval<stop_idx_t> matched_stops_{};
+  vector_map<call_match_idx_t, call_match> call_matches_;
 };
 
 void updater::match_run(run_id const& vdv_id,
@@ -341,18 +462,36 @@ void updater::match_run(run_id const& vdv_id,
     }
   }
 
-  for (auto const& vdv_stop : vdv_stops) {
+  for (auto const [call, vdv_stop] : utl::enumerate(vdv_stops)) {
     if (vdv_stop.l_ == location_idx_t::invalid()) {
       continue;
     }
+    auto const has_same_root = [&, root = tt_.locations_.get_root_idx(
+                                       vdv_stop.l_)](location_idx_t const x) {
+      return tt_.locations_.get_root_idx(x) == root;
+    };
     auto no_transport_found_at_stop = true;
     for (auto const l : tt_.locations_.equivalences_[vdv_stop.l_]) {
-      for (auto const r : tt_.location_routes_[l]) {
+      auto routes = std::vector<route_idx_t>{};
+      for_each_route_at_stop(tt_, l, [&](location_idx_t, route_idx_t const r) {
+        routes.push_back(r);
+      });
+      utl::erase_duplicates(routes);
+      for (auto const r : routes) {
         auto const location_seq = tt_.route_location_seq_[r];
         for (auto const [stop_idx, s] : utl::enumerate(location_seq)) {
-          if (stop{s}.location_idx() != l) {
+          auto const window =
+              interval{stop_idx - std::min(stop_idx, kRootMatchWindow),
+                       std::min(stop_idx + kRootMatchWindow + 1U,
+                                static_cast<std::size_t>(location_seq.size()))};
+          if (tt_.base(stop{s}.location_idx()) != l ||
+              (!has_same_root(l) &&
+               utl::any_of(window, [&](std::size_t const j) {
+                 return has_same_root(stop{location_seq[j]}.location_idx());
+               }))) {
             continue;
           }
+
           auto const vdv_ev = stop_idx == 0
                                   ? vdv_stop.get_event(event_type::kDep)
                               : stop_idx == location_seq.size() - 1
@@ -363,6 +502,9 @@ void updater::match_run(run_id const& vdv_id,
           }
 
           auto const [vdv_time, ev_type] = *vdv_ev;
+          if (!tt_.internal_interval().contains(vdv_time)) {
+            continue;
+          }
           auto const [vdv_day_idx, vdv_mam] = tt_.day_idx_mam(vdv_time);
 
           for (auto const [nigiri_ev_time_idx, nigiri_ev_time] :
@@ -382,14 +524,8 @@ void updater::match_run(run_id const& vdv_id,
                     day_idx_t{nigiri_ev_time.days() - day_shift.count()}};
 
             if (tt_.is_transport_active(tr.t_idx_, tr.day_)) {
-              auto candidate =
-                  std::find_if(begin(candidates), end(candidates),
-                               [&](auto const& c) { return c.r_.t_ == tr; });
-
-              if (candidate != end(candidates) &&
-                  stop_idx < candidate->r_.stop_range_.from_) {
-                continue;
-              }
+              auto candidate = utl::find_if(
+                  candidates, [&](auto const& c) { return c.r_.t_ == tr; });
 
               if (candidate == end(candidates)) {
                 candidates.emplace_back(
@@ -400,9 +536,10 @@ void updater::match_run(run_id const& vdv_id,
                 candidate = end(candidates) - 1;
               }
 
-              candidate->local_best_ =
-                  std::max(candidate->local_best_,
-                           static_cast<std::uint32_t>(local_score));
+              candidate->call_matches_.push_back(
+                  {.vdv_call_ = vdv_call_idx_t{call},
+                   .stop_idx_ = static_cast<stop_idx_t>(stop_idx),
+                   .score_ = static_cast<std::uint32_t>(local_score)});
 
               no_transport_found_at_stop = false;
             }
@@ -413,30 +550,32 @@ void updater::match_run(run_id const& vdv_id,
     if (no_transport_found_at_stop) {
       ++stats.no_transport_found_at_stop_;
     }
-    for (auto& c : candidates) {
-      c.finish_stop();
-    }
+  }
+
+  for (auto& c : candidates) {
+    c.align();
+    c.line_match_ = line_matches(
+        tt_, vdv_id.line_, run{.t_ = c.r_.t_, .stop_range_ = c.matched_stops_});
   }
 
   utl::sort(candidates);
 
-  auto const is_match = [&](auto const& c) {
-    return c.score_ > candidates.front().score_ * kAdditionalMatchThreshold;
-  };
-
   auto const match_threshold =
       is_complete_run ? kFirstMatchThreshold : kFirstMatchThresholdIncomplete;
+  auto const n_counted =
+      !candidates.empty() && candidates.front().line_match_
+          ? std::max(static_cast<std::uint32_t>(utl::count_if(
+                         vdv_stops,
+                         [](auto const& s) {
+                           return s.l_ != location_idx_t::invalid();
+                         })),
+                     std::min(std::uint32_t{2U}, vdv_stops.size()))
+          : vdv_stops.size();
   if (!candidates.empty() &&
-      (candidates.front().score_ >
-       vdv_stops.size() * kExactMatchScore * match_threshold)) {
-    for (auto const& c : candidates) {
-      if (is_match(c)) {
-        vdv_trace("match_run(vdv_run_id={})\n", vdv_run_id);
-        matches_[vdv_run_id].runs_.emplace_back(c.r_);
-      } else {
-        break;
-      }
-    }
+      (candidates.front().total() >
+       n_counted * kExactMatchScore * match_threshold + kLineMatchBonus)) {
+    vdv_trace("match_run(vdv_run_id={})\n", vdv_run_id);
+    matches_[vdv_run_id].runs_.emplace_back(candidates.front().r_);
   }
 
   [[maybe_unused]] auto const candidate_str = [&](candidate const& c) {
@@ -450,17 +589,6 @@ void updater::match_run(run_id const& vdv_id,
               candidates.empty() ? "none" : candidate_str(candidates.front()));
   } else {
     ++stats.matched_runs_;
-    if (matches_[vdv_run_id].runs_.size() > 1) {
-      ++stats.multiple_matches_;
-      vdv_trace("[vdv_aus] multiple matches for {}:", vdv_run_id);
-      for (auto const& c : candidates) {
-        if (!is_match(c)) {
-          break;
-        }
-        vdv_trace("{}", candidate_str(c));
-      }
-      vdv_trace("\n");
-    }
   }
 }
 
@@ -475,7 +603,9 @@ void update_event(rt_timetable& rtt,
             rs.get_loc(), et == event_type::kArr ? "ARR" : "DEP",
             rs.scheduled_time(et), delay.count() >= 0 ? "+" : "",
             delay.count());
-  rtt.update_time(rs.fr_->rt_, rs.stop_idx_, et, new_time, state);
+  if (!rtt.update_time(rs.fr_->rt_, rs.stop_idx_, et, new_time, state)) {
+    return;
+  }
   rtt.dispatch_delay(*rs.fr_, rs.stop_idx_, et, delay);
   if (delay_propagation != nullptr) {
     *delay_propagation = delay;
@@ -529,6 +659,16 @@ void updater::update_run(rt_timetable& rtt,
                          statistics& stats) {
   auto fr = rt::frun(tt_, &rtt, r);
   if (!fr.is_rt()) {
+    if (!rtt.is_in_rt_interval(tt_, fr.t_)) {
+      log(log_lvl::debug, "vdv_update.outside_rt_interval",
+          "run outside of real-time interval {} "
+          "(src={}, trip_id={}, dep={}), skipping",
+          rtt.rt_interval(), src_idx_,
+          tt_.trip_id_strings_[fr.trip_idx()].view(),
+          fr[0].scheduled_time(event_type::kDep));
+      ++stats.runs_outside_rt_interval_;
+      return;
+    }
     fr.rt_ = rtt.add_rt_transport(src_idx_, tt_, fr.t_);
   } else {
     rtt.rt_transport_is_cancelled_.set(to_idx(fr.rt_), false);
@@ -541,9 +681,11 @@ void updater::update_run(rt_timetable& rtt,
               rs.get_loc(), et == event_type::kArr ? "ARR" : "DEP",
               rs.scheduled_time(et), delay->count() >= 0 ? "+" : "",
               delay->count());
-    rtt.update_time(fr.rt_, rs.stop_idx_, et, rs.scheduled_time(et) + *delay,
-                    rt_data_state::kPropagated);
-    rtt.dispatch_delay(fr, rs.stop_idx_, et, *delay);
+    if (rtt.update_time(fr.rt_, rs.stop_idx_, et,
+                        rs.scheduled_time(et) + *delay,
+                        rt_data_state::kPropagated)) {
+      rtt.dispatch_delay(fr, rs.stop_idx_, et, *delay);
+    }
     ++stats.propagated_delays_;
   };
 
@@ -570,6 +712,36 @@ void updater::update_run(rt_timetable& rtt,
     }
   };
 
+  auto const is_match = [&](stop_idx_t const i, auto const call) {
+    auto const l = fr[i].get_location_idx();
+    if (!matches(tt_, nullptr, routing::location_match_mode::kEquivalent, l,
+                 call->l_)) {
+      return false;
+    }
+    auto const root = tt_.locations_.get_root_idx(l);
+    auto const call_root = tt_.locations_.get_root_idx(call->l_);
+    if (root == call_root) {
+      return true;
+    }
+    auto const succ_stops =
+        interval{std::size_t{i} + 1U,
+                 std::min(std::size_t{i} + kRootMatchWindow + 1U,
+                          static_cast<std::size_t>(fr.stop_range_.size()))};
+    auto const succ_calls = std::span{call + 1, end(vdv_stops)}.first(
+        std::min(kRootMatchWindow,
+                 static_cast<std::size_t>(end(vdv_stops) - (call + 1))));
+    return utl::none_of(succ_stops,
+                        [&](std::size_t const j) {
+                          return tt_.locations_.get_root_idx(
+                                     fr[static_cast<stop_idx_t>(j)]
+                                         .get_location_idx()) == call_root;
+                        }) &&
+           utl::none_of(succ_calls, [&](auto const& c) {
+             return c.l_ != location_idx_t::invalid() &&
+                    tt_.locations_.get_root_idx(c.l_) == root;
+           });
+  };
+
   vdv_trace("---updating {}, stop_range: [{}, {}[\n", fr.name({}),
             fr.stop_range_.from_, fr.stop_range_.to_);
   for (auto i = stop_idx_t{0U}; i != fr.stop_range_.size(); ++i) {
@@ -578,9 +750,7 @@ void updater::update_run(rt_timetable& rtt,
     auto matched_dep = false;
     skipped_stops.clear();
     for (auto vdv_stop = cursor; vdv_stop != end(vdv_stops); ++vdv_stop) {
-      if (vdv_stop->l_ != location_idx_t::invalid() &&
-          matches(tt_, routing::location_match_mode::kEquivalent,
-                  rs.get_location_idx(), vdv_stop->l_)) {
+      if (vdv_stop->l_ != location_idx_t::invalid() && is_match(i, vdv_stop)) {
         if (rs.stop_idx_ != 0 && vdv_stop->arr_.has_value() &&
             (static_cast<std::uint32_t>(std::abs(
                  (vdv_stop->arr_.value() - rs.scheduled_time(event_type::kArr))
@@ -750,6 +920,7 @@ void updater::process_vdv_run(rt_timetable& rtt,
     vdv_trace("vdv run without id: {}\n", vdv_run.value());
     return;
   }
+  id->line_ = resolve_line(vdv_run, is_vdv(format_));
 
   auto const& vdv_run_id = id->full_;
 
@@ -783,7 +954,7 @@ void updater::process_vdv_run(rt_timetable& rtt,
     auto const cancelled_run_selector =
         format_ == xml_format::kVdv ? "FaelltAus" : "Cancellation";
     if (get_opt_bool(vdv_run, cancelled_run_selector, false).value()) {
-      rtt.cancel_run(r);
+      rtt.cancel_run(frun{tt_, &rtt, r});
       ++stats.cancelled_runs_;
     } else {
       update_run(rtt, r, vdv_stops, is_complete_run, stats);

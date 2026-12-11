@@ -89,7 +89,6 @@ TEST(routing, pong_td_egress_respects_worst_time_at_dest) {
       .start_time_ = interval<unixtime_t>{day + 10h, day + 11h},
       .start_match_mode_ = routing::location_match_mode::kIntermodal,
       .dest_match_mode_ = routing::location_match_mode::kIntermodal,
-      .use_start_footpaths_ = false,
       .start_ = {{A, 5min, 0U}},
       .destination_ = {{C, 0min, 0U}},
       .td_start_ = {{B,
@@ -97,7 +96,7 @@ TEST(routing, pong_td_egress_respects_worst_time_at_dest) {
                        .duration_ = 10min,
                        .transport_mode_payload_ = 5},
                       {.valid_from_ = day + 5h,
-                       .duration_ = footpath::kMaxDuration,
+                       .duration_ = kTdFootpathBan,
                        .transport_mode_payload_ = 5}}}},
       .min_connection_count_ = 3U,
       .extend_interval_later_ = true};

@@ -1,8 +1,14 @@
 #pragma once
 
 #include <cstddef>
+#include <algorithm>
 
 #include <cuda_runtime_api.h>
+
+#include "thrust/memory.h"
+
+#include "nigiri/routing/gpu/cuda_check.cuh"
+#include "nigiri/routing/gpu/device_buffer.cuh"
 
 namespace nigiri::routing::gpu {
 
@@ -26,11 +32,39 @@ struct pinned_host_buffer {
     if (n > cap_) {
       if (ptr_ != nullptr) {
         cudaFreeHost(ptr_);
+        ptr_ = nullptr;  // consistent if the allocation below throws
+        cap_ = 0U;
       }
-      cudaMallocHost(reinterpret_cast<void**>(&ptr_), n * sizeof(T));
+      CUDA_CHECK(
+          cudaMallocHost(reinterpret_cast<void**>(&ptr_), n * sizeof(T)));
       cap_ = n;
     }
     return ptr_;
+  }
+
+  template <typename Range>
+  T* upload_async(device_buffer<T>& dev,
+                  Range const& src,
+                  cudaStream_t const stream) {
+    auto* const d = dev.ensure(src.size(), stream);
+    if (!src.empty()) {
+      auto* const p = ensure(src.size());
+      std::copy(begin(src), end(src), p);
+      CUDA_CHECK(cudaMemcpyAsync(d, p, src.size() * sizeof(T),
+                                 cudaMemcpyHostToDevice, stream));
+    }
+    return d;
+  }
+
+  template <typename DeviceVec>
+  T* download_async(DeviceVec const& dev,
+                    std::size_t const n,
+                    cudaStream_t const stream) {
+    T const* const src = thrust::raw_pointer_cast(dev.data());
+    auto* const p = ensure(n);
+    CUDA_CHECK(
+        cudaMemcpyAsync(p, src, n * sizeof(T), cudaMemcpyDeviceToHost, stream));
+    return p;
   }
 
   T* ptr_{nullptr};
