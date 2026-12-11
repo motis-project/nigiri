@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "nigiri/loader/load.h"
@@ -228,6 +229,18 @@ TEST(transliteration, no_exact_match) {
   EXPECT_EQ(get_stop_translation(tt, "S", "xx"), "Kyiv");
 }
 
+// No language: the default. Several languages: the first one that exists.
+TEST(transliteration, requested_languages) {
+  using langs = std::vector<std::string>;
+  auto const tt = load_feed(
+      make_feed("uk", "S,Київ,50.44,30.49\n", "stops,stop_name,fr,Kiev,S,,\n"));
+  auto const name =
+      tt.locations_.names_[*tt.find(location_id{"S", source_idx_t{0}})];
+  EXPECT_EQ(tt.translate(std::nullopt, name), "Київ");
+  EXPECT_EQ(tt.translate(langs{"xx", "fr"}, name), "Kiev");
+  EXPECT_EQ(tt.translate(langs{"uk", "fr"}, name), "Київ");
+}
+
 // Ukrainian: national system (2010) as on signs, not BGN/PCGN 1965 (Kyyiv).
 TEST(transliteration, ukrainian_national_system) {
   auto const tt = load_feed(make_feed("uk",
@@ -275,4 +288,21 @@ D,България,42.70,23.32
   EXPECT_EQ(get_stop_translation(tt, "B", "en"), "Kardzhali");
   EXPECT_EQ(get_stop_translation(tt, "C", "en"), "BUL. TSAR BORIS III");
   EXPECT_EQ(get_stop_translation(tt, "D", "en"), "Bulgaria");
+}
+
+// BGN/PCGN (Georgian capitalized: the script has no case) and MNS (mn).
+TEST(transliteration, other_systems) {
+  for (auto const [lang, name, latin] :
+       {std::tuple{"ru", "Москва", "Moskva"},
+        std::tuple{"el", "Αθήνα", "Athína"},
+        std::tuple{"ka", "თბილისი", "Tbilisi"},
+        std::tuple{"mk", "Скопје", "Skopje"},
+        std::tuple{"sr", "Београд", "Beograd"},
+        std::tuple{"hy", "Երևան", "Yerevan"},
+        std::tuple{"be", "Мінск", "Minsk"},
+        std::tuple{"mn", "Улаанбаатар", "Ulaanbaatar"}}) {
+    auto const tt =
+        load_feed(make_feed(lang, std::string{"S,"} + name + ",30.00,30.00\n"));
+    EXPECT_EQ(get_stop_translation(tt, "S", "en"), latin) << lang;
+  }
 }

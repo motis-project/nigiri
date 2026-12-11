@@ -108,8 +108,9 @@ bool transliterator::place_international(
     auto const& t11n = utl::get_or_create(impl_->by_id_, id, [&]() {
       auto ec = U_ZERO_ERROR;
       auto x = std::unique_ptr<icu::Transliterator>{
-          icu::Transliterator::createInstance(icu::UnicodeString::fromUTF8(id),
-                                              UTRANS_FORWARD, ec)};
+          icu::Transliterator::createInstance(
+              icu::UnicodeString::fromUTF8(id + "; Any-NFC"), UTRANS_FORWARD,
+              ec)};
       if (U_FAILURE(ec)) {
         x.reset();
       }
