@@ -571,6 +571,40 @@ bool update_run(source_idx_t const src,
   return true;
 }
 
+date::sys_days guess_start_date(timetable const& tt,
+                                source_idx_t const src,
+                                gtfsrt::TripDescriptor const& td,
+                                date::sys_days const today,
+                                date::sys_seconds const message_time) {
+  if (td.has_start_date() || !td.has_trip_id()) {
+    return today;
+  }
+
+  auto const now =
+      std::chrono::time_point_cast<unixtime_t::duration>(message_time);
+  auto best_day = today;
+  auto best_distance = i32_minutes{12 * 60};
+  for (auto const offset : {0, -1, 1}) {  // `today` first: it wins a tie
+    auto const day = today + date::days{offset};
+    resolve_static(day, tt, src, td, [&](run const& r, trip_idx_t) {
+      auto const first_dep =
+          tt.event_time(r.t_, r.stop_range_.from_, event_type::kDep);
+      auto const last_arr =
+          tt.event_time(r.t_, static_cast<stop_idx_t>(r.stop_range_.to_ - 1U),
+                        event_type::kArr);
+      auto const distance = now < first_dep  ? first_dep - now
+                            : now > last_arr ? now - last_arr
+                                             : i32_minutes{0};
+      if (distance < best_distance) {
+        best_distance = distance;
+        best_day = day;
+      }
+      return utl::continue_t::kContinue;
+    });
+  }
+  return best_day;
+}
+
 void handle_vehicle_position(timetable const& tt,
                              rt_timetable& rtt,
                              source_idx_t const src,
@@ -585,8 +619,9 @@ void handle_vehicle_position(timetable const& tt,
     auto const& vp = entity.vehicle();
     auto const& td = vp.trip();
 
-    auto [r, trip_idx] = gtfsrt_resolve_run(today, tt, &rtt, src, td,
-                                            std::string_view{td.trip_id()});
+    auto [r, trip_idx] =
+        gtfsrt_resolve_run(guess_start_date(tt, src, td, today, message_time),
+                           tt, &rtt, src, td, std::string_view{td.trip_id()});
 
     if (!r.is_scheduled()) {
       log(log_lvl::info, "rt.gtfs.unsupported",
@@ -834,7 +869,8 @@ statistics gtfsrt_update_msg(timetable const& tt,
               : std::string_view{};
 
       auto is_resolved_static = false;
-      resolve_static(today, tt, src, td, [&](run r, trip_idx_t const trip) {
+      auto const day = guess_start_date(tt, src, td, today, message_time);
+      resolve_static(day, tt, src, td, [&](run r, trip_idx_t const trip) {
         is_resolved_static = true;
 
         resolve_rt(rtt, r, trip_id, src);
