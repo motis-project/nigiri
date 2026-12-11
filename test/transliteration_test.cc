@@ -11,8 +11,6 @@
 using namespace nigiri;
 using namespace date;
 
-namespace {
-
 std::string make_feed(std::string_view feed_lang,
                       std::string_view stops,
                       std::string_view translations = "") {
@@ -75,8 +73,6 @@ std::vector<std::string> stop_languages(timetable const& tt,
   }
   return ret;
 }
-
-}  // namespace
 
 // Latin names stay untouched.
 TEST(transliteration, cyrillic) {
