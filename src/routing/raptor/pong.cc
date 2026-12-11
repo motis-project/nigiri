@@ -369,7 +369,10 @@ routing_result pong(timetable const& tt,
         utl::min_element(ping_results, [&](journey const& a, journey const& b) {
           return is_better(a.start_time_, b.start_time_);
         });
-    auto const next = first_it->start_time_ + duration_t{kFwd ? 1 : -1};
+    auto const found = first_it->start_time_ + duration_t{kFwd ? 1 : -1};
+    auto const limit =
+        kFwd ? start_time + kMinLookAhead : start_time - kMinLookAhead;
+    auto const next = is_better(found, limit) ? found : limit;
 
     if (!is_better(start_time, next)) {
       throw utl::fail("no pong progress: start_time={}, next={}", start_time,
