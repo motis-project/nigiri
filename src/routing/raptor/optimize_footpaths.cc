@@ -457,7 +457,7 @@ void optimize_transfers(timetable const& tt,
           continue;
         }
         if (stp_to.stop_idx_ < min_enter) {
-          continue;
+          break;
         }
         if (matches(tt, nullptr, location_match_mode::kEquivalent,
                     stp_from.get_location_idx(), stp_to.get_location_idx())) {
