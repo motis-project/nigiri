@@ -4,7 +4,6 @@
 
 #include "cista/io.h"
 
-#include "utl/helpers/algorithm.h"
 #include "utl/lookup.h"
 #include "utl/overloaded.h"
 #include "utl/verify.h"
@@ -14,7 +13,6 @@
 #include "nigiri/logging.h"
 #include "nigiri/rt/frun.h"
 #include "nigiri/translations_view.h"
-#include "nigiri/transliteration.h"
 
 namespace nigiri {
 
@@ -54,7 +52,8 @@ translation_idx_t timetable::register_translation(std::string_view s) {
   return translation_idx_t{idx};
 }
 
-translation_idx_t timetable::register_translation(translated_str_t const& s) {
+translation_idx_t timetable::register_translation(
+    translated_str_t const& s, bool const has_international) {
   auto idx = translations_.size();
   utl::visit(
       s,
@@ -67,6 +66,10 @@ translation_idx_t timetable::register_translation(translated_str_t const& s) {
             }));
       },
       [&](std::string_view const& x) { register_translation(x); });
+  if (has_international) {
+    translation_has_international_.resize(idx + 1U);
+    translation_has_international_.set(translation_idx_t{idx});
+  }
   assert(idx == translations_.size() - 1);
   assert(translations_.size() == translation_language_.size());
   return translation_idx_t{idx};
@@ -84,48 +87,24 @@ std::string_view timetable::translate(lang_t const& lang,
     return get_default_translation(t);
   }
 
-  auto const entries = get_translation_view(*this, t);
-
-  // Exact language, in the order of preference.
-  for (auto const& l : *lang) {
-    auto const requested = languages_.find(l);
-    if (!requested.has_value()) {
-      continue;
-    }
-    for (auto const [available, text] : entries) {
-      if (available == *requested) {
+  using std::views::filter;
+  using std::views::transform;
+  for (auto const preferred_lang :
+       *lang  //
+           | transform([&](auto&& x) { return languages_.find(x); })  //
+           | filter([](auto&& x) { return x.has_value(); })  //
+           | transform([](auto&& x) { return *x; })) {
+    for (auto const [translation_lang, text] : get_translation_view(*this, t)) {
+      if (translation_lang == preferred_lang) {
         return text;
       }
     }
   }
 
-  // Same language and script: regional variants (fr-CH -> fr, zh-HK -> zh-TW).
-  for (auto const& l : *lang) {
-    auto const requested = get_lang_info(l);
-    for (auto const [available, text] : entries) {
-      auto const a = get_lang_info(languages_.get(available));
-      if (a.same_language(requested) && a.script_ == requested.script_) {
-        return text;
-      }
-    }
-  }
-
-  // Written in a script of a requested language (unknown: assume readable).
-  for (auto const [available, text] : entries) {
-    auto const a = get_lang_info(languages_.get(available));
-    if (a.script_ == lang_info::kUnknownScript ||
-        utl::any_of(*lang, [&](std::string const& l) {
-          return get_lang_info(l).script_ == a.script_;
-        })) {
-      return text;
-    }
-  }
-
-  // Latin script is more widely readable than other scripts.
-  for (auto const [available, text] : entries) {
-    if (get_lang_info(languages_.get(available)).is_latin()) {
-      return text;
-    }
+  // No exact match: the international version, if any.
+  if (to_idx(t) < translation_has_international_.size() &&
+      translation_has_international_.test(t)) {
+    return translations_[t][kInternationalIdx].view();
   }
 
   return get_default_translation(t);

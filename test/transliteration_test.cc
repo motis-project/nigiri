@@ -13,170 +13,6 @@ using namespace date;
 
 namespace {
 
-constexpr auto const kGTFS = R"(
-# agency.txt
-agency_id,agency_name,agency_url,agency_timezone
-1,Укрзалізниця,https://www.uz.gov.ua/,Europe/Kyiv
-
-# routes.txt
-route_long_name,route_short_name,agency_id,route_type,route_id
-
-# stop_times.txt
-trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type,shape_dist_traveled
-
-# trips.txt
-route_id,service_id,shape_id,trip_id,wheelchair_accessible,bikes_allowed
-
-# calendar_dates.txt
-service_id,exception_type,date
-
-# stops.txt
-stop_name,stop_id,stop_lat,stop_lon
-Київ-Пасажирський,2200005,50.440014,30.488482
-Chełm,5100303,51.141315,23.4942
-Львів-Головний,2200025,49.83993,23.993702
-
-# feed_info.txt
-feed_lang,feed_start_date,feed_end_date
-uk,20190501,20190502
-)";
-
-constexpr auto const kGTFSNoLang = R"(
-# agency.txt
-agency_id,agency_name,agency_url,agency_timezone
-1,Укрзалізниця,https://www.uz.gov.ua/,Europe/Kyiv
-
-# routes.txt
-route_long_name,route_short_name,agency_id,route_type,route_id
-
-# stop_times.txt
-trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type,shape_dist_traveled
-
-# trips.txt
-route_id,service_id,shape_id,trip_id,wheelchair_accessible,bikes_allowed
-
-# calendar_dates.txt
-service_id,exception_type,date
-
-# stops.txt
-stop_name,stop_id,stop_lat,stop_lon
-Київ-Пасажирський,2200005,50.440014,30.488482
-Chełm,5100303,51.141315,23.4942
-Львів-Головний,2200025,49.83993,23.993702
-)";
-
-constexpr auto const kGTFSmul = R"(
-# feed_info.txt
-feed_lang
-mul
-
-# agency.txt
-agency_id,agency_name,agency_url,agency_timezone
-1,Укрзалізниця,https://www.uz.gov.ua/,Europe/Kyiv
-
-# routes.txt
-route_long_name,route_short_name,agency_id,route_type,route_id
-
-# stop_times.txt
-trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type,shape_dist_traveled
-
-# trips.txt
-route_id,service_id,shape_id,trip_id,wheelchair_accessible,bikes_allowed
-
-# calendar_dates.txt
-service_id,exception_type,date
-
-# stops.txt
-stop_name,stop_id,stop_lat,stop_lon
-Київ-Пасажирський,2200005,50.440014,30.488482
-Chełm,5100303,51.141315,23.4942
-Львів-Головний,2200025,49.83993,23.993702
-)";
-
-constexpr auto const kGTFSzh = R"(
-# feed_info.txt
-feed_lang
-zh
-
-# stops.txt
-stop_name,stop_id,stop_lat,stop_lon
-一面坡,YPB,45.059406,128.0753
-一面坡北,YXB,45.083714,128.08044
-
-# routes.txt
-route_long_name,route_short_name,agency_id,route_type,route_id
-
-# stop_times.txt
-trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type,shape_dist_traveled
-
-# trips.txt
-route_id,service_id,shape_id,trip_id,wheelchair_accessible,bikes_allowed
-
-# calendar_dates.txt
-service_id,exception_type,date
-
-# agency.txt
-agency_id,agency_name,agency_url,agency_timezone
-CR,中国国家铁路集团有限公司,https://www.12306.cn,Asia/Shanghai
-)";
-}  // namespace
-
-std::string_view get_stop_translation(timetable const& tt,
-                                      std::string_view id,
-                                      std::string lang) {
-  auto const loc_idx = tt.find(location_id{id, static_cast<source_idx_t>(0)});
-  auto const translation_idx = tt.locations_.names_[*loc_idx];
-  auto const s = tt.translate({{lang}}, translation_idx);
-  return s;
-}
-
-TEST(transliteration, cyrillic) {
-  auto const tt = loader::load(loader::mem_dir::read(kGTFS),
-                               {2019_y / May / 1, 2019_y / May / 2});
-
-  ASSERT_EQ(get_stop_translation(tt, "2200005", "uk-Latn"),
-            "Kyiv-Pasazhyrskyi");
-  ASSERT_EQ(get_stop_translation(tt, "5100303", "uk-Latn"),
-            "Chełm");  // Make sure not to touch existing latin names
-  ASSERT_EQ(get_stop_translation(tt, "2200025", "uk-Latn"), "Lviv-Holovnyi");
-}
-
-TEST(transliteration, zh) {
-  auto const tt = loader::load(loader::mem_dir::read(kGTFSzh),
-                               {2019_y / May / 1, 2019_y / May / 2});
-
-  ASSERT_EQ(get_stop_translation(tt, "YPB", "zh-Latn"), "yī miàn pō");
-}
-
-TEST(transliteration, fallback) {
-  auto const tt = loader::load(loader::mem_dir::read(kGTFS),
-                               {2019_y / May / 1, 2019_y / May / 2});
-
-  ASSERT_EQ(get_stop_translation(tt, "2200005", "en"), "Kyiv-Pasazhyrskyi");
-  ASSERT_EQ(get_stop_translation(tt, "2200025", "sr"), "Львів-Головний");
-}
-
-TEST(transliteration, no_lang) {
-  auto const tt = loader::load(loader::mem_dir::read(kGTFSNoLang),
-                               {2019_y / May / 1, 2019_y / May / 2});
-
-  ASSERT_EQ(get_stop_translation(tt, "2200005", "uk-Latn"),
-            "Київ-Пасажирський");
-  ASSERT_EQ(get_stop_translation(tt, "5100303", "uk-Latn"), "Chełm");
-  ASSERT_EQ(get_stop_translation(tt, "2200025", "uk-Latn"), "Львів-Головний");
-}
-
-TEST(transliteration, mul) {
-  auto const tt = loader::load(loader::mem_dir::read(kGTFSmul),
-                               {2019_y / May / 1, 2019_y / May / 2});
-
-  ASSERT_EQ(get_stop_translation(tt, "2200005", "uk-Latn"),
-            "Київ-Пасажирський");
-  ASSERT_EQ(get_stop_translation(tt, "5100303", "uk-Latn"), "Chełm");
-  ASSERT_EQ(get_stop_translation(tt, "2200025", "uk-Latn"), "Львів-Головний");
-}
-namespace {
-
 std::string make_feed(std::string_view feed_lang,
                       std::string_view stops,
                       std::string_view translations = "") {
@@ -216,10 +52,17 @@ table_name,field_name,language,translation,record_id,record_sub_id,field_value
   return feed;
 }
 
-timetable load_feed(std::string const& feed, loader::loader_config c = {}) {
+timetable load_feed(std::string const& feed) {
   auto const d = loader::mem_dir::read(feed);
-  return loader::load({loader::dir_source{d, std::move(c)}},
+  return loader::load({loader::dir_source{d, loader::loader_config{}}},
                       {2019_y / May / 1, 2019_y / May / 2});
+}
+
+std::string_view get_stop_translation(timetable const& tt,
+                                      std::string_view id,
+                                      std::string lang) {
+  auto const l = tt.find(location_id{id, source_idx_t{0}});
+  return tt.translate({{lang}}, tt.locations_.names_[*l]);
 }
 
 std::vector<std::string> stop_languages(timetable const& tt,
@@ -235,8 +78,35 @@ std::vector<std::string> stop_languages(timetable const& tt,
 
 }  // namespace
 
-// An exact translation wins over a same-language variant earlier in the list.
-TEST(transliteration, exact_before_variant) {
+// Latin names stay untouched.
+TEST(transliteration, cyrillic) {
+  auto const tt = load_feed(make_feed("uk",
+                                      R"(A,Київ-Пасажирський,50.44,30.49
+B,Chełm,51.14,23.49
+C,Львів-Головний,49.84,23.99
+)"));
+  EXPECT_EQ(get_stop_translation(tt, "A", "uk-Latn"), "Kyiv-Pasazhyrskyi");
+  EXPECT_EQ(get_stop_translation(tt, "B", "uk-Latn"), "Chełm");
+  EXPECT_EQ(stop_languages(tt, "B"), (std::vector<std::string>{""}));
+  EXPECT_EQ(get_stop_translation(tt, "C", "uk-Latn"), "Lviv-Holovnyi");
+}
+
+TEST(transliteration, zh) {
+  auto const tt = load_feed(make_feed("zh", "S,一面坡,45.06,128.08\n"));
+  EXPECT_EQ(get_stop_translation(tt, "S", "zh-Latn"), "yī miàn pō");
+}
+
+// Unknown feed language (no feed_info.txt, "mul"): no transliteration.
+TEST(transliteration, unknown_feed_lang) {
+  for (auto const lang : {"", "mul"}) {
+    auto const tt = load_feed(make_feed(lang, "S,Київ,50.44,30.49\n"));
+    EXPECT_EQ(get_stop_translation(tt, "S", "en"), "Київ") << lang;
+    EXPECT_EQ(stop_languages(tt, "S"), (std::vector<std::string>{""})) << lang;
+  }
+}
+
+// Exact language, else English (no regional variants: zh-HK gets English).
+TEST(transliteration, exact_then_english) {
   auto const tt = load_feed(make_feed("zh", "S,台北車站,25.04,121.51\n",
                                       R"(stops,stop_name,zh-cn,台北车站,S,,
 stops,stop_name,zh-tw,臺北車站,S,,
@@ -244,7 +114,7 @@ stops,stop_name,en,Taipei Main Station,S,,
 )"));
   EXPECT_EQ(get_stop_translation(tt, "S", "zh-tw"), "臺北車站");
   EXPECT_EQ(get_stop_translation(tt, "S", "zh-cn"), "台北车站");
-  EXPECT_EQ(get_stop_translation(tt, "S", "zh-HK"), "臺北車站");  // Hant
+  EXPECT_EQ(get_stop_translation(tt, "S", "zh-HK"), "Taipei Main Station");
   EXPECT_EQ(get_stop_translation(tt, "S", "zh"), "台北車站");
   EXPECT_EQ(get_stop_translation(tt, "S", "en"), "Taipei Main Station");
   EXPECT_EQ(get_stop_translation(tt, "S", "de"), "Taipei Main Station");
@@ -253,25 +123,50 @@ stops,stop_name,en,Taipei Main Station,S,,
       stop_languages(tt, "S"), [](auto&& l) { return l.ends_with("-Latn"); }));
 }
 
-// Regional variants fall back to the language, also if no feed uses the tag.
-TEST(transliteration, regional_variant) {
-  auto const tt = load_feed(make_feed("de", "S,Genf,46.21,6.14\n",
-                                      R"(stops,stop_name,fr,Genève,S,,
-stops,stop_name,it,Ginevra,S,,
+// English (any region) before a transliteration.
+TEST(transliteration, english_before_transliteration) {
+  auto const tt = load_feed(make_feed("ja", "S,高知駅,33.57,133.54\n",
+                                      R"(stops,stop_name,ja-Latn,Kochi-eki,S,,
+stops,stop_name,en-GB,Kochi Station,S,,
 )"));
-  EXPECT_EQ(get_stop_translation(tt, "S", "fr-CH"), "Genève");
-  EXPECT_EQ(get_stop_translation(tt, "S", "it-CH"), "Ginevra");
-  EXPECT_EQ(get_stop_translation(tt, "S", "de-CH"), "Genf");
-  EXPECT_EQ(get_stop_translation(tt, "S", "en"), "Genf");
+  EXPECT_EQ(get_stop_translation(tt, "S", "de"), "Kochi Station");
+  EXPECT_EQ(get_stop_translation(tt, "S", "ja-Latn"), "Kochi-eki");
+  EXPECT_EQ(get_stop_translation(tt, "S", "ja"), "高知駅");
 }
 
-// No transliteration if a Latin-script entry already exists.
-TEST(transliteration, latin_entry_exists) {
-  auto const tt = load_feed(
-      make_feed("uk", "S,Київ,50.44,30.49\n", "stops,stop_name,en,Kyiv,S,,\n"));
-  EXPECT_EQ(stop_languages(tt, "S"), (std::vector<std::string>{"uk", "en"}));
-  EXPECT_EQ(get_stop_translation(tt, "S", "en"), "Kyiv");
-  EXPECT_EQ(get_stop_translation(tt, "S", "uk"), "Київ");
+// No English: the feed's romanization ("-Latn"), else another Latin-script
+// translation (fr), before a transliteration.
+TEST(transliteration, other_latin_translation) {
+  auto const tt = load_feed(make_feed("ru",
+                                      R"(A,Москва,55.75,37.62
+B,Москва,55.75,37.62
+)",
+                                      R"(stops,stop_name,fr,Moscou,A,,
+stops,stop_name,fr,Moscou,B,,
+stops,stop_name,ru-Latn,Moskva,B,,
+)"));
+  EXPECT_EQ(get_stop_translation(tt, "A", "de"), "Moscou");
+  EXPECT_EQ(stop_languages(tt, "A"), (std::vector<std::string>{"ru", "fr"}));
+  EXPECT_EQ(get_stop_translation(tt, "B", "de"), "Moskva");
+  EXPECT_EQ(get_stop_translation(tt, "B", "fr"), "Moscou");
+}
+
+// Latin default: English for other languages if it exists, else the default
+// (no regional variants: fr-CH). Translations are not transliterated.
+TEST(transliteration, latin_default) {
+  auto const tt = load_feed(make_feed("de",
+                                      R"(A,Genf,46.21,6.14
+B,München,48.14,11.56
+)",
+                                      R"(stops,stop_name,fr,Genève,A,,
+stops,stop_name,uk,Женева,A,,
+stops,stop_name,en,Munich,B,,
+)"));
+  EXPECT_EQ(get_stop_translation(tt, "A", "fr"), "Genève");
+  EXPECT_EQ(get_stop_translation(tt, "A", "fr-CH"), "Genf");
+  EXPECT_EQ(get_stop_translation(tt, "A", "es"), "Genf");
+  EXPECT_EQ(stop_languages(tt, "A").size(), 3U);
+  EXPECT_EQ(get_stop_translation(tt, "B", "es"), "Munich");
 }
 
 // Japanese: only the kana reading (ja-Hrkt) is romanized (Hepburn as on
@@ -297,11 +192,10 @@ stops,stop_name,ja-Hrkt,さんばし,PIER,,
   EXPECT_EQ(stop_languages(tt, "OSAKA"), (std::vector<std::string>{""}));
 }
 
-// ICU output that still contains letters of the source script is dropped
-// (Han-Latin leaves the katakana).
-TEST(transliteration, no_mixed_script_output) {
-  auto const tt = load_feed(make_feed("zh", "S,アライ照明,35.68,139.77\n"));
-  EXPECT_EQ(get_stop_translation(tt, "S", "en"), "アライ照明");
+// Nothing to transliterate (numbers): nothing stored.
+TEST(transliteration, unchanged_not_stored) {
+  auto const tt = load_feed(make_feed("bg", "S,10113,42.70,23.32\n"));
+  EXPECT_EQ(get_stop_translation(tt, "S", "en"), "10113");
   EXPECT_EQ(stop_languages(tt, "S"), (std::vector<std::string>{""}));
 }
 
@@ -325,20 +219,14 @@ TEST(transliteration, region_in_feed_lang) {
   EXPECT_EQ(stop_languages(tt, "S"),
             (std::vector<std::string>{"uk-UA", "uk-Latn"}));
   EXPECT_EQ(get_stop_translation(tt, "S", "en"), "Kyiv");
-  EXPECT_EQ(get_stop_translation(tt, "S", "uk"), "Київ");
+  EXPECT_EQ(get_stop_translation(tt, "S", "uk-UA"), "Київ");
 }
 
-// loader_config::default_feed_lang_ for feeds without feed_lang.
-TEST(transliteration, default_feed_lang) {
-  auto c = loader::loader_config{};
-  c.default_feed_lang_ = "uk";
-  auto const tt = load_feed(make_feed("", "S,Київ,50.44,30.49\n"), c);
-  EXPECT_EQ(get_stop_translation(tt, "S", "en"), "Kyiv");
-}
-
-// Malformed or unknown language tags from requests.
-TEST(transliteration, malformed_request) {
+// No exact match, no English: the transliteration, also for readers of the
+// source script (sr) and for malformed or unknown tags.
+TEST(transliteration, no_exact_match) {
   auto const tt = load_feed(make_feed("uk", "S,Київ,50.44,30.49\n"));
+  EXPECT_EQ(get_stop_translation(tt, "S", "sr"), "Kyiv");
   EXPECT_EQ(get_stop_translation(tt, "S", "de-DE,de;q=0.9"), "Kyiv");
   EXPECT_EQ(get_stop_translation(tt, "S", ""), "Kyiv");
   EXPECT_EQ(get_stop_translation(tt, "S", "xx"), "Kyiv");

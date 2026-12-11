@@ -19,21 +19,20 @@ translation_idx_t translator::get(t const t,
       auto translations = e.translations_;
       auto const has_default =
           utl::any_of(translations, [&](translation const& tr) {
-            return tr.get_language() == source_lang_;
+            return tr.get_language() == default_lang_;
           });
       if (!has_default && !value.empty()) {
         auto& tr = translations.emplace_back();
-        tr.set_language(source_lang_);
+        tr.set_language(default_lang_);
         tr.set_text(value);
       }
       utl::sort(translations, [&](translation const& a, translation const& b) {
-        return (a.get_language() != source_lang_) <
-               (b.get_language() != source_lang_);
+        return (a.get_language() != default_lang_) <
+               (b.get_language() != default_lang_);
       });
-      if (transliterator_ != nullptr) {
-        transliterator_->add_transliteration(translations);
-      }
-      e.idx_ = tt_.register_translation(translations);
+      auto const has_international =
+          transliterator_.place_international(translations);
+      e.idx_ = tt_.register_translation(translations, has_international);
     }
     return e.idx_;
   };
@@ -69,12 +68,10 @@ translation_idx_t translator::get(t const t,
   }
 
   return utl::get_or_create(untranslated_, value, [&]() {
-    auto translations = std::vector{translation{source_lang_, value}};
-    if (transliterator_ != nullptr) {
-      transliterator_->add_transliteration(translations);
-    }
-    return translations.size() == 1U ? tt_.register_translation(value)
-                                     : tt_.register_translation(translations);
+    auto translations = std::vector{translation{default_lang_, value}};
+    return transliterator_.place_international(translations)
+               ? tt_.register_translation(translations, true)
+               : tt_.register_translation(value);
   });
 }
 
@@ -144,7 +141,6 @@ std::optional<f> parse_field_name(std::string_view s) {
 
 translator read_translations(timetable& tt,
                              std::string const& default_lang,
-                             std::string const& source_lang,
                              std::string_view file_content) {
   utl::get_active_progress_tracker()->status("Parse Translations");
 
@@ -160,8 +156,7 @@ translator read_translations(timetable& tt,
         field_value_;
   };
 
-  auto t = translator{
-      .tt_ = tt, .default_lang_ = default_lang, .source_lang_ = source_lang};
+  auto t = translator{.tt_ = tt, .default_lang_ = default_lang};
   utl::for_each_row<translation_row>(
       file_content, [&](translation_row const& a) {
         auto key = translation_key{};

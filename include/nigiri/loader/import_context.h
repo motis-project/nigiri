@@ -4,7 +4,7 @@
 
 #include "nigiri/common/dedup_vecvec.h"
 #include "nigiri/timetable.h"
-#include "nigiri/transliteration.h"
+#include "nigiri/transliterator.h"
 #include "nigiri/types.h"
 
 namespace nigiri::loader {
