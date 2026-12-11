@@ -48,6 +48,7 @@ translation_idx_t timetable::register_translation(std::string_view s) {
   auto idx = translations_.size();
   translations_.emplace_back(std::initializer_list<std::string_view>{s});
   translation_language_.emplace_back({kDefaultLang});
+  translation_has_international_.resize(idx + 1U);
   assert(translations_.size() == translation_language_.size());
   return translation_idx_t{idx};
 }
@@ -66,10 +67,8 @@ translation_idx_t timetable::register_translation(
             }));
       },
       [&](std::string_view const& x) { register_translation(x); });
-  if (has_international) {
-    translation_has_international_.resize(idx + 1U);
-    translation_has_international_.set(translation_idx_t{idx});
-  }
+  translation_has_international_.resize(idx + 1U);
+  translation_has_international_.set(translation_idx_t{idx}, has_international);
   assert(idx == translations_.size() - 1);
   assert(translations_.size() == translation_language_.size());
   return translation_idx_t{idx};
@@ -102,8 +101,7 @@ std::string_view timetable::translate(lang_t const& lang,
   }
 
   // No exact match: the international version, if any.
-  if (to_idx(t) < translation_has_international_.size() &&
-      translation_has_international_.test(t)) {
+  if (translation_has_international_.test(t)) {
     return translations_[t][kInternationalIdx].view();
   }
 

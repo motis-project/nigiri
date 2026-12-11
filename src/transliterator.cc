@@ -48,7 +48,8 @@ struct transliterator::impl {
   hash_map<std::string, std::unique_ptr<icu::Transliterator>> by_id_;
 };
 
-transliterator::transliterator() : impl_{std::make_shared<impl>()} {}
+transliterator::transliterator() : impl_{std::make_unique<impl>()} {}
+transliterator::~transliterator() = default;
 
 bool transliterator::place_international(
     std::vector<translation>& translations) {

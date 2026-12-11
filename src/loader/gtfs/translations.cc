@@ -31,7 +31,8 @@ translation_idx_t translator::get(t const t,
                (b.get_language() != default_lang_);
       });
       auto const has_international =
-          transliterator_.place_international(translations);
+          transliterator_ != nullptr &&
+          transliterator_->place_international(translations);
       e.idx_ = tt_.register_translation(translations, has_international);
     }
     return e.idx_;
@@ -69,7 +70,8 @@ translation_idx_t translator::get(t const t,
 
   return utl::get_or_create(untranslated_, value, [&]() {
     auto translations = std::vector{translation{default_lang_, value}};
-    return transliterator_.place_international(translations)
+    return transliterator_ != nullptr &&
+                   transliterator_->place_international(translations)
                ? tt_.register_translation(translations, true)
                : tt_.register_translation(value);
   });
