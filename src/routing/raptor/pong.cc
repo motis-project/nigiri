@@ -364,6 +364,7 @@ routing_result pong(timetable const& tt,
     }
     q.flip_dir();
 
+    // NEXT
     auto const first_it =
         utl::min_element(ping_results, [&](journey const& a, journey const& b) {
           return is_better(a.start_time_, b.start_time_);
