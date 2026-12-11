@@ -65,4 +65,4 @@
 [icu]
   url=git@github.com:motis-project/icu.git
   branch=main
-  commit=f795802b080d7613fb6a0c7911d6ef1316ea4831
+  commit=7393c15e1943f38647bba6c6c22f38fbe715fb0d
