@@ -199,7 +199,7 @@ TEST(transliteration, unchanged_not_stored) {
 // No transliteration for abjads (no vowels written) and Thai (ICU: letter by
 // letter): the original is returned.
 TEST(transliteration, excluded_scripts) {
-  for (auto const [lang, name] :
+  for (auto const& [lang, name] :
        {std::pair{"he", "דיזנגוף סנטר"}, std::pair{"ar", "القاهرة"},
         std::pair{"fa", "تهران"}, std::pair{"ps", "کابل"},
         std::pair{"dv", "މާލެ"}, std::pair{"th", "แอร์อุบล"}}) {
@@ -292,7 +292,7 @@ D,България,42.70,23.32
 
 // BGN/PCGN (Georgian capitalized: the script has no case) and MNS (mn).
 TEST(transliteration, other_systems) {
-  for (auto const [lang, name, latin] :
+  for (auto const& [lang, name, latin] :
        {std::tuple{"ru", "Москва", "Moskva"},
         std::tuple{"el", "Αθήνα", "Athína"},
         std::tuple{"ka", "თბილისი", "Tbilisi"},
