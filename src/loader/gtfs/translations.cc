@@ -30,6 +30,9 @@ translation_idx_t translator::get(t const t,
         return (a.get_language() != source_lang_) <
                (b.get_language() != source_lang_);
       });
+      if (transliterator_ != nullptr) {
+        transliterator_->add_transliteration(translations);
+      }
       e.idx_ = tt_.register_translation(translations);
     }
     return e.idx_;
@@ -66,7 +69,12 @@ translation_idx_t translator::get(t const t,
   }
 
   return utl::get_or_create(untranslated_, value, [&]() {
-    return tt_.register_translation(value, source_lang_);
+    auto translations = std::vector{translation{source_lang_, value}};
+    if (transliterator_ != nullptr) {
+      transliterator_->add_transliteration(translations);
+    }
+    return translations.size() == 1U ? tt_.register_translation(value)
+                                     : tt_.register_translation(translations);
   });
 }
 
@@ -136,7 +144,7 @@ std::optional<f> parse_field_name(std::string_view s) {
 
 translator read_translations(timetable& tt,
                              std::string const& default_lang,
-                             std::string const& feed_lang,
+                             std::string const& source_lang,
                              std::string_view file_content) {
   utl::get_active_progress_tracker()->status("Parse Translations");
 
@@ -153,7 +161,7 @@ translator read_translations(timetable& tt,
   };
 
   auto t = translator{
-      .tt_ = tt, .default_lang_ = default_lang, .source_lang_ = feed_lang};
+      .tt_ = tt, .default_lang_ = default_lang, .source_lang_ = source_lang};
   utl::for_each_row<translation_row>(
       file_content, [&](translation_row const& a) {
         auto key = translation_key{};

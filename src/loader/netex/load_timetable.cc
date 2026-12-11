@@ -1548,8 +1548,10 @@ void load_timetable(loader_config const& config,
     }
 
     for (auto& [id, attr] : im.notices_) {
-      auto x = attribute{&tt, attr->code_,
-                         tt.register_translation(attr->translations_)};
+      auto translations = attr->translations_;
+      ctx.transliterator_.add_transliteration(translations);
+      auto x =
+          attribute{&tt, attr->code_, tt.register_translation(translations)};
       attr->idx_ = process_attribute(r, x) ? register_attribute(tt, x)
                                            : attribute_idx_t::invalid();
     }

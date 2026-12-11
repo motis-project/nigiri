@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "nigiri/timetable.h"
+#include "nigiri/transliteration.h"
 #include "nigiri/types.h"
 
 namespace nigiri::loader::gtfs {
@@ -141,6 +142,7 @@ struct translator {
   hash_map<std::string, translation_idx_t> untranslated_{};
   std::string default_lang_{};
   std::string source_lang_{};
+  transliterator* transliterator_{nullptr};
 };
 
 translator read_translations(timetable&,

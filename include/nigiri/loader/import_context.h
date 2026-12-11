@@ -4,6 +4,7 @@
 
 #include "nigiri/common/dedup_vecvec.h"
 #include "nigiri/timetable.h"
+#include "nigiri/transliteration.h"
 #include "nigiri/types.h"
 
 namespace nigiri::loader {
@@ -57,6 +58,8 @@ struct import_context {
       section_directions_;
 
   hash_map<bitfield, bitfield_idx_t> bitfields_;
+
+  transliterator transliterator_;
 };
 
 bitfield_idx_t register_bitfield(timetable&, import_context&, bitfield const&);

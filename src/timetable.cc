@@ -1,17 +1,20 @@
 #include "nigiri/timetable.h"
-#include "nigiri/transliteration.h"
 
 #include <ranges>
-#include <set>
 
 #include "cista/io.h"
 
+#include "utl/helpers/algorithm.h"
 #include "utl/lookup.h"
+#include "utl/overloaded.h"
+#include "utl/verify.h"
 #include "utl/visit.h"
 
 #include "nigiri/common/day_list.h"
+#include "nigiri/logging.h"
 #include "nigiri/rt/frun.h"
 #include "nigiri/translations_view.h"
+#include "nigiri/transliteration.h"
 
 namespace nigiri {
 
@@ -43,12 +46,6 @@ translation_idx_t timetable::register_translation(std::string const& s) {
   return register_translation(std::string_view{s});
 }
 
-translation_idx_t timetable::register_translation(std::string_view source_str,
-                                                  std::string_view feed_lang) {
-  return register_translation(
-      translated_str_t{std::vector{translation{feed_lang, source_str}}});
-}
-
 translation_idx_t timetable::register_translation(std::string_view s) {
   auto idx = translations_.size();
   translations_.emplace_back(std::initializer_list<std::string_view>{s});
@@ -63,29 +60,9 @@ translation_idx_t timetable::register_translation(translated_str_t const& s) {
       s,
       [&](std::vector<translation> const& x) {
         using std::views::transform;
-
-        auto transliterations = x;
-        for (auto const& t : x) {
-          if (std::ranges::find_if(x, [&](auto const& tr) {
-                auto const l = tr.get_language();
-                return l.size() == t.get_language().size() +
-                                       std::string_view("-Latn").size() &&
-                       l.starts_with(t.get_language()) && l.ends_with("-Latn");
-              }) != std::end(x)) {
-            continue;
-          }
-          auto const translit = transliterate(t.get_text(), t.get_language());
-          if (!translit) {
-            continue;
-          }
-          transliterations.emplace_back(*translit);
-        }
-
-        translations_.emplace_back(
-            transliterations |
-            transform([](translation const& t) { return t.get_text(); }));
+        translations_.emplace_back(x | transform(&translation::get_text));
         translation_language_.emplace_back(
-            transliterations | transform([&](translation const& t) {
+            x | transform([&](translation const& t) {
               return languages_.store(t.get_language());
             }));
       },
@@ -102,58 +79,51 @@ std::string_view timetable::get_default_translation(
 
 std::string_view timetable::translate(lang_t const& lang,
                                       translation_idx_t const t) const {
-  if (!lang.has_value()) {
+  if (!lang.has_value() || t == translation_idx_t::invalid() ||
+      translations_[t].size() == 1U) {
     return get_default_translation(t);
   }
 
-  using std::views::filter;
-  using std::views::transform;
-  for (auto const preferred_lang :
-       *lang  //
-           | transform([&](auto&& x) { return languages_.find(x); })  //
-           | filter([](auto&& x) { return x.has_value(); })  //
-           | transform([](auto&& x) { return *x; })) {
-    for (auto const [translation_lang, text] : get_translation_view(*this, t)) {
-      if (translation_lang == preferred_lang) {
-        return text;
-      }
+  auto const entries = get_translation_view(*this, t);
 
-      // Other variants of the language but with same script
-      if (lang_code_without_country(std::string{languages_.get(
-              translation_lang)}) == lang_code_without_country(std::string{
-                                         languages_.get(preferred_lang)})) {
+  // Exact language, in the order of preference.
+  for (auto const& l : *lang) {
+    auto const requested = languages_.find(l);
+    if (!requested.has_value()) {
+      continue;
+    }
+    for (auto const [available, text] : entries) {
+      if (available == *requested) {
         return text;
       }
     }
   }
 
-  auto readable_scripts = std::set<UScriptCode>{};
-  for (auto const& preferred_lang : *lang) {
-    for (auto const& script : lang_get_scripts(preferred_lang.c_str())) {
-      readable_scripts.insert(script);
+  // Same language and script: regional variants (fr-CH -> fr, zh-HK -> zh-TW).
+  for (auto const& l : *lang) {
+    auto const requested = get_lang_info(l);
+    for (auto const [available, text] : entries) {
+      auto const a = get_lang_info(languages_.get(available));
+      if (a.same_language(requested) && a.script_ == requested.script_) {
+        return text;
+      }
     }
   }
 
-  // matching script for user requested languages
-  for (auto const [translation_lang, text] : get_translation_view(*this, t)) {
-    auto const tl = std::string{languages_.get(translation_lang)};
-    auto const required_scripts = lang_get_scripts(tl.c_str());
-
-    auto const readable = std::ranges::all_of(
-        required_scripts, [&readable_scripts](auto const s) {
-          return readable_scripts.contains(s);
-        });
-
-    if (readable) {
+  // Written in a script of a requested language (unknown: assume readable).
+  for (auto const [available, text] : entries) {
+    auto const a = get_lang_info(languages_.get(available));
+    if (a.script_ == lang_info::kUnknownScript ||
+        utl::any_of(*lang, [&](std::string const& l) {
+          return get_lang_info(l).script_ == a.script_;
+        })) {
       return text;
     }
   }
 
-  // Assume latin is more understandable than local script
-  for (auto const [translation_lang, text] : get_translation_view(*this, t)) {
-    auto const tl = std::string{languages_.get(translation_lang)};
-    auto const required_scripts = lang_get_scripts(tl.c_str());
-    if (std::ranges::contains(required_scripts, UScriptCode::USCRIPT_LATIN)) {
+  // Latin script is more widely readable than other scripts.
+  for (auto const [available, text] : entries) {
+    if (get_lang_info(languages_.get(available)).is_latin()) {
       return text;
     }
   }
