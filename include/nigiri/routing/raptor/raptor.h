@@ -165,21 +165,29 @@ struct raptor {
       }
     }
 
-    if constexpr (Rt) {
-      if (has_profile_td_footpaths(prf_idx_)) {
-        // td_footpaths have no upper bound -> disable pruning
-        constexpr auto const kPassAll =
-            kFwd ? std::numeric_limits<delta_t>::min()
-                 : std::numeric_limits<delta_t>::max();
-        auto const& td_stops = (kFwd ? rtt_->has_td_footpaths_out_
-                                     : rtt_->has_td_footpaths_in_)[prf_idx_];
-        td_stops.for_each_set_bit([&](location_idx_t const x) {
-          for (auto k = std::size_t{0U}; k != n_rows; ++k) {
-            for (auto v = std::size_t{0U}; v != Vias + 1U; ++v) {
-              dst[k][to_idx(x)][v] = kPassAll;
-            }
+    // Adjust for transfer time.
+    // e.g. FWD train arrival at 10:00 -> +5 min transfer = round time 10:05
+    //      BWD train departure at 10:05 -> -5 min transfer = round time 10:00
+    //      -> without adjustment, 10:00 < 10:05 gets rejected
+    //      -> FWD has to write round time 10:05 - 5min transfer = 10:00
+    //        (footpath arrivals have weaker pruning)
+    constexpr auto const kPassAll = kFwd ? std::numeric_limits<delta_t>::min()
+                                         : std::numeric_limits<delta_t>::max();
+    for (auto x = std::size_t{0U}; x != n; ++x) {
+      auto const l = location_idx_t{x};
+      auto const transfer_time = get_transfer_time(l);
+      auto const off =
+          dir(adjusted_transfer_time(transfer_time_settings_,
+                                     static_cast<int>(transfer_time.count())) +
+              via_stays(l));
+      for (auto k = std::size_t{0U}; k != n_rows; ++k) {
+        for (auto& b : dst[k][x]) {
+          if (transfer_time == kNoTransferAllowed) {
+            b = kPassAll;
+          } else if (b != kInvalid) {
+            b = clamp(b - off);
           }
-        });
+        }
       }
     }
   }
@@ -398,28 +406,19 @@ private:
     assert(k <= bounds_last_k_);
     assert(v <= Vias);
 
-    auto const row = bounds_[bounds_last_k_ - k];
-    auto const slot = Vias - v;
-    auto const via_stays = [&](std::size_t const stop) {
-      auto stays = 0;
-      if constexpr (Vias != 0U) {
-        for (auto w = std::size_t{0U}; w != Vias; ++w) {
-          if (is_via_[w][static_cast<bitvec::size_type>(stop)]) {
-            stays += static_cast<int>(via_stops_[w].stay_.count());
-          }
+    return is_better_or_eq(t, bounds_[bounds_last_k_ - k][l][Vias - v]);
+  }
+
+  int via_stays(location_idx_t const l) const {
+    auto stays = 0;
+    if constexpr (Vias != 0U) {
+      for (auto w = std::size_t{0U}; w != Vias; ++w) {
+        if (is_via_[w][to_idx(l)]) {
+          stays += static_cast<int>(via_stops_[w].stay_.count());
         }
       }
-      return stays;
-    };
-
-    auto const transfer_time = get_transfer_time(location_idx_t{l});
-    return transfer_time == kNoTransferAllowed ||
-           is_better_or_eq(t,
-                           row[l][slot] +
-                               dir(adjusted_transfer_time(
-                                   transfer_time_settings_,
-                                   static_cast<int>(transfer_time.count()))) +
-                               dir(via_stays(l)));
+    }
+    return stays;
   }
 
   template <bool WithClaszFilter, bool WithFilters>
