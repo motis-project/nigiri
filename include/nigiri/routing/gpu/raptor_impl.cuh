@@ -77,25 +77,8 @@ struct raptor_impl {
     if constexpr (!WithBounds) {
       return true;
     } else {
-      // FWD arrival + 5min transfer = earliest departure
-      //   10:00      10:05
-      // >>>>>|-------->*>>>>>
-      //
-      // BWD departure - 5min transfer = latest arrival
-      //   10:00      10:05
-      // <<<<<*<--------|<<<<<
-      //
-      // -> 10:00 < 10:05 would get rejected.
-      // -> ping journey would not be found in pong
       auto const* const row = bounds_ + (bounds_last_k_ - k) * tt_.n_locations_;
-      auto const transfer_time = tt_.get_transfer_time(rtt_, l);
-      if (transfer_time == kNoTransferAllowedMinutes) {
-        return true;
-      }
-      auto const transfer =
-          dir(adjusted_transfer_time(transfer_time_settings_, transfer_time));
-      return is_better_or_eq(static_cast<int>(t),
-                             static_cast<int>(row[to_idx(l)]) + transfer);
+      return is_better_or_eq(t, row[to_idx(l)]);
     }
   }
 
