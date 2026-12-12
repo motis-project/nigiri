@@ -105,6 +105,7 @@ bool transliterator::place_international(
 
     // Try to transliterate.
     auto const id = l.base_ + "-Latn";
+    // NFC: some rules (el, mk) output combining accents.
     auto const& t11n = utl::get_or_create(impl_->by_id_, id, [&]() {
       auto ec = U_ZERO_ERROR;
       auto x = std::unique_ptr<icu::Transliterator>{

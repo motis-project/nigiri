@@ -138,13 +138,14 @@ struct translator {
                         std::string_view sub_record_id = "");
 
   timetable& tt_;
+  transliterator& transliterator_;
   hash_map<translation_key, entry> i18n_{};
   hash_map<std::string, translation_idx_t> untranslated_{};
   std::string default_lang_{};
-  transliterator* transliterator_{nullptr};
 };
 
 translator read_translations(timetable&,
+                             transliterator&,
                              std::string const& default_lang,
                              std::string_view file_content);
 

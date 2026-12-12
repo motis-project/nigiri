@@ -27,7 +27,7 @@ TEST(gtfs, read_trips_example_data) {
   auto ctx = loader::import_context{tt};
   tt.date_range_ = interval{July / 1 / 2006, August / 1 / 2006};
   tz_map timezones;
-  auto i18n = translator{.tt_ = tt};
+  auto i18n = translator{.tt_ = tt, .transliterator_ = ctx.transliterator_};
 
   auto const config = loader_config{};
   auto [agencies, _] =
@@ -65,7 +65,7 @@ TEST(gtfs, read_trips_berlin_data) {
   auto ctx = loader::import_context{tt};
   tt.date_range_ = interval{July / 1 / 2006, August / 1 / 2006};
   tz_map timezones;
-  auto i18n = translator{.tt_ = tt};
+  auto i18n = translator{.tt_ = tt, .transliterator_ = ctx.transliterator_};
 
   auto const config = loader_config{};
   auto [agencies, _] =

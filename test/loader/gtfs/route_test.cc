@@ -16,7 +16,7 @@ TEST(gtfs, read_routes_example_data) {
   auto tt = timetable{};
   auto ctx = loader::import_context{tt};
   auto timezones = tz_map{};
-  auto i18n = translator{.tt_ = tt};
+  auto i18n = translator{.tt_ = tt, .transliterator_ = ctx.transliterator_};
 
   auto const src = source_idx_t{};
   auto const r = route_id_idx_t{0};
@@ -51,7 +51,7 @@ TEST(gtfs, read_routes_berlin_data) {
   auto tt = timetable{};
   auto ctx = loader::import_context{tt};
   auto timezones = tz_map{};
-  auto i18n = translator{.tt_ = tt};
+  auto i18n = translator{.tt_ = tt, .transliterator_ = ctx.transliterator_};
 
   tt.register_translation(std::string_view{});
   auto const src = source_idx_t{};
