@@ -149,10 +149,7 @@ routing_result pong(timetable const& tt,
                           q.via_stops_,
                           base_day,
                           q.allowed_claszes_,
-                          q.require_bike_transport_,
-                          q.require_car_transport_,
-                          q.prf_idx_ == 2U,
-                          q.no_compulsory_reservation_,
+                          required_filters(q),
                           q.transfer_time_settings_,
                           q.prf_idx_};
 
@@ -194,10 +191,7 @@ routing_result pong(timetable const& tt,
                           q.via_stops_,
                           base_day,
                           q.allowed_claszes_,
-                          q.require_bike_transport_,
-                          q.require_car_transport_,
-                          q.prf_idx_ == 2U,
-                          q.no_compulsory_reservation_,
+                          required_filters(q),
                           q.transfer_time_settings_,
                           q.prf_idx_};
 
@@ -328,7 +322,9 @@ routing_result pong(timetable const& tt,
         throw utl::fail(
             "no pong for transfers={}, start_time={} found, journeys={}",
             ping_j.transfers_, ping_j.dest_time_,
-            s_state.results_.els_ | std::views::transform(&journey::criteria));
+            s_state.results_.els_ | std::views::transform([](journey const& j) {
+              return j.criteria();
+            }));
       }
 
       trace_pong("---- HIT [updating ping start time {} -> {}]\n",
@@ -373,7 +369,10 @@ routing_result pong(timetable const& tt,
         utl::min_element(ping_results, [&](journey const& a, journey const& b) {
           return is_better(a.start_time_, b.start_time_);
         });
-    auto const next = first_it->start_time_ + duration_t{kFwd ? 1 : -1};
+    auto const found = first_it->start_time_ + duration_t{kFwd ? 1 : -1};
+    auto const limit =
+        kFwd ? start_time + kMinLookAhead : start_time - kMinLookAhead;
+    auto const next = is_better(found, limit) ? found : limit;
 
     if (!is_better(start_time, next)) {
       throw utl::fail("no pong progress: start_time={}, next={}", start_time,
@@ -382,7 +381,8 @@ routing_result pong(timetable const& tt,
 
     trace_pong("AFTER {} [next={}]:\n\t{}", start_time, next,
                fmt::join(s_state.results_.els_ |
-                             std::views::transform(&journey::criteria),
+                             std::views::transform(
+                                 [](journey const& j) { return j.criteria(); }),
                          "\n\t"));
 
     start_time = next;
@@ -449,7 +449,8 @@ routing_result pong(timetable const& tt,
 
   trace_pong("RESULT:\n\t{}",
              fmt::join(s_state.results_.els_ |
-                           std::views::transform(&journey::criteria),
+                           std::views::transform(
+                               [](journey const& j) { return j.criteria(); }),
                        "\n\t"));
 
   if constexpr (!kFwd) {

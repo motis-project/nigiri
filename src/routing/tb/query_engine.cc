@@ -35,12 +35,10 @@ query_engine<UseLowerBounds>::query_engine(
     std::vector<via_stop> const&,
     day_idx_t const base,
     clasz_mask_t,
-    bool,
-    bool,
-    bool,
-    bool,
+    filter_mask_t,
     transfer_time_settings,
-    profile_idx_t)
+    profile_idx_t,
+    mc_context const&)
     : tt_{tt},
       state_{state},
       is_dest_{is_dest},

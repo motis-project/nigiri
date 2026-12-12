@@ -21,7 +21,8 @@ void map_to_bases(timetable const&, rt_timetable const*, journey&);
 void finalize_journey(timetable const&,
                       rt_timetable const*,
                       query const&,
-                      journey&);
+                      journey&,
+                      bool optimize_fps = true);
 
 bool is_journey_start(timetable const&, query const&, location_idx_t);
 
@@ -51,5 +52,11 @@ void optimize_footpaths(timetable const&,
                         rt_timetable const*,
                         query const&,
                         journey&);
+
+void add_offset_legs(timetable const&,
+                     rt_timetable const*,
+                     direction search_dir,
+                     query const&,
+                     journey&);
 
 }  // namespace nigiri::routing

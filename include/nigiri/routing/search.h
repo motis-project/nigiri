@@ -16,6 +16,7 @@
 #include "nigiri/routing/interval_estimate.h"
 #include "nigiri/routing/journey.h"
 #include "nigiri/routing/limits.h"
+#include "nigiri/routing/mc_context.h"
 #include "nigiri/routing/pareto_set.h"
 #include "nigiri/routing/query.h"
 #include "nigiri/routing/raptor/debug.h"
@@ -81,11 +82,7 @@ struct search {
   static constexpr auto const kFwd = (SearchDir == direction::kForward);
   static constexpr auto const kBwd = (SearchDir == direction::kBackward);
 
-  Algo init(clasz_mask_t const allowed_claszes,
-            bool const require_bikes_allowed,
-            bool const require_cars_allowed,
-            bool const no_compulsory_reservation,
-            algo_state_t& algo_state) {
+  Algo init(clasz_mask_t const allowed_claszes, algo_state_t& algo_state) {
     auto span = get_otel_tracer()->StartSpan("search::init");
     auto scope = opentelemetry::trace::Scope{span};
 
@@ -141,12 +138,10 @@ struct search {
                 tt_.internal_interval().from_)
                 .count()},
         allowed_claszes,
-        require_bikes_allowed,
-        require_cars_allowed,
-        q_.prf_idx_ == 2U,
-        no_compulsory_reservation,
+        required_filters(q_),
         q_.transfer_time_settings_,
-        q_.prf_idx_};
+        q_.prf_idx_,
+        mc_context{.avoided_ = q_.avoided_claszes_}};
   }
 
   search(timetable const& tt,
@@ -168,12 +163,13 @@ struct search {
               return interval<unixtime_t>{start_time, start_time};
             })},
         fastest_direct_{get_fastest_direct(tt_, q_, SearchDir)},
-        algo_{init(q_.allowed_claszes_,
-                   q_.require_bike_transport_,
-                   q_.require_car_transport_,
-                   q_.no_compulsory_reservation_,
-                   algo_state)},
-        timeout_(timeout) {}
+        algo_{init(q_.allowed_claszes_, algo_state)},
+        timeout_(timeout) {
+    if constexpr (requires { algo_.set_td_start(q_.td_start_); }) {
+      algo_.set_td_start(q_.td_start_);
+      algo_.set_start_stops(q_.start_, q_.start_match_mode_);
+    }
+  }
 
   routing_result execute() {
     auto span = get_otel_tracer()->StartSpan("search::execute");
@@ -283,24 +279,33 @@ struct search {
       ++stats_.interval_extensions_;
     }
 
+    auto const keep_last_ontrip = [&](journey const& j) {
+      return q_.keep_last_ontrip_ && is_pretrip() &&
+             !search_interval_.contains(j.start_time_);
+    };
+
     if (is_pretrip()) {
       utl::erase_if(state_.results_, [&](journey const& j) {
-        return !search_interval_.contains(j.start_time_) ||
-               j.travel_time() >= fastest_direct_ ||
-               j.travel_time() > q_.max_travel_time_;
+        return !keep_last_ontrip(j) &&
+               (!search_interval_.contains(j.start_time_) ||
+                j.travel_time() >= fastest_direct_ ||
+                j.travel_time() > q_.max_travel_time_);
       });
 
       enrich_with_slow_direct<SearchDir>(tt_, rtt_, q_, search_interval_,
                                          state_.results_);
 
       utl::sort(state_.results_, [](journey const& a, journey const& b) {
-        return std::tie(a.start_time_, a.transfers_, a) <
-               std::tie(b.start_time_, b.transfers_, b);
+        return std::tie(a.start_time_, a.transfers_, a.dest_time_,
+                        a.non_transit_minutes_, a) <  //
+               std::tie(b.start_time_, b.transfers_, b.dest_time_,
+                        b.non_transit_minutes_, b);
       });
     }
 
-    utl::erase_if(state_.results_,
-                  [&](auto&& j) { return !j.is_reconstructed_; });
+    utl::erase_if(state_.results_, [&](auto&& j) {
+      return !j.is_reconstructed_ && !keep_last_ontrip(j);
+    });
 
     stats_.execute_time_ =
         std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -318,15 +323,21 @@ private:
 
   bool is_pretrip() const { return !is_ontrip(); }
 
+  // Journeys with the same (start, dest, transfers) and different McRAPTOR
+  // criteria count once: the first of them is the one left undominated.
+  bool is_dominated_without_mc_criteria(journey const& j) const {
+    return utl::any_of(state_.results_, [&](journey const& o) {
+      return o.dominates_without_mc_criteria(j) &&
+             (!j.dominates_without_mc_criteria(o) || &o < &j);
+    });
+  }
   unsigned n_results_in_interval() const {
-    if (holds_alternative<interval<unixtime_t>>(q_.start_time_)) {
-      auto count = utl::count_if(state_.results_, [&](journey const& j) {
-        return search_interval_.contains(j.start_time_);
-      });
-      return static_cast<unsigned>(count);
-    } else {
-      return static_cast<unsigned>(state_.results_.size());
-    }
+    auto count = utl::count_if(state_.results_, [&](journey const& j) {
+      return (!holds_alternative<interval<unixtime_t>>(q_.start_time_) ||
+              search_interval_.contains(j.start_time_)) &&
+             !is_dominated_without_mc_criteria(j);
+    });
+    return static_cast<unsigned>(count);
   }
 
   bool max_interval_reached() const {
