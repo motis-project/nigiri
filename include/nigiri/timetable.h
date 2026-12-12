@@ -169,7 +169,8 @@ struct timetable {
 
   translation_idx_t register_translation(std::string const&);
   translation_idx_t register_translation(std::string_view);
-  translation_idx_t register_translation(translated_str_t const&);
+  translation_idx_t register_translation(translated_str_t const&,
+                                         bool has_international = false);
 
   std::optional<location_idx_t> find(location_id const& id) const;
 
@@ -527,6 +528,7 @@ struct timetable {
   nvec<translation_idx_t, char, 2U> translations_;
   sparse_vecvec<translation_idx_t, language_idx_t> translation_language_{
       decltype(translation_language_)::with_default({kDefaultLang})};
+  bitvec_map<translation_idx_t> translation_has_international_;
   string_store<language_idx_t> languages_;
 
   cista::base_t<source_idx_t> n_sources_{};

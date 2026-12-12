@@ -202,6 +202,7 @@ using flex_stop_t = variant<flex_area_idx_t, location_group_idx_t>;
 
 constexpr auto kEmptyTranslation = translation_idx_t{0U};
 constexpr auto kDefaultLang = language_idx_t{0U};
+constexpr auto kInternationalIdx = 1U;
 
 using profile_idx_t = std::uint8_t;
 constexpr auto const kDefaultProfile = profile_idx_t{0U};
