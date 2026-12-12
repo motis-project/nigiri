@@ -624,6 +624,59 @@ void update_event(rt_timetable& rtt,
   }
 }
 
+location_idx_t get_location_with_track(timetable const& tt,
+                                       location_idx_t const scheduled,
+                                       provider_idx_t const provider,
+                                       std::string_view const track) {
+  auto const base = tt.base(scheduled);
+  auto const has_track = [&](location_idx_t const l) {
+    return tt.get_default_translation(tt.locations_.platform_codes_.at(l)) ==
+           track;
+  };
+  if (has_track(base)) {
+    return scheduled;
+  }
+
+  auto const is_operated_by_provider = [&](route_idx_t const r) {
+    return utl::any_of(
+        tt.route_transport_ranges_[r], [&](transport_idx_t const t) {
+          return utl::any_of(
+              tt.transport_section_providers_[t],
+              [&](provider_idx_t const p) { return p == provider; });
+        });
+  };
+  auto const parent = tt.locations_.parents_[base];
+  auto const is_in_same_station = [&](location_idx_t const l) {
+    auto const l_parent = tt.locations_.parents_[l];
+    return l_parent == base || (parent != location_idx_t::invalid() &&
+                                (l == parent || l_parent == parent));
+  };
+  auto const has_same_name = [&](location_idx_t const l) {
+    return tt.get_default_translation(tt.locations_.names_[l]) ==
+           tt.get_default_translation(tt.locations_.names_[base]);
+  };
+  auto const is_provider_location_with_track = [&](location_idx_t const l) {
+    return has_track(l) && (is_in_same_station(l) || has_same_name(l)) &&
+           any_route_at(tt, l, is_operated_by_provider);
+  };
+  auto const is_unserved_station_location_with_track =
+      [&](location_idx_t const l) {
+        return has_track(l) && is_in_same_station(l) && !any_route_at(tt, l);
+      };
+
+  auto const& equivalent = tt.locations_.equivalences_.at(base);
+  if (auto const it = utl::find_if(equivalent, is_provider_location_with_track);
+      it != end(equivalent)) {
+    return *it;
+  }
+  if (auto const it =
+          utl::find_if(equivalent, is_unserved_station_location_with_track);
+      it != end(equivalent)) {
+    return *it;
+  }
+  return scheduled;
+}
+
 void monotonize(frun& fr, rt_timetable& rtt) {
   vdv_trace("---monotonizing {}, stop_range: [{}, {}[\n", fr.name({}),
             fr.stop_range_.from_, fr.stop_range_.to_);
@@ -816,6 +869,26 @@ void updater::update_run(rt_timetable& rtt,
                      rs.get_scheduled_stop().out_allowed_wheelchair() &&
                          out_allowed_update}
                     .value();
+
+          auto const track = matched_dep && vdv_stop->dep_track_.has_value()
+                                 ? vdv_stop->dep_track_
+                             : matched_arr ? vdv_stop->arr_track_
+                                           : std::nullopt;
+          if (track.has_value() && !track->empty()) {
+            auto const track_location = get_location_with_track(
+                tt_, rs.get_scheduled_stop().location_idx(),
+                rs.get_provider_idx(matched_dep ? event_type::kDep
+                                                : event_type::kArr),
+                *track);
+            if (rtt.base(rtt.stop_location(fr.rt_, rs.stop_idx_)) !=
+                tt_.base(track_location)) {
+              vdv_trace("track change [stop_idx: {}]: {} -> {}\n", rs.stop_idx_,
+                        loc{tt_, stop{stp}.location_idx()},
+                        loc{tt_, track_location});
+              rtt.update_stop_location(fr.rt_, rs.stop_idx_, track_location);
+              rtt.dispatch_stop_change(fr, rs.stop_idx_, stop{stp});
+            }
+          }
 
           cursor = vdv_stop + 1;
           print_skipped_stops();
