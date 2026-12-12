@@ -7,6 +7,7 @@
 #include "nigiri/loader/dir.h"
 #include "nigiri/loader/gtfs/load_timetable.h"
 #include "nigiri/loader/load.h"
+#include "nigiri/resolve.h"
 #include "nigiri/rt/create_rt_timetable.h"
 #include "nigiri/rt/frun.h"
 #include "nigiri/rt/rt_timetable.h"
@@ -560,10 +561,18 @@ TEST(vdv_aus, data_state) {
       loader::load(vdv_test_files(), {2024_y / July / 1, 2024_y / July / 31});
 
   auto const get_states = [&](std::string_view ist_halte) {
+    auto u = rt::vdv_aus::updater{tt, src_idx};
+
+    // a run is matched only with >= 2 stops, single stop updates need a match
+    auto matched_rtt =
+        rt::create_rt_timetable(tt, date::sys_days{2024_y / July / 10});
+    auto complete_run = pugi::xml_document{};
+    complete_run.load_string(vdv_aus_msg0);
+    u.update(matched_rtt, complete_run);
+
     auto rtt = rt::create_rt_timetable(tt, date::sys_days{2024_y / July / 10});
     auto doc = pugi::xml_document{};
     doc.load_string(vdv_aus_ae_msg(ist_halte).c_str());
-    auto u = rt::vdv_aus::updater{tt, src_idx};
     u.update(rtt, doc);
 
     auto const fr = rt::frun(
@@ -703,6 +712,78 @@ TEST(vdv_aus, data_state) {
         <Ankunftszeit>2024-07-10T02:00:00</Ankunftszeit>
         <IstAnkunftPrognose>2024-07-10T02:30:00</IstAnkunftPrognose>
       </IstHalt>)"));
+}
+
+TEST(vdv_aus, rematch_on_more_stops) {
+  auto tt =
+      loader::load(vdv_test_files(), {2024_y / July / 1, 2024_y / July / 31});
+  auto rtt = rt::create_rt_timetable(tt, date::sys_days{2024_y / July / 10});
+  auto u = rt::vdv_aus::updater{tt, source_idx_t{0}};
+
+  auto const update = [&](std::string_view ist_halte) {
+    auto doc = pugi::xml_document{};
+    doc.load_string(vdv_aus_ae_msg(ist_halte).c_str());
+    return u.update(rtt, doc);
+  };
+
+  constexpr auto const kA = R"(
+      <IstHalt>
+        <HaltID>A</HaltID>
+        <Abfahrtszeit>2024-07-09T22:00:00</Abfahrtszeit>
+        <IstAbfahrtPrognose>2024-07-09T22:30:00</IstAbfahrtPrognose>
+      </IstHalt>)";
+  constexpr auto const kC = R"(
+      <IstHalt>
+        <HaltID>C</HaltID>
+        <Ankunftszeit>2024-07-10T00:00:00</Ankunftszeit>
+        <IstAnkunftPrognose>2024-07-10T00:30:00</IstAnkunftPrognose>
+      </IstHalt>)";
+
+  EXPECT_EQ(0U, update(kC).found_runs_);
+  EXPECT_EQ(0U, update(kC).rematched_on_more_stops_);
+
+  auto const more_stops = update(std::string{kA} + kC);
+  EXPECT_EQ(1U, more_stops.rematched_on_more_stops_);
+  EXPECT_EQ(1U, more_stops.found_runs_);
+
+  auto const fewer_stops = update(kC);
+  EXPECT_EQ(0U, fewer_stops.rematched_on_more_stops_);
+  EXPECT_EQ(1U, fewer_stops.found_runs_);
+}
+
+TEST(vdv_aus, line_selects_run_with_same_stops) {
+  auto tt =
+      loader::load(vdv_test_files(), {2024_y / July / 1, 2024_y / July / 31});
+
+  // AE_TRIP, BC_TRIP and BD_TRIP share B and C at the same times
+  for (auto const line : {"AE", "BC", "BD"}) {
+    auto rtt = rt::create_rt_timetable(tt, date::sys_days{2024_y / July / 10});
+    auto u = rt::vdv_aus::updater{tt, source_idx_t{0}};
+
+    auto msg = vdv_aus_ae_msg(R"(
+      <IstHalt>
+        <HaltID>B</HaltID>
+        <Abfahrtszeit>2024-07-09T23:00:00</Abfahrtszeit>
+        <IstAbfahrtPrognose>2024-07-09T23:10:00</IstAbfahrtPrognose>
+      </IstHalt>
+      <IstHalt>
+        <HaltID>C</HaltID>
+        <Ankunftszeit>2024-07-10T00:00:00</Ankunftszeit>
+        <IstAnkunftPrognose>2024-07-10T00:10:00</IstAnkunftPrognose>
+      </IstHalt>)");
+    auto const line_text = std::string{"<LinienText>AE</LinienText>"};
+    msg.replace(msg.find(line_text), line_text.size(),
+                fmt::format("<LinienText>{}</LinienText>", line));
+    auto doc = pugi::xml_document{};
+    doc.load_string(msg.c_str());
+    EXPECT_EQ(1U, u.update(rtt, doc).found_runs_);
+
+    for (auto const trip : {"AE", "BC", "BD"}) {
+      EXPECT_EQ(
+          trip == std::string_view{line},
+          resolve(tt, &rtt, fmt::format("{}_TRIP", trip), "20240710").is_rt());
+    }
+  }
 }
 
 TEST(vdv_aus, all_stops_canceled) {
