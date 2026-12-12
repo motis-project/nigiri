@@ -324,33 +324,40 @@ __global__ void transfers_footpaths_kernel(raptor_impl<SearchDir, WithBounds> r,
 }
 
 template <direction PingDir>
-__global__ void fill_bounds_kernel(
-    std::uint64_t const* const round_times,
-    delta_t* const bounds,
-    std::uint32_t const n_locations,
-    std::uint32_t const n_rows,
-    cuda::std::span<std::uint64_t const> const td_stops) {
+__global__ void fill_bounds_kernel(std::uint64_t const* const round_times,
+                                   delta_t* const bounds,
+                                   std::uint32_t const n_locations,
+                                   std::uint32_t const n_rows,
+                                   device_timetable const tt,
+                                   device_rt_timetable const rtt,
+                                   transfer_time_settings const tts) {
+  constexpr auto const kPassAll = PingDir == direction::kForward
+                                      ? std::numeric_limits<delta_t>::min()
+                                      : std::numeric_limits<delta_t>::max();
+  auto const n_used = tt.n_static_locations_ +
+                      static_cast<std::uint32_t>(rtt.rt_base_.data_.size());
   auto const gid = get_global_thread_id();
   auto const stride = get_global_stride();
-  for (auto l = gid; l < n_locations; l += stride) {
-    if (l / 64U < td_stops.size() && test_bit(td_stops.data(), l)) {
-      // Stop has td_footpaths -> no bounds.
-      constexpr auto const kPassAll = PingDir == direction::kForward
-                                          ? std::numeric_limits<delta_t>::min()
-                                          : std::numeric_limits<delta_t>::max();
+  for (auto l = gid; l < n_used; l += stride) {
+    auto const transfer_time = tt.get_transfer_time(rtt, location_idx_t{l});
+    if (transfer_time == kNoTransferAllowedMinutes) {  // no bounds
       for (auto k = 0U; k != n_rows; ++k) {
         bounds[k * n_locations + l] = kPassAll;
       }
       continue;
     }
 
-    auto best_key = std::uint16_t{0xFFFFU};  // worst key = invalid
+    // Adjust for transfer time.
+    auto const off = (PingDir == direction::kForward ? 1 : -1) *
+                     adjusted_transfer_time(tts, transfer_time);
+    auto best = kInvalidDelta<PingDir>;
     for (auto k = 0U; k != n_rows; ++k) {
-      auto const key = static_cast<std::uint16_t>(
-          round_times[k * n_locations + l] >> kBcBits);
-      best_key = key < best_key ? key : best_key;
+      auto const t =
+          device_times<PingDir, 1U>::from_key(static_cast<std::uint16_t>(
+              round_times[k * n_locations + l] >> kBcBits));
+      best = (PingDir == direction::kForward ? t < best : t > best) ? t : best;
       bounds[k * n_locations + l] =
-          device_times<PingDir, 1U>::from_key(best_key);
+          best == kInvalidDelta<PingDir> ? best : clamp(best - off);
     }
   }
 }
@@ -358,16 +365,12 @@ __global__ void fill_bounds_kernel(
 template <direction SearchDir, bool WithBounds>
 void gpu_raptor<SearchDir, WithBounds>::fill_bounds(std::size_t const n_rows) {
   auto& s = *state_.impl_;
-  auto td_stops = cuda::std::span<std::uint64_t const>{};
-  if (gpu_rtt_ != nullptr && has_profile_td_footpaths(prf_idx_)) {
-    auto const& blocks = SearchDir == direction::kForward
-                             ? gpu_rtt_->impl_->has_td_out_[prf_idx_]
-                             : gpu_rtt_->impl_->has_td_in_[prf_idx_];
-    td_stops = to_view(blocks);
-  }
   launch(fill_bounds_kernel<SearchDir>, s.stream_, ptr(s.round_times_),
          s.bounds_dev_.ptr_, s.tt_.n_locations_,
-         static_cast<std::uint32_t>(n_rows), td_stops);
+         static_cast<std::uint32_t>(n_rows), s.tt_,
+         gpu_rtt_ != nullptr ? gpu_rtt_->impl_->to_device_rt_timetable(prf_idx_)
+                             : device_rt_timetable{},
+         transfer_time_settings_);
 }
 
 template <typename Fn>
