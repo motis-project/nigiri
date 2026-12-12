@@ -49,14 +49,6 @@ interval<unixtime_t> pong_search_interval(direction const search_dir,
 
 constexpr auto const kPruneWithPingBounds = true;
 
-// Pong traverses huge parts of the timetable to collect the requested number
-// of journeys. Journeys departing (kFwd) / arriving (!kFwd) weeks or months
-// after / before the queried start time are most likely not interesting for
-// the user, so the search is capped at this distance from the query start
-// time. Six days (instead of a full week) prevents a query on a Monday from
-// reporting journeys on the following / previous Monday.
-constexpr auto const kMaxLookAhead = 6_days;
-
 std::optional<std::array<journey::leg, 3U>> get_earliest_alternative(
     timetable const& tt,
     rt_timetable const* rtt,
@@ -152,6 +144,10 @@ routing_result pong(timetable const& tt,
                           required_filters(q),
                           q.transfer_time_settings_,
                           q.prf_idx_};
+  if constexpr (std::is_same_v<AlgoState, gpu::gpu_raptor_state>) {
+    r_state.upload_query(SearchDir, ping_is_dest, ping_dist_to_dest, q.td_dest_,
+                         ping_lb);
+  }
 
   // ====
   // PONG
@@ -171,10 +167,7 @@ routing_result pong(timetable const& tt,
   auto const pong_lb_start = std::chrono::steady_clock::now();
   auto pong_lb = std::vector<std::uint16_t>{};
   if constexpr (pong_algo_t::kUseLowerBounds) {
-    if (kPruneWithPingBounds) {
-      pong_lb.assign(rtt == nullptr ? tt.n_locations() : rtt->n_locations(),
-                     0U);
-    } else {
+    if (!kPruneWithPingBounds) {
       dijkstra(tt, rtt, q, flip(SearchDir), pong_lb);
     }
   }
@@ -194,6 +187,10 @@ routing_result pong(timetable const& tt,
                           required_filters(q),
                           q.transfer_time_settings_,
                           q.prf_idx_};
+  if constexpr (std::is_same_v<AlgoState, gpu::gpu_raptor_state>) {
+    r_state.upload_query(flip(SearchDir), pong_is_dest, pong_dist_to_dest,
+                         q.td_dest_, pong_lb);
+  }
 
   q.flip_dir();
 
@@ -285,10 +282,12 @@ routing_result pong(timetable const& tt,
     // ----
     // PONG
     // ----
+    auto ping_bounds = bmrap_bounds{};
     if constexpr (kPruneWithPingBounds) {
       // Has to happen before pong.reset_arrivals() wipes the shared
       // round_times the ping search just filled.
-      ping.fill_bounds(ping_results.begin()->transfers_ + std::size_t{1U});
+      ping_bounds =
+          ping.fill_bounds(ping_results.begin()->transfers_ + std::size_t{1U});
     }
     q.flip_dir();
     pong.reset_arrivals();
@@ -358,7 +357,7 @@ routing_result pong(timetable const& tt,
       }
 
       if constexpr (kPruneWithPingBounds) {
-        pong.set_bounds(ping_j.transfers_ + 1U);
+        pong.set_bounds(ping_bounds, ping_j.transfers_ + 1U);
       }
       run_pong(pong, ping_j);
     }
@@ -426,17 +425,8 @@ routing_result pong(timetable const& tt,
           (std::chrono::steady_clock::now() - processing_start_time));
 
   for (auto& j : s_state.results_) {
-    auto const swap = [](location_idx_t const l) -> location_idx_t {
-      switch (to_idx(l)) {
-        case to_idx(get_special_station(special_station::kStart)):
-          return get_special_station(special_station::kEnd);
-        case to_idx(get_special_station(special_station::kEnd)):
-          return get_special_station(special_station::kStart);
-        default: return l;
-      }
-    };
-    j.legs_.front().from_ = swap(j.legs_.front().from_);
-    j.legs_.back().to_ = swap(j.legs_.back().to_);
+    j.legs_.front().from_ = flip_special_station(j.legs_.front().from_);
+    j.legs_.back().to_ = flip_special_station(j.legs_.back().to_);
   }
 
   auto const iv = result.interval_;

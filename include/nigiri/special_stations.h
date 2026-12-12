@@ -34,6 +34,13 @@ constexpr location_idx_t get_special_station(special_station const x) {
       static_cast<std::underlying_type_t<special_station>>(x)};
 }
 
+// START <-> END (legs reconstructed on the flipped query), others unchanged
+constexpr location_idx_t flip_special_station(location_idx_t const l) {
+  auto const start = get_special_station(special_station::kStart);
+  auto const end = get_special_station(special_station::kEnd);
+  return l == start ? end : l == end ? start : l;
+}
+
 constexpr std::string_view get_special_station_name(special_station const x) {
   return special_stations_names
       [static_cast<std::underlying_type_t<special_station>>(x)];

@@ -1,15 +1,23 @@
 #pragma once
 
 #include <cassert>
+#include <cstdint>
 #include <type_traits>
 
 #include "nigiri/routing/journey.h"
 #include "nigiri/rt/frun.h"
 #include "nigiri/rt/rt_timetable.h"
 #include "nigiri/stop.h"
+#include "nigiri/timetable.h"
 #include "nigiri/types.h"
 
 namespace nigiri::routing {
+
+// incl. rt virtual locations
+inline std::uint32_t n_search_locations(timetable const& tt,
+                                        rt_timetable const* rtt) {
+  return rtt == nullptr ? tt.n_locations() : rtt->n_locations();
+}
 
 template <typename Vec>
 void extend_to_rt_virts(rt_timetable const& rtt, Vec& v) {

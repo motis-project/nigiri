@@ -77,6 +77,12 @@ struct raptor_impl {
     if constexpr (!WithBounds) {
       return true;
     } else {
+      if (bounds_last_k_ == 0U) {
+        return true;
+      }
+      if (k > bounds_last_k_) {
+        return false;
+      }
       auto const* const row = bounds_ + (bounds_last_k_ - k) * tt_.n_locations_;
       return is_better_or_eq(t, row[to_idx(l)]);
     }
@@ -91,8 +97,8 @@ struct raptor_impl {
       auto const l = starts_[i].first;
       auto const t = unix_to_delta(tt_.to_sys_days(base_), starts_[i].second);
       auto const v = via_offset_t{0};
-      round_times_.update_min(0U, l, v, t, make_start_bc());
-      touch_round(0U, l);
+      round_times_.update_min(start_round_, l, v, t, make_start_bc());
+      touch_round(start_round_, l);
       station_mark_.mark(to_idx(l));
     }
 
@@ -578,8 +584,8 @@ struct raptor_impl {
                       within_bounds(k, target_l, fp_target_time);
     if constexpr (WithBounds) {
       // can only skip writing in pong
-      // ping has to write it for valid ping bounds
-      if (!keep) {
+      // ping (and bounds producers) have to write it for valid bounds
+      if (!keep && !bounds_producer_) {
         return;
       }
     }
@@ -592,7 +598,7 @@ struct raptor_impl {
     }
     best_.update_min(target_l, Vias, fp_target_time);
     station_mark_.mark(target);
-    if (q_.is_dest_[target]) {
+    if (is_dest(target_l)) {
       update_time_at_dest(k, fp_target_time);
     }
   }
@@ -669,8 +675,7 @@ struct raptor_impl {
 
               // same-station transfer
               auto const stop = intermodal ? l : tt_.base_of(rtt_, l);
-              auto const is_dest_arrival =
-                  !intermodal && q_.is_dest_[to_idx(stop)];
+              auto const is_dest_arrival = !intermodal && is_dest(stop);
               if (is_dest_arrival) {
                 relax_fp_target(k, l, 0, tmp_time, bc, t_at_dest);
                 if (stop != l && is_better(tmp_time, best_.get(stop, Vias)) &&
@@ -925,8 +930,7 @@ struct raptor_impl {
                          stop_idx_t const stop_idx,
                          day_idx_t const day_at_stop,
                          minutes_after_midnight_t const mam_at_stop) {
-    // an event equal to time-at-dest must still be boardable
-    // (equal-arrival coverage for the pong)
+    // an event equal to time_at_dest_ stays boardable (for the pong)
     return gpu::get_earliest_transport<SearchDir>(
         tt_, rtt_, r, stop_idx, day_at_stop, mam_at_stop,
         [&](day_idx_t const day, auto const mam) {
@@ -1009,16 +1013,33 @@ struct raptor_impl {
     }
   }
 
+  // no destinations (empty, bmrap's bounds): false
+  __device__ __forceinline__ bool is_dest(location_idx_t const l) const {
+    return !q_.is_dest_.blocks_.empty() && q_.is_dest_[l];
+  }
+
   __device__ __forceinline__ bool is_intermodal_dest() const {
     return !q_.dist_to_dest_.empty();
   }
 
+  // as raptor::update_time_at_dest()
   __device__ void update_time_at_dest(unsigned const k, delta_t const t) {
+    auto const travel = static_cast<double>(dir(t - relax_origin_));
+    auto const relaxed =
+        !relax_on_ || travel <= 0.0
+            ? t
+            : clamp(static_cast<int>(relax_origin_) +
+                    dir(static_cast<int>(::llround(relax_arr(travel)))));
     for (auto i = k; i != max_transfers_ + 1U; ++i) {
-      time_at_dest_.update_min(i, t);
+      time_at_dest_.update_min(i, relaxed);
     }
   }
 
+  // the starts' round (staggered runs)
+  std::uint8_t start_round_{0U};
+  // relaxed target pruning, see update_time_at_dest()
+  delta_t relax_origin_{0};
+  bool relax_on_{false};
   std::uint32_t* any_marked_;
   std::uint32_t* done_;
   device_timetable tt_;
@@ -1060,6 +1081,7 @@ struct raptor_impl {
   // ping bounds
   delta_t const* bounds_{nullptr};
   std::uint32_t bounds_last_k_{0U};
+  bool bounds_producer_{false};
 };
 
 }  // namespace nigiri::routing::gpu

@@ -5,6 +5,8 @@
 #include "nigiri/loader/dir.h"
 #include "nigiri/loader/load.h"
 
+#include "nigiri/routing/raptor/bmraptor.h"
+#include "nigiri/routing/raptor/mcraptor.h"
 #include "nigiri/routing/raptor/pong.h"
 #include "nigiri/special_stations.h"
 #include "nigiri/timetable.h"
@@ -162,6 +164,7 @@ TEST(routing, pong_max_lookahead_backward) {
 // Jumping to day 4 12:01 would lose J, the step day 1 10:00 finds it.
 // arriveBy day 9 mirrors it: J departs more than 5 d before the step (cut), K
 // less (found), jumping to day 4 17:59 would lose J (arrives day 5 12:00).
+// bmrap's ADVANCE steps the same way.
 TEST(routing, pong_steps_no_further_than_the_ping_covers) {
   auto const tt = test::load_feeds(
       {test::feed({{"A", 50.0, 8.0}, {"B", 52.0, 8.0}, {"C", 54.0, 8.0}},
@@ -184,6 +187,7 @@ TEST(routing, pong_steps_no_further_than_the_ping_covers) {
 
   auto ss = routing::search_state{};
   auto rs = routing::raptor_state{};
+  auto ms = routing::mcraptor_state{};
   for (auto const dir : {direction::kForward, direction::kBackward}) {
     auto const fwd = dir == direction::kForward;
     auto const from = day(fwd ? 0U : 9U, "10:00");
@@ -194,11 +198,17 @@ TEST(routing, pong_steps_no_further_than_the_ping_covers) {
         .min_connection_count_ = 2U,
         .extend_interval_earlier_ = !fwd,
         .extend_interval_later_ = fwd};
-    auto const& js =
-        *routing::pong_search(tt, nullptr, ss, rs, q, dir).journeys_;
-    EXPECT_TRUE(has(js, day(4, "09:00"), day(5, "12:00"), 0U))
-        << "J " << (fwd ? "fwd" : "bwd");
-    EXPECT_TRUE(has(js, day(4, "12:00"), day(4, "18:00"), 1U))
-        << "K " << (fwd ? "fwd" : "bwd");
+    auto const check = [&](pareto_set<routing::journey> const& js,
+                           char const* algo) {
+      EXPECT_TRUE(has(js, day(4, "09:00"), day(5, "12:00"), 0U))
+          << algo << " J " << (fwd ? "fwd" : "bwd");
+      EXPECT_TRUE(has(js, day(4, "12:00"), day(4, "18:00"), 1U))
+          << algo << " K " << (fwd ? "fwd" : "bwd");
+    };
+    check(*routing::pong_search(tt, nullptr, ss, rs, q, dir).journeys_, "pong");
+    check(*routing::bmrap_search<routing::mc_criteria<>>(tt, nullptr, ss, rs,
+                                                         ms, q, dir)
+               .journeys_,
+          "bmrap");
   }
 }

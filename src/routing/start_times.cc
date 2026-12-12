@@ -416,7 +416,7 @@ void collect_destinations(timetable const& tt,
                           location_match_mode const match_mode,
                           bitvec& is_dest,
                           std::vector<std::uint16_t>& dist_to_dest) {
-  is_dest.resize(rtt == nullptr ? tt.n_locations() : rtt->n_locations());
+  is_dest.resize(n_search_locations(tt, rtt));
   utl::fill(is_dest.blocks_, 0U);
 
   static constexpr auto const kIntermodalTarget =

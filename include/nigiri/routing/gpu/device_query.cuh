@@ -107,12 +107,7 @@ struct device_query {
     });
     dest_locs_.upload_async(dest_locs, stream);
 
-    if (lb.empty()) {  // no lower bounds: zeros
-      lb_.dev_.ensure(is_dest.size(), stream);
-      async_byte_fill(lb_.dev_, 0, stream);
-    } else {
-      lb_.upload_async(lb, stream);
-    }
+    lb_.upload_async(lb, stream);  // empty: no lower bounds
   }
 
   bool is_intermodal_dest_{false};

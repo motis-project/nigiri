@@ -120,6 +120,14 @@ struct search {
 #endif
     }
 
+    // the GPU engines read the query from their state
+    if constexpr (requires { &algo_state_t::upload_query; }) {
+      static auto const kNoLb = std::vector<std::uint16_t>{};
+      algo_state.upload_query(
+          SearchDir, state_.is_destination_, state_.dist_to_dest_, q_.td_dest_,
+          Algo::kUseLowerBounds ? state_.travel_time_lower_bound_ : kNoLb);
+    }
+
     return Algo{
         tt_,
         rtt_,
@@ -295,12 +303,7 @@ struct search {
       enrich_with_slow_direct<SearchDir>(tt_, rtt_, q_, search_interval_,
                                          state_.results_);
 
-      utl::sort(state_.results_, [](journey const& a, journey const& b) {
-        return std::tie(a.start_time_, a.transfers_, a.dest_time_,
-                        a.non_transit_minutes_, a) <  //
-               std::tie(b.start_time_, b.transfers_, b.dest_time_,
-                        b.non_transit_minutes_, b);
-      });
+      utl::sort(state_.results_, result_order);
     }
 
     utl::erase_if(state_.results_, [&](auto&& j) {

@@ -11,13 +11,17 @@
 
 #include "gtest/gtest.h"
 
+#include "utl/erase_if.h"
 #include "utl/helpers/algorithm.h"
 #include "utl/to_vec.h"
 #include "utl/visit.h"
 
 #include "nigiri/common/parse_time.h"
+#include "nigiri/routing/get_fastest_direct.h"
 #include "nigiri/routing/limits.h"
 #include "nigiri/routing/mc_criteria.h"
+#include "nigiri/routing/raptor/bmrap_common.h"
+#include "nigiri/routing/raptor/bmraptor.h"
 #include "nigiri/routing/raptor/mcraptor.h"
 #include "nigiri/routing/raptor/pong.h"
 #include "nigiri/routing/raptor/raptor.h"
@@ -76,14 +80,12 @@ std::vector<tuple_t> journey_tuples(pareto_set<routing::journey> const& js) {
   return v;
 }
 
-#if defined(NIGIRI_CUDA)
 // ... plus the McRAPTOR criteria, for engines optimizing the same ones
 auto criteria(pareto_set<routing::journey> const& js) {
   auto v = utl::to_vec(js, [](auto const& j) { return j.criteria(); });
   utl::sort(v);
   return v;
 }
-#endif
 
 template <typename State,
           typename Criteria = routing::mc_criteria<>,
@@ -185,6 +187,60 @@ void expect_legs_match_criteria(timetable const& tt,
   }
 }
 
+// Every journey with a ride comes back from a backward McRAPTOR (same
+// criteria, complete) started at its far end: one at least as good. Catches
+// invalid journeys and the other direction losing one; runs the backward code
+// paths for every test.
+template <typename Criteria>
+void expect_found_backward(timetable const& tt,
+                           rt_timetable const* rtt,
+                           routing::query const& q,
+                           direction const search_dir,
+                           pareto_set<routing::journey> const& js,
+                           std::string_view const config) {
+  auto const has_ride = [](routing::journey const& j) {
+    return utl::any_of(j.legs_, [](routing::journey::leg const& l) {
+      return std::holds_alternative<routing::journey::run_enter_exit>(l.uses_);
+    });
+  };
+  // a virtual start (leg alternatives, refreshes) is no destination
+  if (utl::any_of(q.start_, [&](routing::offset const& o) {
+        return rt::base(tt, rtt, o.target()) != o.target();
+      })) {
+    return;
+  }
+  auto back_q = q;
+  back_q.flip_dir();
+  auto done = std::vector<unixtime_t>{};
+  for (auto const& j : js) {
+    if (!has_ride(j) || utl::find(done, j.dest_time_) != end(done)) {
+      continue;
+    }
+    done.push_back(j.dest_time_);
+    back_q.start_time_ = j.dest_time_;
+    auto const back = run_search<routing::mcraptor_state, Criteria>(
+        tt, rtt, back_q, flip(search_dir));
+    for (auto const& x : js) {
+      if (x.dest_time_ != j.dest_time_ || !has_ride(x)) {
+        continue;
+      }
+      EXPECT_TRUE(utl::any_of(
+          back,
+          [&](routing::journey const& b) {
+            return b.departure_time() >= x.departure_time() &&
+                   b.arrival_time() <= x.arrival_time() &&
+                   b.transfers_ <= x.transfers_ &&
+                   b.non_transit_minutes_ <= x.non_transit_minutes_ &&
+                   b.uses_avoided_mode_ <= x.uses_avoided_mode_ &&
+                   b.mode_switches_ <= x.mode_switches_;
+          }))
+          << "journey not found backward (" << config
+          << "): " << fmt::format("{}", x)
+          << ", backward:" << print_results(tt, rtt, back);
+    }
+  }
+}
+
 // McRAPTOR criteria keep every raptor journey (or a variant of it)
 template <typename Criteria>
 pareto_set<routing::journey> expect_superset(timetable const& tt,
@@ -202,7 +258,104 @@ pareto_set<routing::journey> expect_superset(timetable const& tt,
     EXPECT_TRUE(std::binary_search(begin(mc_tuples), end(mc_tuples), t))
         << "raptor journey missing in mcraptor (" << config << ")";
   }
+
+  // From a fixed time t: exactly the range search (complete in the criteria)
+  // over the start times a journey from t within the travel time limit can
+  // use, as journeys from t
+  if (auto const* const t = std::get_if<unixtime_t>(&q.start_time_)) {
+    auto const ext = tt.external_interval();
+    auto range_q = q;
+    range_q.start_time_ =
+        search_dir == direction::kForward
+            ? interval<unixtime_t>{*t, std::min(*t + q.max_travel_time_ +
+                                                    duration_t{1},
+                                                ext.to_)}
+            : interval<unixtime_t>{std::max(*t - q.max_travel_time_, ext.from_),
+                                   *t + duration_t{1}};
+    range_q.min_connection_count_ = 0U;
+    auto const fastest_direct =
+        routing::get_fastest_direct(tt, range_q, search_dir);
+    auto from_t = pareto_set<routing::journey>{};
+    for (auto j : run_search<routing::mcraptor_state, Criteria>(
+             tt, rtt, range_q, search_dir)) {
+      j.start_time_ = *t;
+      if (j.travel_time() < fastest_direct &&
+          j.travel_time() <= q.max_travel_time_) {
+        from_t.add(std::move(j));
+      }
+    }
+    EXPECT_EQ(criteria(from_t), criteria(mc))
+        << "mcraptor from a fixed time vs range (" << config << ")";
+  }
   return mc;
+}
+
+template <typename Criteria, typename State, typename... StateArgs>
+pareto_set<routing::journey> run_bmrap(timetable const& tt,
+                                       rt_timetable const* rtt,
+                                       routing::query const& q,
+                                       direction const search_dir,
+                                       StateArgs&&... state_args) {
+  auto search_state = routing::search_state{};
+  auto state = State{std::forward<StateArgs>(state_args)...};
+  auto mc_state = routing::mcraptor_state{};
+  return *routing::bmrap_search<Criteria>(tt, rtt, search_state, state,
+                                          mc_state, q, search_dir)
+              .journeys_;
+}
+
+// BM-RAPTOR keeps raptor's journeys (the anchors); on-trip it is exactly
+// McRAPTOR's set cut down by the restriction, else (in the query's window) a
+// subset of it
+template <typename Criteria>
+pareto_set<routing::journey> expect_bmrap(
+    timetable const& tt,
+    rt_timetable const* rtt,
+    routing::query const& q,
+    direction const search_dir,
+    std::vector<tuple_t> const& base,
+    pareto_set<routing::journey> const& mc,
+    mc_crits const crits,
+    std::string_view const config) {
+  auto bm = run_bmrap<Criteria, routing::raptor_state>(tt, rtt, q, search_dir);
+  expect_legs_match_criteria(tt, rtt, bm, q.avoided_claszes_, crits,
+                             fmt::format("bmrap {}", config));
+  auto const in_window = [&](unixtime_t const t) {
+    return utl::visit(
+        q.start_time_, [&](unixtime_t) { return true; },
+        [&](interval<unixtime_t> const i) { return i.contains(t); });
+  };
+  auto const bm_tuples = journey_tuples(bm);
+  for (auto const& t : base) {
+    EXPECT_TRUE(!in_window(std::get<0>(t)) ||
+                std::binary_search(begin(bm_tuples), end(bm_tuples), t))
+        << "raptor journey missing in bmrap (" << config
+        << "): " << std::get<0>(t) << " -> " << std::get<1>(t)
+        << " transfers=" << unsigned{std::get<2>(t)}
+        << ", bmrap:" << print_results(tt, rtt, bm);
+  }
+  if (std::holds_alternative<unixtime_t>(q.start_time_)) {
+    auto const anchors = routing::anchors_of(mc);
+    auto restricted = mc;
+    utl::erase_if(restricted.els_, [&](routing::journey const& j) {
+      auto const trips = j.transfers_ + 1U;
+      return search_dir == direction::kForward
+                 ? routing::outside_restriction<direction::kForward>(
+                       anchors, j.start_time_, j.dest_time_, trips)
+                 : routing::outside_restriction<direction::kBackward>(
+                       anchors, j.start_time_, j.dest_time_, trips);
+    });
+    EXPECT_EQ(criteria(restricted), criteria(bm)) << "bmrap (" << config << ")";
+  } else {
+    auto const mc_values = criteria(mc);
+    for (auto const& j : bm) {
+      EXPECT_TRUE(
+          !in_window(j.start_time_) ||
+          std::binary_search(begin(mc_values), end(mc_values), j.criteria()))
+          << "bmrap journey not in mcraptor's set (" << config << ")";
+    }
+  }
+  return bm;
 }
 
 #if defined(NIGIRI_CUDA)
@@ -248,9 +401,12 @@ static range_result search_range(timetable const& tt,
   auto const mc = routing::mcraptor_supported(q, rtt);
 
 #if defined(NIGIRI_CUDA)
-  // no gpu_available() gate: a CUDA build without a device should fail
+  // no device check: a CUDA build without a device should fail
   auto gpu_tt = std::optional<routing::gpu::gpu_timetable>{};
-  if (routing::gpu::is_gpu_supported(q, rtt)) {
+  // is_gpu_supported(q, rtt) needs the rtt upload below: its capacity by hand
+  if (routing::gpu::is_gpu_supported(q) &&
+      (rtt == nullptr ||
+       rtt->n_rt_locations() <= routing::gpu::kRtLocationCapacity)) {
     gpu_tt.emplace(tt);
     if (rtt != nullptr) {
       // Re-upload every call: tests mutate rtt between searches.
@@ -301,6 +457,12 @@ static range_result search_range(timetable const& tt,
     }
     expect_legs_match_criteria(tt, rtt, mc_plain, q.avoided_claszes_, {},
                                "mcraptor");
+    auto const bm_plain = expect_bmrap<routing::mc_criteria<>>(
+        tt, rtt, q, search_dir, base_tuples, mc_plain, {}, "arrival only");
+    expect_found_backward<routing::mc_criteria<>>(tt, rtt, q, search_dir,
+                                                  results, "raptor");
+    expect_found_backward<routing::mc_criteria<>>(tt, rtt, q, search_dir,
+                                                  bm_plain, "bmrap");
 
     // every set of McRAPTOR criteria: the CPU, then the GPU on its values
     for (auto i = 1U; i != 8U; ++i) {
@@ -313,6 +475,11 @@ static range_result search_range(timetable const& tt,
       routing::with_mc_criteria(c, [&]<typename Criteria>(Criteria) {
         [[maybe_unused]] auto const cpu = expect_superset<Criteria>(
             tt, rtt, q, search_dir, base_tuples, c, name);
+        [[maybe_unused]] auto const bm = expect_bmrap<Criteria>(
+            tt, rtt, q, search_dir, base_tuples, cpu, c, name);
+        expect_found_backward<Criteria>(tt, rtt, q, search_dir, cpu, name);
+        expect_found_backward<Criteria>(tt, rtt, q, search_dir, bm,
+                                        fmt::format("bmrap {}", name));
 #if defined(NIGIRI_CUDA)
         // the plain one runs above
         if constexpr (!std::is_same_v<Criteria, routing::mc_criteria<>>) {
@@ -320,6 +487,15 @@ static range_result search_range(timetable const& tt,
             expect_gpu_equal<Criteria>(tt, rtt, q, search_dir, *gpu_tt, cpu, c,
                                        name);
           }
+        }
+        if (gpu_tt.has_value()) {
+          auto const gpu_bm =
+              run_bmrap<Criteria, routing::gpu::gpu_raptor_state>(
+                  tt, rtt, q, search_dir, *gpu_tt,
+                  routing::gpu::gpu_mcraptor_limits{.guide_labels_ = 1U
+                                                                     << 16U});
+          EXPECT_EQ(criteria(bm), criteria(gpu_bm))
+              << "gpu bmrap (" << name << ")";
         }
 #endif
       });
@@ -434,7 +610,10 @@ pareto_set<routing::journey> search_pong(timetable const& tt,
   expect_no_virts(tt, rtt, results);
 
 #if defined(NIGIRI_CUDA)
-  if (routing::gpu::is_gpu_supported(q, rtt)) {
+  // is_gpu_supported(q, rtt) needs the rtt upload below: its capacity by hand
+  if (routing::gpu::is_gpu_supported(q) &&
+      (rtt == nullptr ||
+       rtt->n_rt_locations() <= routing::gpu::kRtLocationCapacity)) {
     auto gpu_search_state = routing::search_state{};
     auto gpu_timetable = routing::gpu::gpu_timetable{tt};
     auto gpu_state = routing::gpu::gpu_raptor_state{gpu_timetable};

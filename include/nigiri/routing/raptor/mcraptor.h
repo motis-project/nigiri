@@ -23,6 +23,7 @@
 #include "nigiri/routing/mc_criteria.h"
 #include "nigiri/routing/pareto_set.h"
 #include "nigiri/routing/query.h"
+#include "nigiri/routing/raptor/bmrap_bounds.h"
 #include "nigiri/routing/raptor/raptor_stats.h"
 #include "nigiri/routing/transfer_time_settings.h"
 #include "nigiri/routing/transfers.h"
@@ -79,6 +80,40 @@ mc_start_label start_label(timetable const& tt,
   }
 
   return label;
+}
+
+// start_label() and, at a td start, one label per later window walking less:
+// later, but less walking can be Pareto-optimal (for_each_td_duration())
+template <direction SearchDir, typename Fn>
+void for_each_start_label(timetable const& tt,
+                          rt_timetable const* rtt,
+                          mc_start const& start,
+                          date::sys_days const base,
+                          unixtime_t const start_time,
+                          location_idx_t const l,
+                          unixtime_t const t,
+                          Fn&& fn) {
+  auto const label =
+      start_label<SearchDir>(tt, rtt, start, base, start_time, l, t);
+  fn(label);
+  if (start.td_ == nullptr) {
+    return;
+  }
+  if (auto const it = start.td_->find(l); it != end(*start.td_)) {
+    for_each_td_duration<SearchDir>(
+        it->second, start_time, [&](duration_t const d, td_offset const& o) {
+          auto const walk = static_cast<std::uint16_t>(o.duration_.count());
+          if (walk < label.walk_) {
+            fn(mc_start_label{
+                .l_ = l,
+                .arr_ = unix_to_delta(base, SearchDir == direction::kForward
+                                                ? start_time + d
+                                                : start_time - d),
+                .walk_ = walk});
+          }
+          return true;
+        });
+  }
 }
 
 // A label's time (arrival; backward: departure) and criteria bits.
@@ -208,6 +243,14 @@ struct mcraptor_state {
   bitvec prev_station_mark_;
   bitvec route_mark_;
   bitvec rt_transport_mark_;
+
+  // guided searches: one copy per direction (take_guide()), read by the other
+  struct guide_copy {
+    std::vector<mc_guide_entry> labels_;
+    std::vector<std::uint32_t> begin_, n_;  // per location
+    std::vector<std::uint32_t> stops_;  // those with labels
+  };
+  std::array<guide_copy, 2> guide_;
 };
 
 template <direction SearchDir, typename Criteria>
@@ -218,6 +261,7 @@ struct basic_mcraptor {
 
   static constexpr bool kUseLowerBounds = true;
   static constexpr auto const kFwd = (SearchDir == direction::kForward);
+  static constexpr auto const kDirIdx = kFwd ? 0U : 1U;
   static constexpr auto const kInvalid = kInvalidDelta<SearchDir>;
   static constexpr auto const kUnreachable =
       std::numeric_limits<std::uint16_t>::max();
@@ -230,11 +274,11 @@ struct basic_mcraptor {
       timetable const&,
       rt_timetable const*,
       state_t&,
-      bitvec& is_dest,
-      std::array<bitvec, kMaxVias>& is_via,
-      std::vector<std::uint16_t>& dist_to_dest,
+      bitvec const& is_dest,
+      std::array<bitvec, kMaxVias> const& is_via,
+      std::vector<std::uint16_t> const& dist_to_dest,
       hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest,
-      std::vector<std::uint16_t>& lb,
+      std::vector<std::uint16_t> const& lb,
       std::vector<via_stop> const& via_stops,
       day_idx_t base,
       clasz_mask_t allowed_claszes,
@@ -260,6 +304,16 @@ struct basic_mcraptor {
       std::uint8_t max_transfers,
       std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
       pareto_set<journey>& results);
+
+  // BM-RAPTOR bounds on this search's base day; nullptr: plain McRAPTOR
+  void set_bounds(bmrap_bounds const* b) { bounds_ = b; }
+
+  // Guided searches (bmrap_profile.cc), as on the GPU: take_guide() copies
+  // this search's labels, a search of the other direction with set_guide()
+  // keeps only the labels that join one of them into one of the targets
+  // (routing::guide_feasible()). No targets: not guided.
+  void take_guide();
+  void set_guide(std::vector<journey const*> const& targets);
 
   void reconstruct(query const&, journey&);
 
@@ -358,17 +412,49 @@ private:
            kNoTransferAllowed;
   }
 
+  // see set_guide()
+  bool guide_feasible(std::uint32_t l,
+                      unsigned k,
+                      delta_t t,
+                      criteria_bits_t criteria) const;
+
+  // t worse than tau_dep^<-(l, trips left)? t and the matrix are post-
+  // transfer (see raptor::fill_bounds()): a transport arrival plus l's
+  // transfer, a footpath arrival as is.
+  bool bound_prunes(unsigned const k,
+                    std::uint32_t const l,
+                    delta_t const t) const {
+    if (bounds_ == nullptr) {
+      return false;
+    }
+    // row: see bmrap_bounds::staggered_
+    auto const max_k = std::min<unsigned>(cur_max_k_, bounds_->max_k_);
+    if (k > max_k) {
+      return true;
+    }
+    auto const row = bounds_->staggered_ ? bounds_->max_k_ - k : max_k - k;
+    return !is_better_or_eq(t, bounds_->at(row, l));
+  }
+
+  // bounded, bound_prunes() is the tighter cutoff
+  std::uint16_t effective_lb(std::uint32_t const l_idx) const {
+    return bounds_ != nullptr || lb_.empty() ? std::uint16_t{0U} : lb_[l_idx];
+  }
+
   struct dest_entry {
     unsigned k_;
     mc_value crit_;
   };
 
+  // Strict: a tie survives, so the bags keep every label that can complete to
+  // one of the results (what guided searches join against).
   bool dest_dominates(unsigned const k,
                       mc_value const& crit,
                       std::uint16_t const lb) const {
     auto const projected = mc_value{clamp(crit.arr_ + dir(lb)), crit.criteria_};
     return utl::any_of(dest_bag_, [&](dest_entry const& e) {
-      return e.k_ <= k && finished_dominates(e.crit_, projected);
+      return e.k_ <= k && finished_dominates(e.crit_, projected) &&
+             !(k <= e.k_ && finished_dominates(projected, e.crit_));
     });
   }
 
@@ -410,6 +496,9 @@ private:
   mc_start start_;
   std::vector<std::uint16_t> const& lb_;
   delta_t worst_at_dest_;
+  bmrap_bounds const* bounds_{nullptr};
+  std::vector<mc_guide_target> guide_targets_;  // see set_guide()
+  unsigned cur_max_k_{0U};  // trips of the current start time
   std::vector<dest_entry> dest_bag_;
   delta_t cur_dep_{};
   std::vector<std::pair<location_idx_t, unixtime_t>> starts_;

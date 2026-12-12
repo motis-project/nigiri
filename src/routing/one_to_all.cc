@@ -10,6 +10,7 @@
 
 #include "nigiri/for_each_meta.h"
 #include "nigiri/routing/raptor/raptor.h"
+#include "nigiri/routing/search_location.h"
 #include "nigiri/routing/start_times.h"
 
 namespace nigiri::routing {
@@ -83,11 +84,10 @@ raptor_state one_to_all(timetable const& tt,
 
   auto state = raptor_state{};
 
-  auto is_dest = bitvec{rtt == nullptr ? tt.n_locations() : rtt->n_locations()};
+  auto is_dest = bitvec{n_search_locations(tt, rtt)};
   auto is_via = std::array<bitvec, kMaxVias>{};
   auto dist_to_dest = std::vector<std::uint16_t>{};
-  auto lb = std::vector<std::uint16_t>(
-      rtt == nullptr ? tt.n_locations() : rtt->n_locations(), 0U);
+  auto const lb = std::vector<std::uint16_t>{};  // no destination to bound
   auto const base = make_base(tt, start_time);
 
   auto r = raptor<SearchDir, Rt, kVias, search_mode::kOneToAll>{
@@ -117,9 +117,8 @@ raptor_state one_to_all(timetable const& tt,
 }
 
 template <direction SearchDir>
-raptor_state one_to_all(timetable const& tt,
-                        rt_timetable const* rtt,
-                        query const& q) {
+raptor_state one_to_all(timetable const& tt, rt_timetable const* rtt, query q) {
+  q.sanitize(tt);
   if (rtt == nullptr) {
     return one_to_all<SearchDir, false>(tt, rtt, q);
   } else {
@@ -179,9 +178,9 @@ void for_each_one_to_all_round_time(
 
 template raptor_state one_to_all<direction::kForward>(timetable const&,
                                                       rt_timetable const*,
-                                                      query const&);
+                                                      query);
 template raptor_state one_to_all<direction::kBackward>(timetable const&,
                                                        rt_timetable const*,
-                                                       query const&);
+                                                       query);
 
 }  // namespace nigiri::routing

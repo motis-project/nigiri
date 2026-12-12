@@ -6,6 +6,7 @@
 
 #include "cista/cuda_check.h"
 
+#include "nigiri/common/delta_t.h"
 #include "nigiri/routing/clasz_mask.h"
 #include "nigiri/routing/journey.h"
 #include "nigiri/routing/mc_context.h"
@@ -242,6 +243,49 @@ auto with_mc_criteria(mc_crits const c, Fn&& fn) {
     case 6U: return fn(avoided_modes_mode_switches_criteria{});
     default: return fn(non_transit_avoided_modes_mode_switches_criteria{});
   }
+}
+
+// ---- guided searches (BMRAPP) ----------------------------------------------
+// take_guide() copies a search's labels per stop; a guided search of the other
+// direction (set_guide()) then keeps only the labels that join one of them into
+// one of its targets. t_: the arrival (raw).
+struct mc_guide_entry {
+  delta_t t_;
+  std::uint8_t round_;
+  std::uint16_t criteria_;
+};
+// trips_: transfers + 1, criteria_: Criteria::of_journey()
+struct mc_guide_target {
+  std::uint8_t trips_;
+  std::uint16_t criteria_;
+};
+
+// An arrival at a stop at t after k trips with `criteria` is kept iff one of
+// the guide labels there is catchable from it (post-transfer: one buffer of
+// `slack`) and the two join into one of the targets.
+template <direction SearchDir,
+          typename Criteria,
+          typename Labels,
+          typename Targets>
+CISTA_CUDA_COMPAT bool guide_feasible(Labels const& labels,
+                                      Targets const& targets,
+                                      unsigned const k,
+                                      delta_t const t,
+                                      criteria_bits_t const criteria,
+                                      int const slack) {
+  for (auto const& e : labels) {
+    if (SearchDir == direction::kForward ? t > e.t_ + slack
+                                         : t < e.t_ - slack) {
+      continue;  // not catchable
+    }
+    for (auto const& target : targets) {
+      if (k + e.round_ <= target.trips_ &&
+          Criteria::join_fits(criteria, e.criteria_, target.criteria_)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 }  // namespace nigiri::routing
