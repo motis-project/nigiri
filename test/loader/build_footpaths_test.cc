@@ -160,3 +160,26 @@ TEST(loader, build_footpaths_same_feed_walk_respects_transfer_time) {
   ASSERT_TRUE(to_e3.has_value());
   EXPECT_EQ(*to_e3, *to_e2);
 }
+
+TEST(loader, link_same_name_across_feeds) {
+  auto const tt = test::load_feeds(
+      {test::feed({{"HBF", 62.0, 6.0}, {"A", 62.0, 6.5}},
+                  {{"T1", "R1", {{"A", "10:00"}, {"HBF", "10:30"}}}}, ""),
+       test::feed(
+           {{"HBF", 62.00135, 6.0}, {"OTHER", 61.99865, 6.0}, {"B", 62.0, 5.5}},
+           {{"T2", "R2", {{"HBF", "11:00"}, {"B", "11:30"}}},
+            {"T3", "R3", {{"OTHER", "11:00"}, {"B", "11:40"}}}},
+           "")});
+  auto const is_equivalent = [&](location_idx_t const a,
+                                 location_idx_t const b) {
+    auto const eq = tt.locations_.equivalences_[a];
+    return std::ranges::find(eq, b) != end(eq);
+  };
+  auto const hbf1 = test::lidx(tt, "HBF");
+  auto const hbf2 = test::lidx(tt, "HBF", source_idx_t{1U});
+  auto const other = test::lidx(tt, "OTHER", source_idx_t{1U});
+  EXPECT_TRUE(is_equivalent(hbf1, hbf2));
+  EXPECT_TRUE(is_equivalent(hbf2, hbf1));
+  EXPECT_FALSE(is_equivalent(other, hbf1));
+  EXPECT_FALSE(is_equivalent(hbf1, other));
+}
