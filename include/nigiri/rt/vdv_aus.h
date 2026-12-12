@@ -38,6 +38,7 @@ struct statistics {
   std::uint32_t multiple_matches_{0U};
   std::uint32_t incomplete_not_seen_before_{0U};
   std::uint32_t complete_after_incomplete_{0U};
+  std::uint32_t rematched_on_more_stops_{0U};
   std::uint32_t no_transport_found_at_stop_{0U};
 
   std::uint32_t total_stops_{0U};
@@ -122,6 +123,7 @@ private:
         std::chrono::time_point_cast<std::chrono::seconds>(
             std::chrono::system_clock::now())};
     bool only_saw_incomplete_{false};
+    std::size_t n_stops_{0U};
     std::vector<run> runs_{};
   };
 
