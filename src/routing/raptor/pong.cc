@@ -282,10 +282,12 @@ routing_result pong(timetable const& tt,
     // ----
     // PONG
     // ----
+    auto ping_bounds = bmrap_bounds{};
     if constexpr (kPruneWithPingBounds) {
       // Has to happen before pong.reset_arrivals() wipes the shared
       // round_times the ping search just filled.
-      ping.fill_bounds(ping_results.begin()->transfers_ + std::size_t{1U});
+      ping_bounds =
+          ping.fill_bounds(ping_results.begin()->transfers_ + std::size_t{1U});
     }
     q.flip_dir();
     pong.reset_arrivals();
@@ -355,7 +357,7 @@ routing_result pong(timetable const& tt,
       }
 
       if constexpr (kPruneWithPingBounds) {
-        pong.set_bounds(ping_j.transfers_ + 1U);
+        pong.set_bounds(ping_bounds, ping_j.transfers_ + 1U);
       }
       run_pong(pong, ping_j);
     }

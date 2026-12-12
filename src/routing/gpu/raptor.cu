@@ -89,7 +89,7 @@ struct gpu_raptor_state::impl {
                           (kMaxTransfers + 2U));
     any_marked_.resize(1U);
     done_.resize(1U);
-    bounds_dev_.ensure(
+    bounds_dev_[0].ensure(
         static_cast<std::size_t>(tt_.n_locations_) * (kMaxTransfers + 2U),
         stream_);
   }
@@ -153,13 +153,9 @@ struct gpu_raptor_state::impl {
   thrust::device_vector<std::uint32_t> route_list_;
   thrust::device_vector<std::uint32_t> route_list_count_;
 
-  // BM-RAPTOR's bound matrices, one slot per kind (0 = tau_dep^<-, 1 =
-  // tau_arr^->)
-  thrust::device_vector<delta_t> reach_out_[2];
-
-  // WithBounds: PONG's round/via lower-bound pruning matrix,
-  // n_locations x (kMaxTransfers + 2) (raptor::fill_bounds())
-  device_buffer<delta_t> bounds_dev_;
+  // fill_bounds() slots, n_locations x (kMaxTransfers + 2): 0 = the ping's
+  // (pong, bmrap's tau_arr^->), 1 = bmrap's tau_dep^<- (BM-RAPTOR states only)
+  device_buffer<delta_t> bounds_dev_[2];
 
   cudaStream_t stream_;
 };
@@ -170,12 +166,11 @@ gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt)
 gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt,
                                    gpu_mcraptor_limits const& mc)
     : gpu_raptor_state{gtt} {
-  // the bound matrices (any max k) first: the mc state takes the rest
+  // the second bound slot (any max k) first: the mc state takes the rest
   auto& s = *impl_;
-  for (auto& r : s.reach_out_) {
-    r.resize(static_cast<std::size_t>(s.tt_.n_locations_) *
-             (kMaxTransfers + 2U));
-  }
+  s.bounds_dev_[1].ensure(
+      static_cast<std::size_t>(s.tt_.n_locations_) * (kMaxTransfers + 2U),
+      s.stream_);
   s.mc_state_ = std::make_unique<gpu_mcraptor_state>(
       gtt, mc,
       gpu_mcraptor_scratch{
@@ -236,8 +231,7 @@ gpu_raptor<SearchDir, WithBounds>::gpu_raptor(
       allowed_claszes_{allowed_claszes},
       required_filters_{required_filters},
       transfer_time_settings_{tts},
-      prf_idx_{prf_idx},
-      bounds_{state.impl_->bounds_dev_.ptr_} {
+      prf_idx_{prf_idx} {
   utl::verify(rtt == nullptr || gpu_rtt_ != nullptr,
               "GPU raptor: rt search requires the uploaded device rt "
               "timetable (rt_timetable::gpu_rtt_)");
@@ -411,14 +405,19 @@ __global__ void fill_bounds_kernel(std::uint64_t const* const round_times,
 }
 
 template <direction SearchDir, bool WithBounds>
-void gpu_raptor<SearchDir, WithBounds>::fill_bounds(std::size_t const n_rows) {
+bmrap_bounds gpu_raptor<SearchDir, WithBounds>::fill_bounds(
+    std::size_t const n_rows, unsigned const slot) {
   auto& s = *state_.impl_;
-  launch(fill_bounds_kernel<SearchDir>, s.stream_, ptr(s.round_times_),
-         s.bounds_dev_.ptr_, s.tt_.n_locations_,
-         static_cast<std::uint32_t>(n_rows), s.tt_,
+  auto* const dst = s.bounds_dev_[slot].ptr_;
+  utl::verify(dst != nullptr, "fill_bounds: slot {} not allocated", slot);
+  launch(fill_bounds_kernel<SearchDir>, s.stream_, ptr(s.round_times_), dst,
+         s.tt_.n_locations_, static_cast<std::uint32_t>(n_rows), s.tt_,
          gpu_rtt_ != nullptr ? gpu_rtt_->impl_->to_device_rt_timetable(prf_idx_)
                              : device_rt_timetable{},
          transfer_time_settings_);
+  return {.data_ = dst,
+          .n_locations_ = s.tt_.n_locations_,
+          .max_k_ = static_cast<std::uint8_t>(n_rows - 1U)};
 }
 
 template <typename Fn>
@@ -450,68 +449,6 @@ __global__ void reconstruct_kernel(location_idx_t const* const dest_list,
     return;
   }
   r.reconstruct_journey(dest_list[tid / end_k], k, &out[tid]);
-}
-
-// reach_matrix() of bmrap_profile.cc on the device
-template <direction SearchDir>
-__global__ void reach_bounds_kernel(device_times<SearchDir, 1U> round_times,
-                                    device_timetable tt,
-                                    transfer_time_settings const tts,
-                                    delta_t* out,
-                                    std::uint32_t const n_locations,
-                                    unsigned const max_k) {
-  constexpr auto kFwd = SearchDir == direction::kForward;
-  constexpr auto kInvalid = kInvalidDelta<SearchDir>;
-  for (auto l = get_global_thread_id(); l < n_locations;
-       l += get_global_stride()) {
-    auto const li = location_idx_t{l};
-    // as has_reach_bound() (bmrap_profile.cc)
-    if (l >= tt.n_static_locations_ ||
-        tt.transfer_time_[li].count() == kNoTransferAllowed.count()) {
-      for (auto i = 0U; i <= max_k; ++i) {
-        out[i * n_locations + l] = kInvalidDelta<flip(SearchDir)>;
-      }
-      continue;
-    }
-    // the readers' post-transfer times (reach_matrix())
-    auto const transfer =
-        (kFwd ? 1 : -1) *
-        adjusted_transfer_time(tts,
-                               static_cast<int>(tt.transfer_time_[li].count()));
-    auto prefix = kInvalid;
-    for (auto i = 0U; i <= max_k; ++i) {
-      auto const cur =
-          round_times.get(static_cast<std::uint8_t>(i), li, via_offset_t{0U});
-      // better in SearchDir = looser; kInvalid loses either way
-      prefix = (kFwd ? cur < prefix : cur > prefix) ? cur : prefix;
-      out[i * n_locations + l] = prefix == kInvalid
-                                     ? kInvalid
-                                     : static_cast<delta_t>(prefix - transfer);
-    }
-  }
-}
-
-template <direction SearchDir, bool WithBounds>
-void gpu_raptor<SearchDir, WithBounds>::build_reach_bounds(
-    bmrap_bounds& out, std::uint8_t const max_k, unsigned const slot) {
-  auto& s = *state_.impl_;
-  auto const n = static_cast<std::size_t>(n_locations_) * (max_k + 1U);
-  utl::verify(n <= s.reach_out_[slot].size(), "reach matrix: max_k {} too big",
-              max_k);
-
-  auto* const dst = thrust::raw_pointer_cast(s.reach_out_[slot].data());
-  auto const [blocks, threads] = launch_dims(reach_bounds_kernel<SearchDir>);
-  reach_bounds_kernel<SearchDir><<<blocks, threads, 0, s.stream_>>>(
-      device_times<SearchDir, 1U>{to_mutable_view(s.round_times_),
-                                  n_locations_},
-      s.tt_, transfer_time_settings_, dst, n_locations_, max_k);
-
-  out.n_locations_ = n_locations_;
-  out.max_k_ = max_k;
-  out.device_ = dst;
-  out.lat_.clear();
-  CUDA_CHECK(cudaStreamSynchronize(s.stream_));
-  CUDA_CHECK(cudaPeekAtLastError());
 }
 
 template <direction SearchDir, bool WithBounds>
@@ -581,11 +518,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   if constexpr (WithBounds) {
     r.bounds_ = bounds_;
     r.bounds_last_k_ = bounds_last_k_;
-  }
-  if (bm_bounds_ != nullptr) {
-    r.bm_bounds_ = {bm_bounds_->device_, bm_bounds_->size()};
-    r.bounds_n_locations_ = bm_bounds_->n_locations_;
-    r.bounds_max_k_ = bm_bounds_->max_k_;
+    r.bounds_producer_ = bounds_producer_;
   }
 
   // staggered runs (as raptor::execute()): round k in slot k + start_round_
@@ -822,21 +755,6 @@ void gpu_raptor<SearchDir, WithBounds>::add_start(location_idx_t const l,
                                                   unixtime_t const t,
                                                   via_offset_t) {
   starts_.emplace_back(l, t);
-}
-
-template <direction SearchDir, bool WithBounds>
-void gpu_raptor<SearchDir, WithBounds>::set_bounds(bmrap_bounds const* b) {
-  bm_bounds_ = nullptr;
-  if (b == nullptr || b->empty()) {
-    return;
-  }
-  auto& s = *state_.impl_;
-  auto const in_slot = [&](unsigned const slot) {
-    return b->device_ == thrust::raw_pointer_cast(s.reach_out_[slot].data());
-  };
-  utl::verify(in_slot(0U) || in_slot(1U),
-              "bmrap bounds: not in this state's reach slots");
-  bm_bounds_ = b;
 }
 
 template class gpu_raptor<direction::kForward, false>;

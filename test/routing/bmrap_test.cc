@@ -1577,15 +1577,15 @@ TEST(bmrap, gpu_extension_cases_match_cpu) {
 // transfer time settings
 // ---------------------------------------------------------------------------
 // Non-default settings (adjusted_transfer_time()) reach every phase: the
-// engines' transfer buffers, the bound matrices (reach_matrix(): the readers'
-// post-transfer times) and the guide's catchability. The fixture's tightest
-// transfers leave 10 minutes at stops with the default 2: settings up to the
-// limit find the default journeys, past it those transfers are gone (longer
-// ones remain). The footpath fixture below walks 5 minutes and boards right
-// away (no transfer buffer after a walk), which only post-transfer bound checks
-// and the guide let through. Per setting, on the plain windows and the four
-// extension cases, BMRAPP on the CPU must be the restricted range mcraptor set
-// and contain every plain raptor journey, and the device (BMRAPP and plain
+// engines' transfer buffers, the bound matrices (raptor::fill_bounds(): the
+// readers' post-transfer times) and the guide's catchability. The fixture's
+// tightest transfers leave 10 minutes at stops with the default 2: settings up
+// to the limit find the default journeys, past it those transfers are gone
+// (longer ones remain). The footpath fixture below walks 5 minutes and boards
+// right away (no transfer buffer after a walk), which only post-transfer bound
+// checks and the guide let through. Per setting, on the plain windows and the
+// four extension cases, BMRAPP on the CPU must be the restricted range mcraptor
+// set and contain every plain raptor journey, and the device (BMRAPP and plain
 // raptor) must agree with the CPU.
 namespace {
 

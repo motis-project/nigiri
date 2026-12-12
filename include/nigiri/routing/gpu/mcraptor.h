@@ -120,7 +120,8 @@ struct gpu_mcraptor {
   void take_guide();
   void set_guide(std::vector<journey const*> const& targets);
 
-  // device-built bounds, see basic_mcraptor::set_bounds()
+  // bounds from gpu_raptor::fill_bounds() of this state (device memory), see
+  // basic_mcraptor::set_bounds()
   void set_bounds(bmrap_bounds const*);
 
 private:

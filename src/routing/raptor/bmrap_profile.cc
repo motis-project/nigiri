@@ -114,7 +114,11 @@ struct bmrap_stats {
   clk::duration realize_time_{};
 };
 
-template <direction SearchDir, bool Rt, typename AlgoState>
+// WithBounds: the engine reads bounds (set_bounds(); GPU: compiled in)
+template <direction SearchDir,
+          bool Rt,
+          typename AlgoState,
+          bool WithBounds = false>
 struct bicriteria_algo {
   using type = raptor<SearchDir, Rt, kVias, search_mode::kOneToOne>;
 };
@@ -126,9 +130,9 @@ struct mc_algo {
 };
 
 #if defined(NIGIRI_CUDA)
-template <direction SearchDir, bool Rt>
-struct bicriteria_algo<SearchDir, Rt, gpu::gpu_raptor_state> {
-  using type = gpu::gpu_raptor<SearchDir, false>;
+template <direction SearchDir, bool Rt, bool WithBounds>
+struct bicriteria_algo<SearchDir, Rt, gpu::gpu_raptor_state, WithBounds> {
+  using type = gpu::gpu_raptor<SearchDir, WithBounds>;
 };
 
 template <direction SearchDir, typename Criteria>
@@ -296,67 +300,6 @@ void close_anchor_profile(timetable const& tt,
   }
 }
 
-// Banned same-stop transfers leave no post-transfer time to bound walk-ins by,
-// real-time locations take their parent's transfer time: neither prunes.
-bool has_reach_bound(timetable const& tt, std::uint32_t const l) {
-  return l < tt.n_locations() &&
-         tt.locations_.transfer_time_[location_idx_t{l}] != kNoTransferAllowed;
-}
-
-// tau_arr^->(v, i) from a finished search's round times: row i is the prefix
-// over rounds <= i ("at most i trips"). The search's times are post-transfer
-// (ready to depart in its direction); the readers search in the opposite
-// direction, whose post-transfer times differ by the stop's transfer: the
-// matrix holds the readers' (minus the transfer in PruneDir), they compare
-// their post-transfer times as is. A device-built matrix stays on the device,
-// in the GPU state's `slot` (0: the anchor runs' tau_dep^<-, 1: the ping's
-// tau_arr^->; both are in use at once).
-template <direction PruneDir, typename AlgoState, typename Algo>
-bmrap_bounds reach_matrix(timetable const& tt,
-                          query const& q,
-                          AlgoState& state,
-                          [[maybe_unused]] Algo& algo,
-                          std::uint8_t const max_k,
-                          [[maybe_unused]] unsigned const slot) {
-  auto bounds = bmrap_bounds{};
-#if defined(NIGIRI_CUDA)
-  if constexpr (std::is_same_v<AlgoState, gpu::gpu_raptor_state>) {
-    algo.build_reach_bounds(bounds, max_k, slot);
-    return bounds;
-  } else
-#endif
-  {
-    constexpr auto const kInvalid = kInvalidDelta<PruneDir>;
-    auto const round_times = state.template get_round_times<kVias>();
-    // incl. rt virtual locations
-    auto const n_locations = state.n_locations_;
-    bounds.resize(n_locations, max_k, kInvalid);
-    for (auto l = 0U; l != n_locations; ++l) {
-      if (!has_reach_bound(tt, l)) {
-        for (auto i = 0U; i <= max_k; ++i) {
-          bounds.at(i, l) = kInvalidDelta<flip(PruneDir)>;
-        }
-        continue;
-      }
-      auto const transfer =
-          (PruneDir == direction::kForward ? 1 : -1) *
-          adjusted_transfer_time(
-              q.transfer_time_settings_,
-              static_cast<int>(
-                  tt.locations_.transfer_time_[location_idx_t{l}].count()));
-      auto prefix = kInvalid;
-      for (auto i = 0U; i <= max_k; ++i) {
-        auto const cur = round_times[i][l][kVias];
-        prefix = is_better<PruneDir>(cur, prefix) ? cur : prefix;
-        bounds.at(i, l) = prefix == kInvalid
-                              ? kInvalid
-                              : static_cast<delta_t>(prefix - transfer);
-      }
-    }
-    return bounds;
-  }
-}
-
 // tau_dep^<-(v, i) (see bound_runs()): the runs are reduced to the front over
 // (deadline, max_k) and share one rRAPTOR, whose accumulated maximum is the
 // union. `horizon`: the far end of the main search.
@@ -393,10 +336,11 @@ bmrap_bounds compute_bounds(timetable const& tt,
   auto const td_dist_to_dest =
       hash_map<location_idx_t, std::vector<td_offset>>{};
   auto const lb = std::vector<std::uint16_t>{};  // no lower bounds
-  auto r =
-      make_engine<typename bicriteria_algo<kPruneDir, Rt, AlgoState>::type>(
-          tt, rtt, state, q, base, is_dest, dist_to_dest, td_dist_to_dest, lb);
-  r.set_bounds(reach);
+  auto r = make_engine<
+      typename bicriteria_algo<kPruneDir, Rt, AlgoState, true>::type>(
+      tt, rtt, state, q, base, is_dest, dist_to_dest, td_dist_to_dest, lb);
+  r.set_bounds(*reach, reach->max_k_);
+  r.set_bounds_producer(true);
 
   auto qf = q;
   qf.flip_dir();
@@ -411,7 +355,7 @@ bmrap_bounds compute_bounds(timetable const& tt,
   }
   stats = stats + r.get_stats();
 
-  auto bounds = reach_matrix<kPruneDir>(tt, q, state, r, max_k, /*slot=*/0U);
+  auto bounds = r.fill_bounds(max_k + 1U, /*slot=*/1U);
   bounds.staggered_ = true;
   return bounds;
 }
@@ -446,7 +390,8 @@ routing_result bmrap(
   constexpr auto const kFwd = (SearchDir == direction::kForward);
   static constexpr auto const kDir = duration_t{kFwd ? 1 : -1};
   using ping_t = typename bicriteria_algo<SearchDir, Rt, AlgoState>::type;
-  using pong_t = typename bicriteria_algo<flip(SearchDir), Rt, AlgoState>::type;
+  using pong_t =
+      typename bicriteria_algo<flip(SearchDir), Rt, AlgoState, true>::type;
   using mc_ping_t = typename mc_algo<SearchDir, Criteria, AlgoState>::type;
   using mc_pong_t =
       typename mc_algo<flip(SearchDir), Criteria, AlgoState>::type;
@@ -678,9 +623,8 @@ routing_result bmrap(
         // by the window width and sized for that step's trips
         sw = stopwatch{};
         run_ping(start_time);
-        fwd_bounds = reach_matrix<SearchDir>(tt, q, r_state, ping,
-                                             slacked_k(max_trips, query_max_k),
-                                             /*slot=*/1U);
+        fwd_bounds = ping.fill_bounds(slacked_k(max_trips, query_max_k) + 1U,
+                                      /*slot=*/0U);
         sw.lap(stats.fwd_bounds_time_);
         mc_pong.set_bounds(&fwd_bounds);
       } else {
@@ -695,12 +639,11 @@ routing_result bmrap(
         for (auto const& j : ping_results) {
           ping_trips = std::max(ping_trips, trips(j));
         }
-        fwd_bounds = reach_matrix<SearchDir>(tt, q, r_state, ping,
-                                             slacked_k(ping_trips, query_max_k),
-                                             /*slot=*/1U);
+        fwd_bounds = ping.fill_bounds(slacked_k(ping_trips, query_max_k) + 1U,
+                                      /*slot=*/0U);
         sw.lap(stats.fwd_bounds_time_);
         mc_pong.set_bounds(&fwd_bounds);
-        pong.set_bounds(&fwd_bounds);
+        pong.set_bounds(fwd_bounds, fwd_bounds.max_k_);
 
         // ---- 2. PONG ----
         // on-trip: none, the anchors depart at the query time (in the pong's

@@ -104,7 +104,7 @@ struct raptor {
         lb_{lb},
         via_stops_{via_stops},
         base_{base},
-        bounds_{std::as_const(state_).template get_bounds<Vias>()},
+        bounds_{std::as_const(state_).template get_bounds<Vias>(0U)},
         prf_idx_{prf_idx},
         allowed_claszes_{allowed_claszes},
         required_filters_{required_filters},
@@ -132,12 +132,14 @@ struct raptor {
 
   algo_stats_t get_stats() const { return stats_; }
 
-  void fill_bounds(std::size_t const n_rows) {
+  // The round times as bounds for a search in the other direction (pong,
+  // bmrap): row i = at most i trips, in the state's `slot`.
+  bmrap_bounds fill_bounds(std::size_t const n_rows, unsigned const slot = 0U) {
     auto& s = state_;
     auto const n = static_cast<std::size_t>(s.n_locations_);
 
     auto const src = std::as_const(s).template get_round_times<Vias>();
-    auto dst = s.template get_bounds<Vias>();
+    auto dst = s.template get_bounds<Vias>(slot);
 
     // Copy k=0 verbatim (rest is folded from here).
     for (auto x = std::size_t{0U}; x != n; ++x) {
@@ -192,16 +194,31 @@ struct raptor {
         }
       }
     }
+
+    return {.data_ = s.bounds_storage_[slot].data(),
+            .n_locations_ = static_cast<std::uint32_t>(n),
+            .max_k_ = static_cast<std::uint8_t>(n_rows - 1U)};
   }
 
-  void set_bounds(unsigned const last_round) { bounds_last_k_ = last_round; }
+  // prune with `b` (fill_bounds() of a search with the same vias): row
+  // last_round - k in round k, everything past last_round
+  void set_bounds(bmrap_bounds const& b, unsigned const last_round) {
+    assert(last_round <= b.max_k_ + 1U);
+    bounds_ = {
+        {reinterpret_cast<std::array<delta_t, Vias + 1U> const*>(b.data_),
+         b.size()},
+        b.max_k_ + 1U,
+        b.n_locations_};
+    bounds_last_k_ = last_round;
+  }
+
+  // this search's round times become bounds (fill_bounds()) while it reads
+  // others (bmrap's slacked pong): write pruned times too, as the ping does
+  void set_bounds_producer(bool const p) { bounds_producer_ = p; }
 
   // BM-RAPTOR stage 2 (paper, Sec. 4.3): the reverse runs share one search
   // space; a run allowed n of m trips writes round k at slot k + (m - n).
   void set_start_round(unsigned const k) { start_round_ = k; }
-
-  // stage 2 pruned by stage 1's tau_arr^->: `b` must be valid at every stop
-  void set_bounds(bmrap_bounds const* b) { bm_bounds_ = b; }
 
   // BM-RAPTOR stage 1: target pruning relaxed by the arrival slack (as
   // anchor_deadline()), so the round times are a valid tau_arr^->(v, i)
@@ -383,23 +400,9 @@ private:
     return tt_.internal_interval_days().from_ + as_int(base_) * date::days{1};
   }
 
-  // t (post-transfer, as the matrix: see reach_matrix()) worse than
-  // tau_arr^-> (see set_bounds())?
-  bool bound_prunes(unsigned const k,
-                    std::uint32_t const l,
-                    delta_t const t) const {
-    if (bm_bounds_ == nullptr) {
-      return false;
-    }
-    if (k > bm_bounds_->max_k_) {
-      return true;
-    }
-    return !is_better_or_eq(t, bm_bounds_->at(bm_bounds_->max_k_ - k, l));
-  }
-
-  // no lower bounds (BM-RAPTOR bounds instead, or lb_ empty): 0 / reachable
+  // no lower bounds (lb_ empty): 0 / reachable
   std::uint16_t get_lb(std::uint32_t const i) const {
-    if (bm_bounds_ != nullptr || lb_.empty()) {
+    if (lb_.empty()) {
       return 0U;
     }
     if constexpr (kUseLowerBounds) {
@@ -411,7 +414,7 @@ private:
   }
 
   bool lb_reachable(std::uint32_t const i) const {
-    if (bm_bounds_ != nullptr || lb_.empty()) {
+    if (lb_.empty()) {
       return true;
     }
     if constexpr (kUseLowerBounds) {
@@ -440,7 +443,9 @@ private:
       return true;
     }
 
-    assert(k <= bounds_last_k_);
+    if (k > bounds_last_k_) {
+      return false;
+    }
     assert(v <= Vias);
 
     return is_better_or_eq(t, bounds_[bounds_last_k_ - k][l][Vias - v]);
@@ -590,7 +595,7 @@ private:
           auto const relax = [&](int const transfer_time) {
             auto const fp_target_time =
                 clamp(tmp_time + transfer_time + dir(stay.count()));
-            if (bounds_last_k_ == 0U &&
+            if ((bounds_last_k_ == 0U || bounds_producer_) &&
                 is_better(fp_target_time, best_[i][target_v])) {
               round_times_[k][i][target_v] =
                   get_best(fp_target_time, round_times_[k][i][target_v]);
@@ -613,11 +618,6 @@ private:
               return;
             }
             if (!within_bounds(k, i, fp_target_time, target_v)) {
-              return;
-            }
-            if (bound_prunes(k, static_cast<std::uint32_t>(i),
-                             fp_target_time)) {
-              ++stats_.fp_update_prevented_by_lower_bound_;
               return;
             }
 
@@ -697,7 +697,7 @@ private:
                           dir(adjusted_transfer_time(transfer_time_settings_,
                                                      fp.duration().count()) +
                               stay.count()));
-                if (bounds_last_k_ == 0U &&
+                if ((bounds_last_k_ == 0U || bounds_producer_) &&
                     is_better(fp_target_time, best_[target][target_v])) {
                   round_times_[k][target][target_v] = get_best(
                       fp_target_time, round_times_[k][target][target_v]);
@@ -724,11 +724,6 @@ private:
                     continue;
                   }
                   if (!within_bounds(k, target, fp_target_time, target_v)) {
-                    continue;
-                  }
-                  if (bound_prunes(k, static_cast<std::uint32_t>(target),
-                                   fp_target_time)) {
-                    ++stats_.fp_update_prevented_by_lower_bound_;
                     continue;
                   }
 
@@ -821,7 +816,7 @@ private:
                       via_stay(v, start_v) + via_stay(start_v, target_v);
                   auto const fp_target_time =
                       clamp(tmp_time + dir(duration.count() + stay.count()));
-                  if (bounds_last_k_ == 0U &&
+                  if ((bounds_last_k_ == 0U || bounds_producer_) &&
                       is_better(fp_target_time, best_[target][target_v])) {
                     round_times_[k][target][target_v] = get_best(
                         fp_target_time, round_times_[k][target][target_v]);
@@ -848,11 +843,6 @@ private:
                       continue;
                     }
                     if (!within_bounds(k, target, fp_target_time, target_v)) {
-                      continue;
-                    }
-                    if (bound_prunes(k, static_cast<std::uint32_t>(target),
-                                     fp_target_time)) {
-                      ++stats_.fp_update_prevented_by_lower_bound_;
                       continue;
                     }
 
@@ -1462,7 +1452,6 @@ private:
   std::span<std::array<delta_t, Vias + 1>> best_;
   flat_matrix_view<std::array<delta_t, Vias + 1>> round_times_;
   unsigned start_round_{0U};
-  bmrap_bounds const* bm_bounds_{nullptr};
   delta_t relax_origin_{0};  // see set_dest_relax()
   bool relax_on_{false};
   bitvec const& is_dest_;
@@ -1476,6 +1465,7 @@ private:
   raptor_stats stats_;
   flat_matrix_view<std::array<delta_t, Vias + 1U> const> bounds_;
   unsigned bounds_last_k_{0U};
+  bool bounds_producer_{false};
   profile_idx_t prf_idx_{0U};
   clasz_mask_t allowed_claszes_;
   filter_mask_t required_filters_;

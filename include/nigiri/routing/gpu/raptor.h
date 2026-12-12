@@ -112,13 +112,19 @@ struct gpu_raptor {
   void reset_arrivals();
   void next_start_time();
 
-  void fill_bounds(std::size_t n_rows);
+  // as raptor::fill_bounds(), in the state's `slot` (slot 1: BM-RAPTOR
+  // states only); the view's data is device memory
+  bmrap_bounds fill_bounds(std::size_t n_rows, unsigned slot = 0U);
 
-  void set_bounds(unsigned const last_round)
+  // as raptor::set_bounds(): `b` from fill_bounds() of this state
+  void set_bounds(bmrap_bounds const& b, unsigned const last_round)
     requires(WithBounds)
   {
+    bounds_ = b.data_;
     bounds_last_k_ = last_round;
   }
+  // as raptor::set_bounds_producer()
+  void set_bounds_producer(bool const p) { bounds_producer_ = p; }
 
   void add_start(location_idx_t, unixtime_t, via_offset_t = 0U);
 
@@ -130,9 +136,7 @@ struct gpu_raptor {
 
   void reconstruct(query const&, journey&);
 
-  // BM-RAPTOR hooks as on the CPU raptor; the matrix must be one this state
-  // built (build_reach_bounds)
-  void set_bounds(bmrap_bounds const*);
+  // BM-RAPTOR hooks as on the CPU raptor
   // staggered rounds: add_start writes round k, the scan runs k + 1 .. end_k
   void set_start_round(unsigned k) {
     start_round_ = static_cast<std::uint8_t>(k);
@@ -143,9 +147,6 @@ struct gpu_raptor {
     relax_origin_ = origin;
     relax_on_ = true;
   }
-  // reach_matrix() on the device, into the state's `slot` (0 or 1; no host
-  // copy: only the device engines read it)
-  void build_reach_bounds(bmrap_bounds& out, std::uint8_t max_k, unsigned slot);
 
 private:
   date::sys_days base() const {
@@ -166,13 +167,13 @@ private:
   transfer_time_settings transfer_time_settings_;
 
   profile_idx_t prf_idx_;
-  delta_t const* bounds_;
+  delta_t const* bounds_{nullptr};
   unsigned bounds_last_k_{0U};
+  bool bounds_producer_{false};
 
   std::vector<std::pair<location_idx_t, unixtime_t>> starts_;
 
   // BM-RAPTOR (see the setters above)
-  bmrap_bounds const* bm_bounds_{nullptr};
   std::uint8_t start_round_{0U};
   unixtime_t relax_origin_{};
   bool relax_on_{false};

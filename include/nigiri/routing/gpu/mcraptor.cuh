@@ -567,8 +567,7 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
 
   // BM-RAPTOR pruning (see mcraptor_impl::bound_prunes)
   if (bounds_ != nullptr) {
-    r.bounds_ =
-        cuda::std::span<delta_t const>{bounds_->device_, bounds_->size()};
+    r.bounds_ = cuda::std::span<delta_t const>{bounds_->data_, bounds_->size()};
     r.bounds_n_locations_ = bounds_->n_locations_;
     r.bounds_max_k_ = bounds_->max_k_;
     r.bounds_staggered_ = bounds_->staggered_;
@@ -777,8 +776,6 @@ void gpu_mcraptor<SearchDir, Criteria>::set_guide(
 template <direction SearchDir, typename Criteria>
 void gpu_mcraptor<SearchDir, Criteria>::set_bounds(bmrap_bounds const* b) {
   bounds_ = (b == nullptr || b->empty()) ? nullptr : b;
-  utl::verify(bounds_ == nullptr || bounds_->device_ != nullptr,
-              "gpu mcraptor: bmrap bounds must be built on the device");
 }
 
 // one per gpu/criteria/<set>.cu, at global scope

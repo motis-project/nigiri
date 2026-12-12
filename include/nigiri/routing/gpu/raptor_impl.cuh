@@ -77,6 +77,12 @@ struct raptor_impl {
     if constexpr (!WithBounds) {
       return true;
     } else {
+      if (bounds_last_k_ == 0U) {
+        return true;
+      }
+      if (k > bounds_last_k_) {
+        return false;
+      }
       auto const* const row = bounds_ + (bounds_last_k_ - k) * tt_.n_locations_;
       return is_better_or_eq(t, row[to_idx(l)]);
     }
@@ -575,12 +581,11 @@ struct raptor_impl {
       return;
     }
     auto const keep = is_better_loose(fp_target_time, t_at_dest) &&
-                      within_bounds(k, target_l, fp_target_time) &&
-                      !bound_prunes(k, target, fp_target_time);
+                      within_bounds(k, target_l, fp_target_time);
     if constexpr (WithBounds) {
       // can only skip writing in pong
-      // ping has to write it for valid ping bounds
-      if (!keep) {
+      // ping (and bounds producers) have to write it for valid bounds
+      if (!keep && !bounds_producer_) {
         return;
       }
     }
@@ -1017,22 +1022,6 @@ struct raptor_impl {
     return !q_.dist_to_dest_.empty();
   }
 
-  // as raptor::bound_prunes()
-  __device__ __forceinline__ bool bound_prunes(unsigned const k,
-                                               std::uint32_t const l,
-                                               delta_t const t) {
-    if (bm_bounds_.empty()) {
-      return false;
-    }
-    if (k > bounds_max_k_) {
-      return true;
-    }
-    return !is_better_or_eq(
-        t, bm_bounds_[static_cast<std::size_t>(bounds_max_k_ - k) *
-                          bounds_n_locations_ +
-                      l]);
-  }
-
   // as raptor::update_time_at_dest()
   __device__ void update_time_at_dest(unsigned const k, delta_t const t) {
     auto const travel = static_cast<double>(dir(t - relax_origin_));
@@ -1046,11 +1035,6 @@ struct raptor_impl {
     }
   }
 
-  // --- BM-RAPTOR (see bmrap_bounds.h) ---
-  // empty: not bound-pruned
-  cuda::std::span<delta_t const> bm_bounds_{};
-  std::uint32_t bounds_n_locations_{0U};
-  std::uint8_t bounds_max_k_{0U};
   // the starts' round (staggered runs)
   std::uint8_t start_round_{0U};
   // relaxed target pruning, see update_time_at_dest()
@@ -1097,6 +1081,7 @@ struct raptor_impl {
   // ping bounds
   delta_t const* bounds_{nullptr};
   std::uint32_t bounds_last_k_{0U};
+  bool bounds_producer_{false};
 };
 
 }  // namespace nigiri::routing::gpu

@@ -419,8 +419,8 @@ private:
                       criteria_bits_t criteria) const;
 
   // t worse than tau_dep^<-(l, trips left)? t and the matrix are post-
-  // transfer (see reach_matrix()): a transport arrival plus l's transfer, a
-  // footpath arrival as is.
+  // transfer (see raptor::fill_bounds()): a transport arrival plus l's
+  // transfer, a footpath arrival as is.
   bool bound_prunes(unsigned const k,
                     std::uint32_t const l,
                     delta_t const t) const {
