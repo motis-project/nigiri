@@ -43,6 +43,7 @@ constexpr auto const kFirstMatchThreshold = 0.5;
 constexpr auto const kFirstMatchThresholdIncomplete = 0.7;
 constexpr auto const kLineMatchBonus = std::uint32_t{kExactMatchScore};
 constexpr auto const kRootMatchWindow = std::size_t{3U};
+constexpr auto const kMinResolvedStops = std::size_t{2U};
 constexpr auto const kAllowedTimeDiscrepancy = []() {
   auto error = 0;
   while (kExactMatchScore - error * error > 0) {
@@ -147,6 +148,7 @@ std::ostream& operator<<(std::ostream& out, statistics const& s) {
       << "\nmultiple matches: " << s.multiple_matches_
       << "\nincomplete not seen before: " << s.incomplete_not_seen_before_
       << "\ncomplete after incomplete: " << s.complete_after_incomplete_
+      << "\nrematched on more stops: " << s.rematched_on_more_stops_
       << "\nno transport found at stop: " << s.no_transport_found_at_stop_
       << "\ntotal stops: " << s.total_stops_
       << "\nresolved stops: " << s.resolved_stops_
@@ -444,7 +446,7 @@ void updater::match_run(run_id const& vdv_id,
 
   auto const& vdv_run_id = vdv_id.full_;
 
-  matches_[vdv_run_id] = match{};
+  matches_[vdv_run_id] = match{.n_stops_ = vdv_stops.size()};
   auto candidates = std::vector<candidate>{};
 
   auto const start_date = vdv_id.date_.and_then(parse_service_date);
@@ -460,6 +462,15 @@ void updater::match_run(run_id const& vdv_id,
       matches_[vdv_run_id].runs_.emplace_back(r);
       return;
     }
+  }
+
+  auto const n_resolved =
+      static_cast<std::uint32_t>(utl::count_if(vdv_stops, [](auto const& s) {
+        return s.l_ != location_idx_t::invalid();
+      }));
+  if (n_resolved < kMinResolvedStops) {
+    vdv_trace("[vdv_aus] too few resolved stops for {}\n", vdv_run_id);
+    return;
   }
 
   for (auto const [call, vdv_stop] : utl::enumerate(vdv_stops)) {
@@ -947,6 +958,11 @@ void updater::process_vdv_run(rt_timetable& rtt,
     ++stats.complete_after_incomplete_;
     match_run(*id, vdv_stops, stats, is_complete_run);
     matches_[vdv_run_id].only_saw_incomplete_ = false;
+  } else if (seen_before && vdv_stops.size() > matches_[vdv_run_id].n_stops_) {
+    ++stats.rematched_on_more_stops_;
+    auto const only_saw_incomplete = matches_[vdv_run_id].only_saw_incomplete_;
+    match_run(*id, vdv_stops, stats, is_complete_run);
+    matches_[vdv_run_id].only_saw_incomplete_ = only_saw_incomplete;
   }
 
   auto const& runs = matches_[vdv_run_id].runs_;
