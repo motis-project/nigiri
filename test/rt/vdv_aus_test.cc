@@ -11,6 +11,7 @@
 #include "nigiri/rt/create_rt_timetable.h"
 #include "nigiri/rt/frun.h"
 #include "nigiri/rt/rt_timetable.h"
+#include "nigiri/rt/rt_transfer_rules.h"
 #include "nigiri/rt/vdv_aus.h"
 #include "nigiri/special_stations.h"
 #include "nigiri/timetable.h"
@@ -41,12 +42,15 @@ service_id,date,exception_type
 D,20240710,1
 
 # stops.txt
-stop_id,stop_name,stop_desc,stop_lat,stop_lon,stop_url,location_type,parent_station
-A,A,,,,,,
-B,B,,,,,,
-C,C,,,,,,
-D,D,,,,,,
-E,E,,,,,,
+stop_id,stop_name,stop_desc,stop_lat,stop_lon,stop_url,location_type,parent_station,platform_code
+A,A,,49.0,8.0,,,,
+B,B,,49.1,8.1,,1,,
+B1,B,,49.1,8.1,,,B,1
+B2,B,,49.1001,8.1,,,B,2
+C,C,,49.2,8.2,,,,
+D,D,,49.3,8.3,,,,
+E,E,,49.4,8.4,,,,
+F,F,,49.5,8.5,,,,
 
 
 # routes.txt
@@ -54,25 +58,32 @@ route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
 AE,MTA,AE,AE,A -> E,0
 BC,MTA,BC,BC,B -> C,0
 BD,MTA,BD,BD,B -> D,0
+BF,MTA,BF,BF,B -> F,0
 
 # trips.txt
 route_id,service_id,trip_id,trip_headsign,block_id
 AE,D,AE_TRIP,AE_TRIP,1
 BC,D,BC_TRIP,BC_TRIP,2
 BD,D,BD_TRIP,BD_TRIP,3
+BF,D,BF_TRIP,BF_TRIP,4
+BF,D,BF2_TRIP,BF2_TRIP,5
 
 # stop_times.txt
 trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
 AE_TRIP,00:00,00:00,A,0,0,0
-AE_TRIP,01:00,01:00,B,1,0,0
+AE_TRIP,01:00,01:00,B1,1,0,0
 AE_TRIP,02:00,02:00,C,2,0,0
 AE_TRIP,03:00,03:00,D,3,0,0
 AE_TRIP,04:00,04:00,E,4,0,0
-BC_TRIP,01:00,01:00,B,0,0,0
+BC_TRIP,01:00,01:00,B1,0,0,0
 BC_TRIP,02:00,02:00,C,1,0,0
-BD_TRIP,01:00,01:00,B,0,0,0
+BD_TRIP,01:00,01:00,B1,0,0,0
 BD_TRIP,02:00,02:00,C,1,0,0
 BD_TRIP,03:00,03:00,D,2,0,0
+BF_TRIP,01:01,01:01,B1,0,0,0
+BF_TRIP,01:30,01:30,F,1,0,0
+BF2_TRIP,01:31,01:31,B2,0,0,0
+BF2_TRIP,02:00,02:00,F,1,0,0
 
 # transfers.txt
 from_stop_id,to_stop_id,transfer_type,min_transfer_time,from_route_id,to_route_id,from_trip_id,to_trip_id
@@ -86,6 +97,7 @@ D,D,2,120,,,,
 D,D,2,600,AE,,,
 E,E,2,120,,,,
 E,E,2,600,AE,,,
+B,B,1,,,,AE_TRIP,BF_TRIP
 
 )__");
 }
@@ -5938,4 +5950,63 @@ A,A,2,600,,LOOP,,
             fr[1].time(event_type::kArr));
   EXPECT_EQ(date::sys_days{2024_y / July / 10} + 8h + 15min,
             fr[3].time(event_type::kArr));
+}
+
+TEST(vdv_aus, track_change_keeps_trip_transfer) {
+  auto tt =
+      loader::load(vdv_test_files(), {2024_y / July / 1, 2024_y / July / 31});
+  auto rtt = rt::create_rt_timetable(tt, date::sys_days{2024_y / July / 10});
+  auto u = rt::vdv_aus::updater{tt, source_idx_t{0}};
+
+  auto const ae = [&]() { return resolve(tt, &rtt, "AE_TRIP", "20240710"); };
+  auto const scheduled_b1_virtual = ae()[1].get_scheduled_stop().location_idx();
+  ASSERT_TRUE(tt.locations_.is_virt(scheduled_b1_virtual));
+
+  auto const update_track_at_b = [&](std::string_view const track) {
+    auto doc = pugi::xml_document{};
+    doc.load_string(vdv_aus_ae_msg(fmt::format(R"(
+      <IstHalt>
+        <HaltID>A</HaltID>
+        <Abfahrtszeit>2024-07-09T22:00:00</Abfahrtszeit>
+        <IstAbfahrtPrognose>2024-07-09T22:00:00</IstAbfahrtPrognose>
+      </IstHalt>
+      <IstHalt>
+        <HaltID>B</HaltID>
+        <Ankunftszeit>2024-07-09T23:00:00</Ankunftszeit>
+        <Abfahrtszeit>2024-07-09T23:00:00</Abfahrtszeit>
+        <IstAnkunftPrognose>2024-07-09T23:00:00</IstAnkunftPrognose>
+        <IstAbfahrtPrognose>2024-07-09T23:00:00</IstAbfahrtPrognose>
+        <AnkunftssteigText>{0}</AnkunftssteigText>
+        <AbfahrtssteigText>{0}</AbfahrtssteigText>
+      </IstHalt>)",
+                                               track))
+                        .c_str());
+    EXPECT_EQ(1U, u.update(rtt, doc).found_runs_);
+    rt::resolve_conflicts(tt, rtt);
+    rtt.update_lbs(tt);
+    return ae()[1].get_stop().location_idx();
+  };
+
+  auto const earliest_arrival_at_f = [&]() {
+    auto arrival = std::optional<unixtime_t>{};
+    for (auto const& j : test::raptor_search(
+             tt, &rtt, "A", "F", "2024-07-10 00:00 Europe/Berlin")) {
+      arrival = std::min(arrival.value_or(j.dest_time_), j.dest_time_);
+    }
+    return arrival;
+  };
+  auto const arrival_with_timed_transfer_to_bf =
+      unixtime_t{date::sys_days{2024_y / July / 9} + 23h + 30min};
+  auto const b2 = tt.locations_.location_id_to_idx_.at({"B2", source_idx_t{0}});
+
+  EXPECT_EQ(arrival_with_timed_transfer_to_bf, earliest_arrival_at_f());
+
+  EXPECT_EQ(scheduled_b1_virtual, update_track_at_b("1"));
+  EXPECT_EQ(arrival_with_timed_transfer_to_bf, earliest_arrival_at_f());
+
+  EXPECT_EQ(b2, rtt.base(update_track_at_b("2")));
+  EXPECT_EQ(arrival_with_timed_transfer_to_bf, earliest_arrival_at_f());
+
+  EXPECT_EQ(scheduled_b1_virtual, update_track_at_b("1"));
+  EXPECT_EQ(arrival_with_timed_transfer_to_bf, earliest_arrival_at_f());
 }
