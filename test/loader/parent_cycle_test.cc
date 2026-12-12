@@ -1,5 +1,8 @@
 #include "gtest/gtest.h"
 
+#include <algorithm>
+#include <vector>
+
 #include "utl/helpers/algorithm.h"
 
 #include "nigiri/loader/dir.h"
@@ -34,16 +37,23 @@ C,C,51.00,9.00,
 X,X,51.10,9.10,Y
 Y,Y,51.1001,9.1001,X
 D,D,51.20,9.20,
+E,E,52.00,10.00,
+P,P,52.10,10.10,Q
+Q,Q,52.1001,10.1001,R
+R,R,52.1002,10.1002,P
+F,F,52.20,10.20,
 
 # routes.txt
 route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
 R1,MTA,R1,R1,,3
 R2,MTA,R2,R2,,3
+R3,MTA,R3,R3,,3
 
 # trips.txt
 route_id,service_id,trip_id,trip_headsign
 R1,S,T1,T1
 R2,S,T2,T2
+R3,S,T3,T3
 
 # stop_times.txt
 trip_id,arrival_time,departure_time,stop_id,stop_sequence
@@ -53,6 +63,9 @@ T1,08:20,08:20,B,2
 T2,08:00,08:00,C,0
 T2,08:10,08:10,X,1
 T2,08:20,08:20,D,2
+T3,08:00,08:00,E,0
+T3,08:10,08:10,P,1
+T3,08:20,08:20,F,2
 )__");
 }
 
@@ -78,23 +91,25 @@ TEST(loader, parent_cycles_are_broken) {
   EXPECT_FALSE(has_child(self, self));
   EXPECT_TRUE(has_child(self, get("SELF_1")));
 
-  auto const x = get("X");
-  auto const y = get("Y");
-  auto const [root, child] = parents[x] == location_idx_t::invalid()
-                                 ? std::pair{x, y}
-                                 : std::pair{y, x};
-  EXPECT_EQ(location_idx_t::invalid(), parents[root]);
-  EXPECT_EQ(root, parents[child]);
-  EXPECT_FALSE(has_child(child, root));
-  EXPECT_TRUE(has_child(root, child));
-
-  for (auto const l : {self, get("SELF_1"), x, y}) {
-    EXPECT_EQ(location_idx_t::invalid(),
-              parents[tt.locations_.get_root_idx(l)]);
+  for (auto const& loop : {std::vector{get("X"), get("Y")},
+                           std::vector{get("P"), get("Q"), get("R")}}) {
+    EXPECT_EQ(1, std::count_if(begin(loop), end(loop), [&](auto const l) {
+                return parents[l] == location_idx_t::invalid();
+              }));
+    for (auto const l : loop) {
+      auto const root = tt.locations_.get_root_idx(l);
+      EXPECT_EQ(location_idx_t::invalid(), parents[root]);
+      EXPECT_NE(end(loop), utl::find(loop, root));
+      EXPECT_FALSE(has_child(l, root));
+      if (l != root) {
+        EXPECT_TRUE(has_child(parents[l], l));
+      }
+    }
   }
 
-  for (auto const& [from, to] : {std::pair{"A", "B"}, std::pair{"A", "SELF_1"},
-                                 std::pair{"C", "D"}, std::pair{"C", "X"}}) {
+  for (auto const& [from, to] :
+       {std::pair{"A", "B"}, std::pair{"A", "SELF_1"}, std::pair{"C", "D"},
+        std::pair{"C", "X"}, std::pair{"E", "F"}, std::pair{"E", "P"}}) {
     EXPECT_EQ(1U, raptor_search(tt, nullptr, from, to,
                                 "2024-06-08 07:00 Europe/Berlin")
                       .size())
