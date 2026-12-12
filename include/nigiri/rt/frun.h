@@ -56,6 +56,7 @@ struct run_stop {
   unixtime_t scheduled_time(event_type) const;
   unixtime_t time(event_type) const;
   duration_t delay(event_type) const;
+  std::int32_t uncertainty(event_type) const;
   rt_data_state data_state(event_type) const;
   bool has_rt_data(event_type) const;
   timezone_idx_t get_tz(event_type) const;

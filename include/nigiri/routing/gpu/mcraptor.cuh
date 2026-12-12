@@ -341,6 +341,8 @@ gpu_mcraptor<SearchDir, Criteria>::gpu_mcraptor(
       prf_idx_{prf_idx},
       worst_at_dest_{kInvalidDelta<SearchDir>} {
   utl::verify(via_stops.empty(), "gpu mcraptor: via stops not supported");
+  utl::verify(!has_transfer_uncertainty(rtt, tts),
+              "gpu mcraptor: GTFS-RT uncertainty not supported");
   utl::verify(rtt == nullptr || gpu_rtt_ != nullptr,
               "gpu mcraptor: rt search requires the uploaded device rt "
               "timetable (rt_timetable::gpu_rtt_)");

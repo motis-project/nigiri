@@ -75,6 +75,17 @@ std::optional<std::array<journey::leg, 3U>> get_earliest_alternative(
   if (legs.back().arr_time_ > to_dep) {
     return std::nullopt;
   }
+  auto const& tts = q.transfer_time_settings_;
+  if (has_transfer_uncertainty(rtt, tts)) {
+    auto const& run = std::get<journey::run_enter_exit>(legs[1].uses_);
+    auto const fr = rt::frun{tt, rtt, run.r_};
+    if ((tts.use_departure_uncertainty_ &&
+         fr[run.stop_range_.from_].uncertainty(event_type::kDep) != 0) ||
+        (tts.use_arrival_uncertainty_ &&
+         fr[run.stop_range_.to_ - 1U].uncertainty(event_type::kArr) != 0)) {
+      return std::nullopt;
+    }
+  }
   return std::array{std::move(legs[0]), std::move(legs[1]), std::move(legs[2])};
 }
 
@@ -86,6 +97,10 @@ routing_result pong(timetable const& tt,
                     query q,
                     std::optional<std::chrono::seconds> timeout) {
   constexpr auto kFwd = (SearchDir == direction::kForward);
+  auto const& tts = q.transfer_time_settings_;
+  auto const has_uncertainty = Rt && has_transfer_uncertainty(rtt, tts);
+  // Transfer labels with margins cannot bound the opposite search.
+  auto const prune_with_ping_bounds = kPruneWithPingBounds && !has_uncertainty;
 
   using ping_algo_t =
       std::conditional_t<std::is_same_v<AlgoState, gpu::gpu_raptor_state>,
@@ -171,7 +186,7 @@ routing_result pong(timetable const& tt,
   auto const pong_lb_start = std::chrono::steady_clock::now();
   auto pong_lb = std::vector<std::uint16_t>{};
   if constexpr (pong_algo_t::kUseLowerBounds) {
-    if (kPruneWithPingBounds) {
+    if (prune_with_ping_bounds) {
       pong_lb.assign(rtt == nullptr ? tt.n_locations() : rtt->n_locations(),
                      0U);
     } else {
@@ -285,7 +300,7 @@ routing_result pong(timetable const& tt,
     // ----
     // PONG
     // ----
-    if constexpr (kPruneWithPingBounds) {
+    if (prune_with_ping_bounds) {
       // Has to happen before pong.reset_arrivals() wipes the shared
       // round_times the ping search just filled.
       ping.fill_bounds(ping_results.begin()->transfers_ + std::size_t{1U});
@@ -357,7 +372,7 @@ routing_result pong(timetable const& tt,
         continue;
       }
 
-      if constexpr (kPruneWithPingBounds) {
+      if (prune_with_ping_bounds) {
         pong.set_bounds(ping_j.transfers_ + 1U);
       }
       run_pong(pong, ping_j);
@@ -462,7 +477,6 @@ routing_result pong(timetable const& tt,
     // get_earliest_alternative
     return result;
   }
-
   for (auto& j : s_state.results_) {
     auto has_alternative = false;
     for (auto const [transit_1, transfer_1, transit_2, transfer_2, transit_3] :
@@ -485,6 +499,13 @@ routing_result pong(timetable const& tt,
       auto const to = back_r[back.stop_range_.from_];
 
       auto const dep_time = to.time(event_type::kDep);
+      if (has_uncertainty &&
+          ((tts.use_arrival_uncertainty_ &&
+            from.uncertainty(event_type::kArr) != 0) ||
+           (tts.use_departure_uncertainty_ &&
+            to.uncertainty(event_type::kDep) != 0))) {
+        continue;
+      }
 
       auto const earlier = get_earliest_alternative(
           tt, rtt, q, search_location(q.prf_idx_, from),

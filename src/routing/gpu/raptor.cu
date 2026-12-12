@@ -188,6 +188,8 @@ gpu_raptor<SearchDir, WithBounds>::gpu_raptor(
       transfer_time_settings_{tts},
       prf_idx_{prf_idx},
       bounds_{state.impl_->bounds_dev_.ptr_} {
+  utl::verify(!has_transfer_uncertainty(rtt, tts),
+              "GPU raptor: GTFS-RT uncertainty not supported");
   utl::verify(rtt == nullptr || gpu_rtt_ != nullptr,
               "GPU raptor: rt search requires the uploaded device rt "
               "timetable (rt_timetable::gpu_rtt_)");

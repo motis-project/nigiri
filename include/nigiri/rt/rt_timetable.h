@@ -38,6 +38,11 @@ constexpr auto const kRtBitfieldFlag = std::uint32_t{0x8000'0000U};
 
 constexpr auto const kRtIntervalBuffer = i32_minutes{1440};
 
+// GTFS-RT reports the full window. Round its half-width up to whole minutes.
+inline constexpr i32_minutes uncertainty_margin(std::int32_t const seconds) {
+  return i32_minutes{seconds / 120 + (seconds % 120 != 0)};
+}
+
 using change_callback_t =
     std::function<void(transport const transport,
                        stop_idx_t const stop_idx,
@@ -110,7 +115,8 @@ struct rt_timetable {
                    stop_idx_t const stop_idx,
                    event_type const ev_type,
                    unixtime_t const new_time,
-                   rt_data_state const state = rt_data_state::kPredicted) {
+                   rt_data_state const state = rt_data_state::kPredicted,
+                   std::int32_t const uncertainty = 0) {
     if (!rt_interval().contains(new_time)) {
       return false;
     }
@@ -118,6 +124,12 @@ struct rt_timetable {
     auto const d = unix_to_delta(new_time);
     rt_transport_stop_times_[rt_t][ev_idx] = d;
     rt_transport_data_states_[rt_t][ev_idx] = state;
+    if (uncertainty > 0 || has_uncertainty()) {
+      auto& seconds = rt_transport_stop_uncertainty_[rt_t][ev_idx];
+      n_uncertain_events_ -= seconds > 0;
+      n_uncertain_events_ += uncertainty > 0;
+      seconds = std::max(0, uncertainty);
+    }
     coverage_.extend(delta_to_unix(base_day_, d));
     return true;
   }
@@ -134,6 +146,8 @@ struct rt_timetable {
                            event_type const ev_type) const {
     return rt_transport_data_states_[rt_t][event_idx(rt_t, stop_idx, ev_type)];
   }
+
+  bool has_uncertainty() const { return n_uncertain_events_ != 0U; }
 
   bool affects(interval<unixtime_t> const iv,
                profile_idx_t const prf_idx) const noexcept {
@@ -228,6 +242,15 @@ struct rt_timetable {
                      event_type const ev_type) const {
     auto const ev_idx = stop_idx * 2 - (ev_type == event_type::kArr ? 1 : 0);
     return rt_transport_stop_times_[rt_t][static_cast<unsigned>(ev_idx)];
+  }
+
+  // Uncertainty of the predicted event time in seconds (GTFS-RT
+  // StopTimeEvent.uncertainty). Zero also represents missing data.
+  std::int32_t uncertainty(rt_transport_idx_t const rt_t,
+                           stop_idx_t const stop_idx,
+                           event_type const ev_type) const {
+    auto const i = event_idx(rt_t, stop_idx, ev_type);
+    return rt_transport_stop_uncertainty_[rt_t][i];
   }
 
   std::variant<translation_idx_t, std::string_view> trip_short_name(
@@ -428,6 +451,9 @@ struct rt_timetable {
 
   // RT transport -> real-time data state for each event (dep, arr, dep, ...)
   vecvec<rt_transport_idx_t, rt_data_state> rt_transport_data_states_;
+
+  vecvec<rt_transport_idx_t, std::int32_t> rt_transport_stop_uncertainty_;
+  std::size_t n_uncertain_events_{0U};
 
   // RT transport -> real-time track (dep, arr, dep, arr, ...)
   // - empty if no overwrite exists at all

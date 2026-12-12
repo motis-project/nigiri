@@ -18,8 +18,9 @@ namespace nigiri::routing {
 constexpr auto const kIntermodalTarget =
     get_special_station(special_station::kEnd);
 
-bool mcraptor_supported(query const& q, rt_timetable const*) {
-  return q.via_stops_.empty();
+bool mcraptor_supported(query const& q, rt_timetable const* rtt) {
+  return q.via_stops_.empty() &&
+         !has_transfer_uncertainty(rtt, q.transfer_time_settings_);
 }
 
 template <direction SearchDir, typename Criteria>
@@ -57,6 +58,8 @@ basic_mcraptor<SearchDir, Criteria>::basic_mcraptor(
       transfer_time_settings_{tts},
       prf_idx_{prf_idx} {
   utl::verify(via_stops.empty(), "mcraptor: via stops not supported");
+  utl::verify(!has_transfer_uncertainty(rtt, tts),
+              "mcraptor: GTFS-RT uncertainty not supported");
   reset_arrivals();
 }
 
