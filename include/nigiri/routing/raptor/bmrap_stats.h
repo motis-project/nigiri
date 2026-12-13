@@ -30,7 +30,6 @@ struct bmrap_stats {
         {"bmrapp_realized", realized_},
         {"bmrapp_unrealized", unrealized_},
         {"bmrapp_restricted_away", restricted_away_},
-        {"bmrapp_ms_lb", to_ms(lb_time_)},
         {"bmrapp_ms_setup", to_ms(setup_time_)},
         {"bmrapp_ms_range", to_ms(range_time_)},
         {"bmrapp_ms_ping", to_ms(ping_time_)},
@@ -68,7 +67,6 @@ struct bmrap_stats {
   raptor_stats slacked_pong_;
   raptor_stats mc_ping_;
   raptor_stats mc_pong_;
-  std::chrono::steady_clock::duration lb_time_{};
   std::chrono::steady_clock::duration setup_time_{};
   std::chrono::steady_clock::duration range_time_{};
   std::chrono::steady_clock::duration ping_time_{};

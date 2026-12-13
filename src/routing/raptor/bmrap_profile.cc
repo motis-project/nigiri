@@ -13,7 +13,6 @@
 #include "utl/verify.h"
 #include "utl/visit.h"
 
-#include "nigiri/routing/dijkstra.h"
 #include "nigiri/routing/get_fastest_direct.h"
 #include "nigiri/routing/raptor/bmrap_common.h"
 #include "nigiri/routing/raptor/bmrap_stats.h"
@@ -71,13 +70,6 @@ struct mc_algo<SearchDir, Criteria, gpu::gpu_raptor_state> {
 };
 #endif
 
-day_idx_t base_day_of(timetable const& tt, unixtime_t const t) {
-  return day_idx_t{std::chrono::duration_cast<date::days>(
-                       std::chrono::round<std::chrono::days>(t) -
-                       tt.internal_interval().from_)
-                       .count()};
-}
-
 std::array<unixtime_t, kMaxTransfers + 2U> all_rounds(unixtime_t const t) {
   auto a = std::array<unixtime_t, kMaxTransfers + 2U>{};
   a.fill(t);
@@ -88,36 +80,6 @@ template <direction SearchDir>
 unixtime_t worst_at_dest(query const& q, unixtime_t const t) {
   return t + (SearchDir == direction::kForward ? 1 : -1) *
                  std::min(q.max_travel_time_ + kMinLookAhead, kMaxTravelTime);
-}
-
-template <typename Algo, typename State>
-Algo make_engine(
-    timetable const& tt,
-    rt_timetable const* rtt,
-    State& state,
-    query const& q,
-    day_idx_t const base,
-    bitvec& is_dest,
-    std::vector<std::uint16_t> const& dist,
-    hash_map<location_idx_t, std::vector<td_offset>> const& td_dest,
-    std::vector<std::uint16_t> const& lb) {
-  static auto const kNoVias = std::array<bitvec, kMaxVias>{};
-  static auto const kNoViaStops = std::vector<via_stop>{};
-  return Algo{tt,
-              rtt,
-              state,
-              is_dest,
-              kNoVias,
-              dist,
-              td_dest,
-              lb,
-              kNoViaStops,
-              base,
-              q.allowed_claszes_,
-              required_filters(q),
-              q.transfer_time_settings_,
-              q.prf_idx_,
-              mc_context{.avoided_ = q.avoided_claszes_}};
 }
 
 template <typename Algo>
@@ -166,15 +128,13 @@ void add_anchor(std::vector<triple>& anchors, triple const& a) {
   }
 }
 
-// tau_dep^<-(v, i) (see bound_runs()): the runs are reduced to the front over
-// (deadline, max_k) and share one rRAPTOR, whose accumulated maximum is the
-// union. `horizon`: the far end of the main search.
+// tau_dep^<-(v, i) (see get_bound_runs()): the runs share one rRAPTOR, whose
+// accumulated maximum is the union. `horizon`: the far end of the main search.
 template <direction SearchDir, bool Rt, typename AlgoState>
 bounds_view compute_bounds(timetable const& tt,
                            rt_timetable const* rtt,
                            query const& q,
                            std::vector<triple> const& anchors,
-                           day_idx_t const base,
                            unixtime_t const horizon,
                            std::uint8_t const max_k,
                            AlgoState& state,
@@ -182,37 +142,18 @@ bounds_view compute_bounds(timetable const& tt,
                            bounds_view const* reach) {
   constexpr auto const kPruneDir = flip(SearchDir);
 
-  // most trips first: a run is redundant if a kept one is at least as loose
-  auto runs = bound_runs<SearchDir>(anchors, horizon, max_k);
-  utl::sort(runs, [](bound_run const& a, bound_run const& b) {
-    return a.max_k_ != b.max_k_
-               ? a.max_k_ > b.max_k_
-               : is_better<kPruneDir>(a.slacked_arr_, b.slacked_arr_);
-  });
-  auto reduced = std::vector<bound_run>{};
-  for (auto const& x : runs) {
-    if (utl::none_of(reduced, [&](bound_run const& o) {
-          return !is_better<kPruneDir>(x.slacked_arr_, o.slacked_arr_);
-        })) {
-      reduced.push_back(x);
-    }
-  }
-
-  auto is_dest = bitvec{n_search_locations(tt, rtt)};
-  auto const dist_to_dest = std::vector<std::uint16_t>{};
-  auto const td_dist_to_dest =
-      hash_map<location_idx_t, std::vector<td_offset>>{};
-  auto const lb = std::vector<std::uint16_t>{};  // no lower bounds
-  auto r = make_engine<
-      typename bicriteria_algo<kPruneDir, Rt, AlgoState, true>::type>(
-      tt, rtt, state, q, base, is_dest, dist_to_dest, td_dist_to_dest, lb);
+  auto qf = q.flip();  // the starts, no destinations
+  qf.destination_.clear();
+  qf.td_dest_.clear();
+  qf.dest_match_mode_ = location_match_mode::kExact;
+  auto r = typename bicriteria_algo<kPruneDir, Rt, AlgoState, true>::type{
+      tt, rtt, state, qf, false};
   r.set_bounds(*reach, reach->max_k_);
   r.set_bounds_producer(true);
 
-  auto const qf = q.flip();
   auto starts = std::vector<start>{};
   auto results = pareto_set<journey>{};
-  for (auto const& run : reduced) {
+  for (auto const& run : get_bound_runs<SearchDir>(anchors, horizon, max_k)) {
     // staggered: slot i = "i trips remaining" for every run
     r.set_start_round(static_cast<unsigned>(max_k - run.max_k_));
     add_starts(r, tt, rtt, qf, kPruneDir, run.slacked_arr_, starts);
@@ -279,40 +220,31 @@ routing_result bmrap(
       [](unixtime_t const t) {
         return interval<unixtime_t>{t, t + duration_t{1}};
       });
-  auto const base_day =
-      base_day_of(tt, search_interval.from_ +
-                          ((search_interval.to_ - search_interval.from_) / 2));
-
-  auto fwd_is_dest = bitvec{};
-  auto fwd_dist = std::vector<std::uint16_t>{};
-  collect_destinations(tt, rtt, q.destination_, q.dest_match_mode_, fwd_is_dest,
-                       fwd_dist);
-
   auto const qf = q.flip();
-  auto bwd_is_dest = bitvec{};
-  auto bwd_dist = std::vector<std::uint16_t>{};
-  collect_destinations(tt, rtt, qf.destination_, qf.dest_match_mode_,
-                       bwd_is_dest, bwd_dist);
-
   auto stats = bmrap_stats{};
   auto sw = stopwatch{};
 
-  auto lb = std::vector<std::uint16_t>{};
-  auto const no_lb = std::vector<std::uint16_t>{};
-  if constexpr (ping_t::kUseLowerBounds) {
-    dijkstra(tt, rtt, q, SearchDir, lb);
-  }
-  sw.lap(stats.lb_time_);
+  // The scan only grows the interval on the side it runs towards ("aligned").
+  // Opposed (paging the other way), a 2-criteria range search runs up front:
+  // it extends the interval as asked (numItineraries met on 2-criteria
+  // journeys, possibly more come back), the scan then covers that interval.
+  auto const aligned = is_ontrip || ((SearchDir == direction::kBackward) !=
+                                     q.extend_interval_later_);
 
-  auto ping = make_engine<ping_t>(tt, rtt, r_state, q, base_day, fwd_is_dest,
-                                  fwd_dist, q.td_dest_, lb);
-  auto pong = make_engine<pong_t>(tt, rtt, r_state, q, base_day, bwd_is_dest,
-                                  bwd_dist, qf.td_dest_, no_lb);
-  auto mc_ping = make_engine<mc_ping_t>(tt, rtt, mc_state, q, base_day,
-                                        fwd_is_dest, fwd_dist, q.td_dest_, lb);
-  auto mc_pong =
-      make_engine<mc_pong_t>(tt, rtt, mc_state, q, base_day, bwd_is_dest,
-                             bwd_dist, qf.td_dest_, no_lb);
+  auto scan_interval = search_interval;
+  if (!aligned) {
+    auto range_s_state = search_state{};
+    auto const ar =
+        raptor_search(tt, rtt, range_s_state, r_state, q, SearchDir, timeout);
+    scan_interval = ar.interval_;
+    sw.lap(stats.range_time_);
+  }
+
+  // after the range search: its engine fills the same state slots
+  auto ping = ping_t{tt, rtt, r_state, q};
+  auto pong = pong_t{tt, rtt, r_state, qf, false};
+  auto mc_ping = mc_ping_t{tt, rtt, mc_state, q, ping_t::kUseLowerBounds};
+  auto mc_pong = mc_pong_t{tt, rtt, mc_state, qf, false};
   mc_ping.set_td_start(q.td_start_);
   mc_ping.set_start_stops(q.start_, q.start_match_mode_);
   mc_pong.set_td_start(qf.td_start_);
@@ -364,31 +296,6 @@ routing_result bmrap(
       }
     }
   };
-
-  // The scan only grows the interval on the side it runs towards ("aligned").
-  // Opposed (paging the other way), a 2-criteria range search runs up front:
-  // it extends the interval as asked (numItineraries met on 2-criteria
-  // journeys, possibly more come back), the scan then covers that interval.
-  auto const aligned = is_ontrip || ((SearchDir == direction::kBackward) !=
-                                     q.extend_interval_later_);
-
-  auto scan_interval = search_interval;
-  if (!aligned) {
-    sw = stopwatch{};
-    auto range_s_state = search_state{};
-    auto const ar =
-        raptor_search(tt, rtt, range_s_state, r_state, q, SearchDir, timeout);
-    scan_interval = ar.interval_;
-    sw.lap(stats.range_time_);
-  }
-
-  // GPU: the engines below read the query from the state (the mc ones too),
-  // after the range search, which uploads its own
-  if constexpr (requires { &AlgoState::upload_query; }) {
-    r_state.upload_query(SearchDir, fwd_is_dest, fwd_dist, q.td_dest_, lb);
-    r_state.upload_query(flip(SearchDir), bwd_is_dest, bwd_dist, qf.td_dest_,
-                         no_lb);
-  }
 
   auto start_time =
       kFwd ? scan_interval.from_ : scan_interval.to_ - duration_t{1};
@@ -529,8 +436,8 @@ routing_result bmrap(
       // ---- 3. SLACKED PONG ----
       sw = stopwatch{};
       bounds = compute_bounds<SearchDir, Rt>(
-          tt, rtt, q, anchors, base_day, /*horizon=*/start_time - kDir, max_k,
-          r_state, stats.slacked_pong_, &fwd_bounds);
+          tt, rtt, q, anchors, /*horizon=*/start_time - kDir, max_k, r_state,
+          stats.slacked_pong_, &fwd_bounds);
       sw.lap(stats.slacked_pong_time_);
       mc_ping.set_bounds(bounds, bounds.max_k_);  // staggered: all end there
     }
@@ -757,7 +664,7 @@ routing_result bmrap(
       .journeys_ = &s_state.results_,
       .interval_ = scanned,
       .search_stats_ =
-          {.lb_time_ = to_ms(stats.lb_time_),
+          {.setup_time_ = to_ms(stats.setup_time_),
            .execute_time_ =
                std::chrono::duration_cast<std::chrono::milliseconds>(
                    clk::now() - t0)},

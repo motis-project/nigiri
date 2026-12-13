@@ -87,7 +87,9 @@ struct raptor {
         tmp_{state_.get_tmp<Vias>()},
         best_{state_.get_best<Vias>()},
         round_times_{state.get_round_times<Vias>()},
-        dest_{state_.dest_[dest_slot(SearchDir, q)]},
+        dest_{q.destination_.empty() && q.td_dest_.empty()
+                  ? state_.no_dest_
+                  : state_.dest_[kFwd ? 0U : 1U]},
         base_{base_day(tt, q)},
         bounds_{std::as_const(state_).template get_bounds<Vias>(0U)},
         prf_idx_{q.prf_idx_},

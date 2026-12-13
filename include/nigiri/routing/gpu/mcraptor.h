@@ -50,14 +50,6 @@ struct gpu_mcraptor_state {
       std::optional<gpu_mcraptor_scratch> const& = std::nullopt);
   ~gpu_mcraptor_state();
 
-  // as gpu_raptor_state::upload_query (a borrowed state: into its slots)
-  void upload_query(
-      direction,
-      bitvec const& is_dest,
-      std::vector<std::uint16_t> const& dist_to_dest,
-      hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest,
-      std::vector<std::uint16_t> const& lb);
-
   struct impl;
   std::unique_ptr<impl> impl_;
 };
@@ -75,7 +67,8 @@ struct gpu_mcraptor {
   gpu_mcraptor(timetable const& tt,
                rt_timetable const* rtt,
                gpu_mcraptor_state& state,
-               query const& q);
+               query const& q,
+               bool with_lb = true);
 
   raptor_stats get_stats() const { return stats_; }
 

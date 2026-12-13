@@ -762,15 +762,15 @@ TEST(bmrap, slacked_k_cap_skips_anchors_before_the_step) {
                                            {at(12, 29), at(16, 28), 5U},
                                            {at(13, 27), at(16, 28), 6U},
                                            {at(13, 27), at(17, 28), 5U}};
-  auto const runs = routing::bound_runs<direction::kForward>(
+  auto const runs = routing::get_bound_runs<direction::kForward>(
       anchors, /*horizon=*/at(12, 29), /*max_k=*/10U);
-  ASSERT_EQ(anchors.size(), runs.size());
-  // slacked_k() of each, capped only by anchors departing from 12:30 on
-  EXPECT_EQ((routing::bound_run{at(16, 56), 10U}), runs[0]);
-  EXPECT_EQ((routing::bound_run{at(16, 58), 9U}), runs[1]);
-  EXPECT_EQ((routing::bound_run{at(18, 28), 7U}), runs[2]);
-  EXPECT_EQ((routing::bound_run{at(17, 59), 7U}), runs[3]);
-  EXPECT_EQ((routing::bound_run{at(19, 29), 5U}), runs[4]);
+  // slacked_k() of each, capped only by anchors departing from 12:30 on;
+  // 13:27 -> 16:28 (17:59, 7) is covered by 12:29 -> 16:28 (18:28, 7)
+  EXPECT_EQ((std::vector<routing::bound_run>{{at(16, 56), 10U},
+                                             {at(16, 58), 9U},
+                                             {at(18, 28), 7U},
+                                             {at(19, 29), 5U}}),
+            runs);
 }
 
 namespace {

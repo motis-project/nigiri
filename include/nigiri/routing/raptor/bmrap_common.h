@@ -109,8 +109,8 @@ bool outside_restriction(std::vector<triple> const& anchors, triple const& j) {
 }
 
 // tau_dep^<-(v, i): the paper's reverse search per anchor from its deadline,
-// capped at its slacked k (compute_bounds() in bmrap_profile.cc). These are
-// its runs before reduction: per anchor its deadline and slacked k. The
+// capped at its slacked k (compute_bounds() in bmrap_profile.cc): per anchor
+// its deadline and slacked k, reduced to the front over both. The
 // paper's cap: a journey with as many trips as an earlier-arriving anchor has
 // that one (or a better one) as A(J). A journey departing after that anchor is
 // found by a later step, which no longer has it - if the anchor departs at or
@@ -124,9 +124,9 @@ struct bound_run {
 };
 
 template <direction SearchDir>
-std::vector<bound_run> bound_runs(std::vector<triple> const& anchors,
-                                  unixtime_t const horizon,
-                                  std::uint8_t const max_k) {
+std::vector<bound_run> get_bound_runs(std::vector<triple> const& anchors,
+                                      unixtime_t const horizon,
+                                      std::uint8_t const max_k) {
   auto runs = std::vector<bound_run>{};
   runs.reserve(anchors.size());
   for (auto const& a : anchors) {
@@ -141,7 +141,21 @@ std::vector<bound_run> bound_runs(std::vector<triple> const& anchors,
     }
     runs.push_back({slacked_arr(a), run_max_k});
   }
-  return runs;
+
+  // most trips first: a run is redundant if a kept one is at least as loose
+  utl::sort(runs, [](bound_run const& a, bound_run const& b) {
+    return a.max_k_ != b.max_k_
+               ? a.max_k_ > b.max_k_
+               : is_better<SearchDir>(b.slacked_arr_, a.slacked_arr_);
+  });
+  auto reduced = std::vector<bound_run>{};
+  for (auto const& x : runs) {
+    if (reduced.empty() ||
+        is_better<SearchDir>(reduced.back().slacked_arr_, x.slacked_arr_)) {
+      reduced.push_back(x);
+    }
+  }
+  return reduced;
 }
 
 }  // namespace nigiri::routing

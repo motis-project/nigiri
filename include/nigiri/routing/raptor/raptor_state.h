@@ -111,6 +111,7 @@ struct raptor_state {
   bool skip_optimize_footpaths_{false};
 
   std::array<destinations, 2U> dest_;
+  destinations no_dest_;
   unsigned n_locations_{};
   std::vector<delta_t> tmp_storage_;
   std::vector<delta_t> best_storage_;

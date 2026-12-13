@@ -26,7 +26,6 @@
 
 #include "nigiri/for_each_meta.h"
 #include "nigiri/logging.h"
-#include "nigiri/routing/destinations.h"
 #include "nigiri/routing/gpu/cuda_check.cuh"
 #include "nigiri/routing/gpu/device_buffer.cuh"
 #include "nigiri/routing/gpu/device_query.cuh"
@@ -200,8 +199,9 @@ gpu_raptor<SearchDir, WithBounds>::gpu_raptor(timetable const& tt,
                                     rtt->gpu_rtt_.ptr_.get())},
       n_locations_{state.impl_->tt_.n_locations_},
       state_{state},
-      query_{dest_slot(SearchDir, q) == 2U ? state.impl_->no_dest_
-                                           : state.impl_->query_[kDirIdx]},
+      query_{q.destination_.empty() && q.td_dest_.empty()
+                 ? state.impl_->no_dest_
+                 : state.impl_->query_[kDirIdx]},
       base_{base_day(tt, q)},
       allowed_claszes_{q.allowed_claszes_},
       required_filters_{required_filters(q)},
@@ -212,7 +212,7 @@ gpu_raptor<SearchDir, WithBounds>::gpu_raptor(timetable const& tt,
               "timetable (rt_timetable::gpu_rtt_)");
   state_.impl_->resize_rt(rtt == nullptr ? 0U : rtt->n_rt_transports());
   reset_arrivals();
-  if (dest_slot(SearchDir, q) != 2U) {
+  if (&query_ != &state_.impl_->no_dest_) {
     state_.impl_->query_[kDirIdx].set(tt, rtt, q, SearchDir, kUseLowerBounds,
                                       state_.impl_->stream_);
   }
