@@ -240,6 +240,16 @@ duration_t run_stop::delay(event_type const ev_type) const {
   return time(ev_type) - scheduled_time(ev_type);
 }
 
+std::int32_t run_stop::uncertainty(event_type const ev_type) const {
+  assert(fr_->size() > stop_idx_);
+  auto const exists = ev_type == event_type::kArr
+                          ? stop_idx_ != 0U
+                          : stop_idx_ != fr_->size() - 1U;
+  return (exists && fr_->is_rt() && rtt() != nullptr)
+             ? rtt()->uncertainty(fr_->rt_, stop_idx_, ev_type)
+             : 0;
+}
+
 timezone_idx_t run_stop::get_tz(event_type const ev_type) const {
   auto const location_tz =
       tt().locations_.location_timezones_.at(get_location_idx());

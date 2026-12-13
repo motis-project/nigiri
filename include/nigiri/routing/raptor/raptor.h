@@ -109,6 +109,15 @@ struct raptor {
         transfer_time_settings_{tts} {
     assert(Vias == via_stops_.size());
 
+    if constexpr (Rt) {
+      if (has_transfer_uncertainty(rtt_, tts)) {
+        tmp_nominal_.resize(n_locations_);
+        if constexpr (SearchMode == search_mode::kOneToOne) {
+          nominal_dest_times_.resize(kMaxTransfers + 2U);
+        }
+      }
+    }
+
     if constexpr (SearchMode == search_mode::kOneToAll) {
       state_.one_to_all_arrivals_.resize(kMaxTransfers + 2U, n_locations_);
     }
@@ -197,6 +206,9 @@ struct raptor {
   void reset_arrivals() {
     utl::fill(time_at_dest_, kInvalid);
     round_times_.reset(kInvalidArray);
+    for (auto& times : nominal_dest_times_) {
+      times.clear();
+    }
     if constexpr (SearchMode == search_mode::kOneToAll) {
       utl::fill(state_.one_to_all_arrivals_.entries_, kInvalid);
     }
@@ -205,6 +217,7 @@ struct raptor {
   void next_start_time() {
     utl::fill(best_, kInvalidArray);
     utl::fill(tmp_, kInvalidArray);
+    utl::fill(tmp_nominal_, kInvalidArray);
     utl::fill(state_.prev_station_mark_.blocks_, 0U);
     utl::fill(state_.station_mark_.blocks_, 0U);
     utl::fill(state_.route_mark_.blocks_, 0U);
@@ -328,10 +341,17 @@ struct raptor {
 
     is_dest_.for_each_set_bit([&](auto const i) {
       for (auto k = 1U; k != end_k; ++k) {
-        auto const dest_time = round_times_[k][i][Vias];
+        auto const dest_time = [&] {
+          if (nominal_dest_times_.empty()) {
+            return round_times_[k][i][Vias];
+          }
+          auto const& times = nominal_dest_times_[k];
+          auto const it = times.find(location_idx_t{i});
+          return it == end(times) ? kInvalid : it->second;
+        }();
         if (dest_time != kInvalid) {
           trace("ADDING JOURNEY: start={}, dest={} @ {}, transfers={}\n",
-                start_time, delta_to_unix(base(), round_times_[k][i][Vias]),
+                start_time, delta_to_unix(base(), dest_time),
                 loc{tt_, location_idx_t{i}}, k - 1);
           auto const [optimal, it, dominated_by] = results.add(
               journey{.legs_ = {},
@@ -516,7 +536,7 @@ private:
 
       // Take best over all transport arrivals.
       auto& by_transport = state_.one_to_all_arrivals_[k][to_idx(base)];
-      by_transport = get_best(by_transport, tmp_[i][Vias]);
+      by_transport = get_best(by_transport, nominal_arrival(i, Vias));
 
       // Take best over all walk arrivals.
       // (also contains unqualified transfer rule sides)
@@ -532,7 +552,8 @@ private:
       auto const l = location_idx_t{static_cast<unsigned>(i)};
       for (auto v = 0U; v != Vias + 1; ++v) {
         auto const tmp_time = tmp_[i][v];
-        if (tmp_time == kInvalid) {
+        auto const nominal = nominal_arrival(i, v);
+        if (tmp_time == kInvalid && nominal == kInvalid) {
           continue;
         }
 
@@ -550,6 +571,13 @@ private:
           auto const is_dest_arrival = !is_intermodal_dest() &&
                                        target_v == Vias &&
                                        is_dest_[to_idx(stop)];
+          if (is_dest_arrival && nominal != kInvalid) {
+            record_dest_time(k, to_idx(stop),
+                             clamp(nominal + dir(stay.count())));
+          }
+          if (tmp_time == kInvalid) {
+            continue;
+          }
           auto const relax = [&](int const transfer_time) {
             auto const fp_target_time =
                 clamp(tmp_time + transfer_time + dir(stay.count()));
@@ -639,7 +667,8 @@ private:
 
           for (auto v = 0U; v != Vias + 1; ++v) {
             auto const tmp_time = tmp_[i][v];
-            if (tmp_time == kInvalid) {
+            auto const nominal = nominal_arrival(i, v);
+            if (tmp_time == kInvalid && nominal == kInvalid) {
               continue;
             }
 
@@ -650,11 +679,18 @@ private:
               for (auto target_v = first_v; target_v <= last_v; ++target_v) {
                 auto const stay =
                     via_stay(v, start_v) + via_stay(start_v, target_v);
+                auto const fp_duration = adjusted_transfer_time(
+                    transfer_time_settings_, fp.duration().count());
+                if (target_v == Vias && nominal != kInvalid) {
+                  record_footpath_dest(
+                      k, target,
+                      clamp(nominal + dir(fp_duration + stay.count())));
+                }
+                if (tmp_time == kInvalid) {
+                  continue;
+                }
                 auto const fp_target_time =
-                    clamp(tmp_time +
-                          dir(adjusted_transfer_time(transfer_time_settings_,
-                                                     fp.duration().count()) +
-                              stay.count()));
+                    clamp(tmp_time + dir(fp_duration + stay.count()));
                 if (bounds_last_k_ == 0U &&
                     is_better(fp_target_time, best_[target][target_v])) {
                   round_times_[k][target][target_v] = get_best(
@@ -754,87 +790,104 @@ private:
 
       for (auto v = 0U; v != Vias + 1; ++v) {
         auto const tmp_time = tmp_[i][v];
-        if (tmp_time == kInvalid) {
-          continue;
-        }
-        for_each_footpath<SearchDir>(
-            fps, to_unix(tmp_time),
-            [&](location_idx_t const fp_target, duration_t const duration,
-                auto) {
-              ++stats_.n_footpaths_visited_;
+        auto const nominal = nominal_arrival(i, v);
+        auto const relax = [&](delta_t const time, bool const dest_only) {
+          if (time == kInvalid) {
+            return;
+          }
+          for_each_footpath<SearchDir>(
+              fps, to_unix(time),
+              [&](location_idx_t const fp_target, duration_t const duration,
+                  auto) {
+                stats_.n_footpaths_visited_ += !dest_only;
 
-              auto const target = to_idx(fp_target);
+                auto const target = to_idx(fp_target);
 
-              auto const [first_start_v, last_start_v] = next_via_states(i, v);
-              for (auto start_v = first_start_v; start_v <= last_start_v;
-                   ++start_v) {
-                auto const [first_v, last_v] = next_via_states(target, start_v);
-                for (auto target_v = first_v; target_v <= last_v; ++target_v) {
-                  auto const stay =
-                      via_stay(v, start_v) + via_stay(start_v, target_v);
-                  auto const fp_target_time =
-                      clamp(tmp_time + dir(duration.count() + stay.count()));
-                  if (bounds_last_k_ == 0U &&
-                      is_better(fp_target_time, best_[target][target_v])) {
-                    round_times_[k][target][target_v] = get_best(
-                        fp_target_time, round_times_[k][target][target_v]);
-                  }
+                auto const [first_start_v, last_start_v] =
+                    next_via_states(i, v);
+                for (auto start_v = first_start_v; start_v <= last_start_v;
+                     ++start_v) {
+                  auto const [first_v, last_v] =
+                      next_via_states(target, start_v);
+                  for (auto target_v = first_v; target_v <= last_v;
+                       ++target_v) {
+                    auto const stay =
+                        via_stay(v, start_v) + via_stay(start_v, target_v);
+                    auto const fp_target_time =
+                        clamp(time + dir(duration.count() + stay.count()));
+                    if (target_v == Vias && time == nominal) {
+                      record_footpath_dest(k, target, fp_target_time);
+                    }
+                    if (dest_only) {
+                      continue;
+                    }
+                    if (bounds_last_k_ == 0U &&
+                        is_better(fp_target_time, best_[target][target_v])) {
+                      round_times_[k][target][target_v] = get_best(
+                          fp_target_time, round_times_[k][target][target_v]);
+                    }
 
-                  if (is_better(fp_target_time, best_[target][target_v]) &&
-                      is_better_loose(fp_target_time, time_at_dest_[k])) {
-                    if (!lb_reachable(target) ||
-                        !is_better_loose(fp_target_time + dir(get_lb(target)),
-                                         time_at_dest_[k])) {
-                      ++stats_.fp_update_prevented_by_lower_bound_;
+                    if (is_better(fp_target_time, best_[target][target_v]) &&
+                        is_better_loose(fp_target_time, time_at_dest_[k])) {
+                      if (!lb_reachable(target) ||
+                          !is_better_loose(fp_target_time + dir(get_lb(target)),
+                                           time_at_dest_[k])) {
+                        ++stats_.fp_update_prevented_by_lower_bound_;
+                        trace_upd(
+                            "┊ ├k={} *** LB NO TD FP UPD: (from={}, "
+                            "tmp={}) --{}--> "
+                            "(to={}, best={}) --> update => {}, LB={}, "
+                            "LB_AT_DEST={}, "
+                            "DEST={}\n",
+                            k, loc{tt_, l_idx}, to_unix(tmp_[to_idx(l_idx)][v]),
+                            duration, loc{tt_, location_idx_t{target}},
+                            best_[target][target_v], fp_target_time,
+                            get_lb(target),
+                            to_unix(
+                                clamp(fp_target_time + dir(get_lb(target)))),
+                            to_unix(time_at_dest_[k]));
+                        continue;
+                      }
+                      if (!within_bounds(k, target, fp_target_time, target_v)) {
+                        continue;
+                      }
+
                       trace_upd(
-                          "┊ ├k={} *** LB NO TD FP UPD: (from={}, "
-                          "tmp={}) --{}--> "
-                          "(to={}, best={}) --> update => {}, LB={}, "
-                          "LB_AT_DEST={}, "
-                          "DEST={}\n",
+                          "┊ ├k={}   td footpath: ({}, tmp={}) --{}--> "
+                          "({}, best={}) "
+                          "--> "
+                          "update => {}, v={}->{}, stay={}\n",
                           k, loc{tt_, l_idx}, to_unix(tmp_[to_idx(l_idx)][v]),
                           duration, loc{tt_, location_idx_t{target}},
-                          best_[target][target_v], fp_target_time,
-                          get_lb(target),
-                          to_unix(clamp(fp_target_time + dir(get_lb(target)))),
+                          to_unix(best_[target][target_v]),
+                          to_unix(fp_target_time), v, target_v, stay);
+
+                      ++stats_.n_earliest_arrival_updated_by_footpath_;
+                      round_times_[k][target][target_v] = fp_target_time;
+                      best_[target][target_v] = fp_target_time;
+                      state_.station_mark_.set(target, true);
+                      if (target_v == Vias && is_dest_[target]) {
+                        update_time_at_dest(k, fp_target_time);
+                      }
+                    } else {
+                      trace(
+                          "┊ ├k={}   NO TD FP UPDATE: {} [best={}] "
+                          "--{}--> {} "
+                          "[best={}, time_at_dest={}]\n",
+                          k, loc{tt_, l_idx}, best_[to_idx(l_idx)][v], duration,
+                          loc{tt_, location_idx_t{target}}, best_[target][v],
                           to_unix(time_at_dest_[k]));
-                      continue;
                     }
-                    if (!within_bounds(k, target, fp_target_time, target_v)) {
-                      continue;
-                    }
-
-                    trace_upd(
-                        "┊ ├k={}   td footpath: ({}, tmp={}) --{}--> "
-                        "({}, best={}) "
-                        "--> "
-                        "update => {}, v={}->{}, stay={}\n",
-                        k, loc{tt_, l_idx}, to_unix(tmp_[to_idx(l_idx)][v]),
-                        duration, loc{tt_, location_idx_t{target}},
-                        to_unix(best_[target][target_v]),
-                        to_unix(fp_target_time), v, target_v, stay);
-
-                    ++stats_.n_earliest_arrival_updated_by_footpath_;
-                    round_times_[k][target][target_v] = fp_target_time;
-                    best_[target][target_v] = fp_target_time;
-                    state_.station_mark_.set(target, true);
-                    if (target_v == Vias && is_dest_[target]) {
-                      update_time_at_dest(k, fp_target_time);
-                    }
-                  } else {
-                    trace(
-                        "┊ ├k={}   NO TD FP UPDATE: {} [best={}] "
-                        "--{}--> {} "
-                        "[best={}, time_at_dest={}]\n",
-                        k, loc{tt_, l_idx}, best_[to_idx(l_idx)][v], duration,
-                        loc{tt_, location_idx_t{target}}, best_[target][v],
-                        to_unix(time_at_dest_[k]));
                   }
                 }
-              }
 
-              return utl::cflow::kContinue;
-            });
+                return utl::cflow::kContinue;
+              });
+        };
+        relax(tmp_time, false);
+        if (nominal != tmp_time) {
+          relax(nominal, true);
+        }
       }
     });
   }
@@ -862,8 +915,9 @@ private:
         // Case 1: l is last via -> add stay
         if constexpr (Vias != 0U) {
           constexpr auto v = Vias - 1U;
-          if (tmp_[i][v] != kInvalid && is_via_[v][i]) {
-            auto const end_time = clamp(tmp_[i][v]  //
+          auto const nominal = nominal_arrival(i, v);
+          if (nominal != kInvalid && is_via_[v][i]) {
+            auto const end_time = clamp(nominal  //
                                         + dir(via_stops_[v].stay_.count())  //
                                         + dir(dist_to_end_[i]));
 
@@ -877,6 +931,7 @@ private:
                 to_unix(best_[kIntermodalTarget][Vias]), to_unix(end_time));
 
             if (is_better_loose(end_time, time_at_dest_[k])) {
+              record_dest_time(k, kIntermodalTarget, end_time);
               round_times_[k][kIntermodalTarget][Vias] = end_time;
               best_[kIntermodalTarget][Vias] = end_time;
               update_time_at_dest(k, end_time);
@@ -888,7 +943,7 @@ private:
         }
 
         // Case 2: l is no via -> don't add stay
-        auto const tmp_time = tmp_[i][Vias];
+        auto const tmp_time = nominal_arrival(i, Vias);
         if (tmp_time == kInvalid) {
           trace_upd("┊ ├k={}, loc={} NOT REACHED\n", k, loc{tt_, l});
           return;
@@ -904,6 +959,7 @@ private:
             to_unix(best_[kIntermodalTarget][Vias]), to_unix(end_time));
 
         if (is_better_loose(end_time, time_at_dest_[k])) {
+          record_dest_time(k, kIntermodalTarget, end_time);
           round_times_[k][kIntermodalTarget][Vias] = end_time;
           best_[kIntermodalTarget][Vias] = end_time;
           update_time_at_dest(k, end_time);
@@ -916,7 +972,7 @@ private:
       if (auto const it = td_dist_to_end_.find(l); it != end(td_dist_to_end_)) {
         [[unlikely]];
 
-        auto const fp_start_time = tmp_[i][Vias];
+        auto const fp_start_time = nominal_arrival(i, Vias);
         if (fp_start_time == kInvalid) {
           return;
         }
@@ -928,6 +984,7 @@ private:
 
           if (is_better_loose(end_time, time_at_dest_[k]) &&
               is_better(end_time, best_[kIntermodalTarget][Vias])) {
+            record_dest_time(k, kIntermodalTarget, end_time);
             round_times_[k][kIntermodalTarget][Vias] = end_time;
             best_[kIntermodalTarget][Vias] = end_time;
             update_time_at_dest(k, end_time);
@@ -1005,8 +1062,10 @@ private:
           }
         }
 
-        auto const by_transport = rt_time_at_stop(
-            rt_t, stop_idx, kFwd ? event_type::kArr : event_type::kDep);
+        constexpr auto kExit = kFwd ? event_type::kArr : event_type::kDep;
+        auto const by_transport = rt_time_at_stop(rt_t, stop_idx, kExit);
+        auto const transfer_time =
+            clamp(by_transport + dir(rt_margin(rt_t, stop_idx, kExit)));
         for (auto j = 0U; j != Vias + 1; ++j) {
           auto const v = Vias - j;
           if (et[v] && stp.can_finish<SearchDir>(wheelchair<WithFilters>())) {
@@ -1030,7 +1089,11 @@ private:
                   loc{tt_, stp.location_idx()});
 
               ++stats_.n_earliest_arrival_updated_by_route_;
-              tmp_[l_idx][v] = get_best(by_transport, tmp_[l_idx][v]);
+              tmp_[l_idx][v] = get_best(transfer_time, tmp_[l_idx][v]);
+              if (by_transport != transfer_time) {
+                tmp_nominal_[l_idx][v] =
+                    get_best(by_transport, tmp_nominal_[l_idx][v]);
+              }
               state_.station_mark_.set(l_idx, true);
               if (is_better(by_transport, current_best)) {
                 current_best = by_transport;
@@ -1050,11 +1113,14 @@ private:
         continue;
       }
 
-      auto const by_transport = rt_time_at_stop(
-          rt_t, stop_idx, kFwd ? event_type::kDep : event_type::kArr);
+      constexpr auto kEntry = kFwd ? event_type::kDep : event_type::kArr;
+      auto const by_transport = rt_time_at_stop(rt_t, stop_idx, kEntry);
+      auto const board_time =
+          by_transport - (k == 1U ? 0 : dir(rt_margin(rt_t, stop_idx, kEntry)));
       for (auto v = 0U; v != Vias + 1; ++v) {
         auto const prev_round_time = round_times_[k - 1][l_idx][v];
-        if (is_better_or_eq(prev_round_time, by_transport)) {
+        if (prev_round_time != kInvalid &&
+            is_better_or_eq(prev_round_time, board_time)) {
           et[v] = true;
         }
       }
@@ -1364,6 +1430,48 @@ private:
                     rtt_->event_time(rt_t, stop_idx, ev_type));
   }
 
+  int rt_margin(rt_transport_idx_t const rt_t,
+                stop_idx_t const stop_idx,
+                event_type const ev_type) const {
+    return transfer_time_settings_.use_uncertainty(ev_type)
+               ? uncertainty_margin(rtt_->uncertainty(rt_t, stop_idx, ev_type))
+                     .count()
+               : 0;
+  }
+
+  delta_t nominal_arrival(std::size_t const l, unsigned const v) const {
+    return tmp_nominal_.empty() ? tmp_[l][v]
+                                : get_best(tmp_[l][v], tmp_nominal_[l][v]);
+  }
+
+  void record_dest_time(unsigned const k,
+                        std::size_t const l,
+                        delta_t const time) {
+    if (!nominal_dest_times_.empty() &&
+        is_better_loose(time, time_at_dest_[k])) {
+      auto& times = nominal_dest_times_[k];
+      auto const [it, inserted] = times.try_emplace(location_idx_t{l}, time);
+      if (!inserted) {
+        it->second = get_best(it->second, time);
+      }
+      update_time_at_dest(k, time);
+    }
+  }
+
+  void record_footpath_dest(unsigned const k,
+                            std::size_t const target,
+                            delta_t const time) {
+    if (tmp_nominal_.empty()) {
+      return;
+    }
+    if constexpr (SearchMode == search_mode::kOneToAll) {
+      auto& arrival = state_.one_to_all_arrivals_[k][target];
+      arrival = get_best(arrival, time);
+    } else if (is_dest_[target]) {
+      record_dest_time(k, target, time);
+    }
+  }
+
   delta_t to_delta(day_idx_t const day, std::int16_t const mam) {
     return clamp((as_int(day) - as_int(base_)) * 1440 + mam);
   }
@@ -1394,6 +1502,9 @@ private:
   raptor_state& state_;
   bitvec end_reachable_;
   std::span<std::array<delta_t, Vias + 1>> tmp_;
+  // Endpoint times exclude the margins carried by transfer labels.
+  std::vector<std::array<delta_t, Vias + 1>> tmp_nominal_;
+  std::vector<hash_map<location_idx_t, delta_t>> nominal_dest_times_;
   std::span<std::array<delta_t, Vias + 1>> best_;
   flat_matrix_view<std::array<delta_t, Vias + 1>> round_times_;
   bitvec const& is_dest_;

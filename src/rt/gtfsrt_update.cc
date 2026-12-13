@@ -119,7 +119,8 @@ delay_propagation update_delay(timetable const& tt,
                                event_type const ev_type,
                                i32_minutes const delay,
                                std::optional<unixtime_t> const min,
-                               rt_data_state const state) {
+                               rt_data_state const state,
+                               std::int32_t const uncertainty = 0) {
   auto const static_time =
       r.is_scheduled() ? tt.event_time(r.t_, stop_idx, ev_type) : min.value();
   auto const new_time = static_time + delay;
@@ -128,7 +129,8 @@ delay_propagation update_delay(timetable const& tt,
   if (rtt.update_time(r.rt_, stop_idx, ev_type, lower_bounded_new_time,
                       lower_bounded_new_time != new_time
                           ? rt_data_state::kInconsistent
-                          : state)) {
+                          : state,
+                      uncertainty)) {
     rtt.dispatch_delay(r, stop_idx, ev_type,
                        lower_bounded_new_time - static_time);
   }
@@ -146,25 +148,25 @@ delay_propagation update_event(timetable const& tt,
     return update_delay(tt, rtt, r, stop_idx, ev_type,
                         std::chrono::duration_cast<unixtime_t::duration>(
                             std::chrono::seconds{ev.delay()}),
-                        pred_time, rt_data_state::kPredicted);
-  } else /* if (ev.has_time()) */ {
-    auto const new_time =
-        unixtime_t{std::chrono::duration_cast<unixtime_t::duration>(
-            std::chrono::seconds{ev.time()})};
-    auto const static_time =
-        r.is_scheduled() ? tt.event_time(r.t_, stop_idx, ev_type) : new_time;
-    auto const lower_bounded_new_time =
-        pred_time.has_value() ? std::max(*pred_time, new_time) : new_time;
-    if (rtt.update_time(r.rt_, stop_idx, ev_type, lower_bounded_new_time,
-                        lower_bounded_new_time != new_time
-                            ? rt_data_state::kInconsistent
-                            : rt_data_state::kPredicted)) {
-      rtt.dispatch_delay(r, stop_idx, ev_type,
-                         lower_bounded_new_time - static_time);
-    }
-    auto const t = rtt.unix_event_time(r.rt_, stop_idx, ev_type);
-    return {t, t - static_time};
+                        pred_time, rt_data_state::kPredicted, ev.uncertainty());
   }
+  auto const new_time =
+      unixtime_t{std::chrono::duration_cast<unixtime_t::duration>(
+          std::chrono::seconds{ev.time()})};
+  auto const static_time =
+      r.is_scheduled() ? tt.event_time(r.t_, stop_idx, ev_type) : new_time;
+  auto const lower_bounded_new_time =
+      pred_time.has_value() ? std::max(*pred_time, new_time) : new_time;
+  if (rtt.update_time(r.rt_, stop_idx, ev_type, lower_bounded_new_time,
+                      lower_bounded_new_time != new_time
+                          ? rt_data_state::kInconsistent
+                          : rt_data_state::kPredicted,
+                      ev.uncertainty())) {
+    rtt.dispatch_delay(r, stop_idx, ev_type,
+                       lower_bounded_new_time - static_time);
+  }
+  auto const t = rtt.unix_event_time(r.rt_, stop_idx, ev_type);
+  return {t, t - static_time};
 }
 
 void reset_to_schedule(timetable const& tt,

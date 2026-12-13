@@ -345,8 +345,13 @@ void reconstruct_journey_with_vias(timetable const& tt,
           continue;
         }
 
-        auto const event_time = unix_to_delta(
-            base, stp.time(kFwd ? event_type::kDep : event_type::kArr));
+        constexpr auto kEntry = kFwd ? event_type::kDep : event_type::kArr;
+        auto const event_time = unix_to_delta(base, stp.time(kEntry));
+        auto const margin =
+            k > 1U && q.transfer_time_settings_.use_uncertainty(kEntry)
+                ? uncertainty_margin(stp.uncertainty(kEntry))
+                : i32_minutes{0};
+        auto const board_time = event_time - dir(margin.count());
 
         for (auto s = via_offset_t{0U}; s <= n_vias; ++s) {
           if (finish_state[s] != v) {
@@ -355,7 +360,8 @@ void reconstruct_journey_with_vias(timetable const& tt,
 
           auto const round_time =
               round_times[k - 1][to_idx(label_location(fr, stop_idx))][s];
-          if (is_better_or_eq(round_time, event_time) ||
+          if ((round_time != kInvalidDelta<SearchDir> &&
+               is_better_or_eq(round_time, board_time)) ||
               // special case: first stop with meta stations
               (k == 1 &&
                q.start_match_mode_ == location_match_mode::kEquivalent &&
@@ -492,11 +498,19 @@ void reconstruct_journey_with_vias(timetable const& tt,
           if (label_location(fr, stop_idx) != l ||  //
               (kFwd && (i == 0U || !stp.out_allowed(is_wheelchair))) ||
               (!kFwd && (i == location_seq.size() - 1 ||
-                         !stp.in_allowed(is_wheelchair))) ||
-              // Allow earlier arrivals, e.g. if path was blocked
-              !is_better_or_eq(
-                  fr[stop_idx].time(kFwd ? event_type::kArr : event_type::kDep),
-                  delta_to_unix(base, time))) {
+                         !stp.in_allowed(is_wheelchair)))) {
+            continue;
+          }
+          constexpr auto kExit = kFwd ? event_type::kArr : event_type::kDep;
+          auto const finish = fr[stop_idx];
+          auto const margin =
+              k != j.transfers_ + 1U &&
+                      q.transfer_time_settings_.use_uncertainty(kExit)
+                  ? uncertainty_margin(finish.uncertainty(kExit))
+                  : i32_minutes{0};
+          if (!is_better_or_eq(
+                  unix_to_delta(base, finish.time(kExit)) + dir(margin.count()),
+                  time)) {
             continue;
           }
 
@@ -672,12 +686,11 @@ void reconstruct_journey_with_vias(timetable const& tt,
     return std::nullopt;
   };
 
-  auto const find_dest_leg = [&](unsigned const k, location_idx_t const l,
-                                 offset const dest_offset,
-                                 bool const td_footpath)
+  auto const find_dest_leg =
+      [&](unsigned const k, location_idx_t const l, delta_t const curr_time,
+          offset const dest_offset, bool const td_footpath)
       -> std::optional<std::pair<journey::leg, journey::leg>> {
     auto ret = std::optional<std::pair<journey::leg, journey::leg>>{};
-    auto const curr_time = round_times[k][to_idx(l)][v];
     auto const try_dest = [&](location_idx_t const eq) {
       if (ret.has_value()) {
         return;
@@ -703,7 +716,11 @@ void reconstruct_journey_with_vias(timetable const& tt,
   auto const get_legs =
       [&](unsigned const k,
           location_idx_t const l) -> std::pair<journey::leg, journey::leg> {
-    auto const curr_time = round_times[k][to_idx(l)][v];
+    auto const is_last_leg = k == j.transfers_ + 1U;
+    auto const curr_time =
+        is_last_leg && has_transfer_uncertainty(rtt, q.transfer_time_settings_)
+            ? unix_to_delta(base, j.dest_time_)
+            : round_times[k][to_idx(l)][v];
     trace_reconstruct("get_legs: k={}, v={}, l={}, curr_time={}\n", k, v,
                       loc{tt, l}, delta_to_unix(base, curr_time));
 
@@ -711,7 +728,7 @@ void reconstruct_journey_with_vias(timetable const& tt,
         k == j.transfers_ + 1U) {
       trace_reconstruct("  CHECKING INTERMODAL DEST\n");
       for (auto const& dest_offset : q.destination_) {
-        auto const ret = find_dest_leg(k, l, dest_offset, false);
+        auto const ret = find_dest_leg(k, l, curr_time, dest_offset, false);
         if (ret.has_value()) {
           return std::move(*ret);
         }
@@ -722,7 +739,8 @@ void reconstruct_journey_with_vias(timetable const& tt,
         auto const fp = get_td_duration<flip(SearchDir)>(td, t);
         if (fp.has_value()) {
           auto const [d, td_fp] = *fp;
-          auto ret = find_dest_leg(k, l, {from, d, td_fp.mode()}, true);
+          auto ret =
+              find_dest_leg(k, l, curr_time, {from, d, td_fp.mode()}, true);
           if (ret.has_value()) {
             auto& o = ret->first;
             o.uses_ = offset{from, td_fp.duration(), td_fp.mode()};
@@ -772,7 +790,6 @@ void reconstruct_journey_with_vias(timetable const& tt,
 
     trace_reconstruct("CHECKING TRANSFER AT {}\n", loc{tt, l});
     auto const transfer_time = get_transfer_time(tt, rtt, l);
-    auto const is_last_leg = k == j.transfers_ + 1U;
     if (is_last_leg || transfer_time != kNoTransferAllowed) {
       auto transfer_at_same_stop =
           is_last_leg
