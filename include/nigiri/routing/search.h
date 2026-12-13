@@ -2,7 +2,6 @@
 
 #include "fmt/format.h"
 
-#include "utl/enumerate.h"
 #include "utl/equal_ranges_linear.h"
 #include "utl/erase_if.h"
 #include "utl/timing.h"
@@ -10,13 +9,11 @@
 
 #include "nigiri/get_otel_tracer.h"
 #include "nigiri/logging.h"
-#include "nigiri/routing/dijkstra.h"
 #include "nigiri/routing/direct.h"
 #include "nigiri/routing/get_fastest_direct.h"
 #include "nigiri/routing/interval_estimate.h"
 #include "nigiri/routing/journey.h"
 #include "nigiri/routing/limits.h"
-#include "nigiri/routing/mc_context.h"
 #include "nigiri/routing/pareto_set.h"
 #include "nigiri/routing/query.h"
 #include "nigiri/routing/raptor/debug.h"
@@ -35,10 +32,6 @@ struct search_state {
   search_state& operator=(search_state&&) = default;
   ~search_state() = default;
 
-  std::vector<std::uint16_t> travel_time_lower_bound_;
-  bitvec is_destination_;
-  std::array<bitvec, kMaxVias> is_via_;
-  std::vector<std::uint16_t> dist_to_dest_;
   std::vector<start> starts_;
   pareto_set<journey> results_;
 };
@@ -46,7 +39,7 @@ struct search_state {
 struct search_stats {
   std::map<std::string, std::uint64_t> to_map() const {
     return {
-        {"lb_time", lb_time_},
+        {"setup_time", setup_time_},
         {"fastest_direct", fastest_direct_},
         {"interval_extensions", interval_extensions_},
         {"execute_time", execute_time_.count()},
@@ -59,7 +52,7 @@ struct search_stats {
     };
   }
 
-  std::uint64_t lb_time_{0ULL};
+  std::uint64_t setup_time_{0ULL};
   std::uint64_t fastest_direct_{0ULL};
   std::uint64_t interval_extensions_{0ULL};
   std::chrono::milliseconds execute_time_{0LL};
@@ -82,66 +75,18 @@ struct search {
   static constexpr auto const kFwd = (SearchDir == direction::kForward);
   static constexpr auto const kBwd = (SearchDir == direction::kBackward);
 
-  Algo init(clasz_mask_t const allowed_claszes, algo_state_t& algo_state) {
+  Algo init(algo_state_t& algo_state) {
     auto span = get_otel_tracer()->StartSpan("search::init");
     auto scope = opentelemetry::trace::Scope{span};
 
     stats_.fastest_direct_ =
         static_cast<std::uint64_t>(fastest_direct_.count());
 
-    collect_destinations(tt_, rtt_, q_.destination_, q_.dest_match_mode_,
-                         state_.is_destination_, state_.dist_to_dest_);
-
-    for (auto const [i, via] : utl::enumerate(q_.via_stops_)) {
-      collect_via_destinations(tt_, rtt_, via.location_, state_.is_via_[i]);
-    }
-
-    if constexpr (Algo::kUseLowerBounds) {
-      auto lb_span = get_otel_tracer()->StartSpan("lower bounds");
-      auto lb_scope = opentelemetry::trace::Scope{lb_span};
-      UTL_START_TIMING(lb);
-      dijkstra(tt_, rtt_, q_, SearchDir, state_.travel_time_lower_bound_);
-      UTL_STOP_TIMING(lb);
-      stats_.lb_time_ = static_cast<std::uint64_t>(UTL_TIMING_MS(lb));
-
-#if defined(NIGIRI_TRACING)
-      for (auto const& o : q_.start_) {
-        trace_upd("start {}: {}\n", loc{tt_, o.target()}, o.duration());
-      }
-      for (auto const& o : q_.destination_) {
-        trace_upd("dest {}: {}\n", loc{tt_, o.target()}, o.duration());
-      }
-      for (auto const [l, lb] :
-           utl::enumerate(state_.travel_time_lower_bound_)) {
-        if (lb != std::numeric_limits<std::decay_t<decltype(lb)>>::max()) {
-          trace_upd("lb {}: {}\n", loc{tt_, location_idx_t{l}}, lb);
-        }
-      }
-#endif
-    }
-
-    return Algo{
-        tt_,
-        rtt_,
-        algo_state,
-        state_.is_destination_,
-        state_.is_via_,
-        state_.dist_to_dest_,
-        q_.td_dest_,
-        state_.travel_time_lower_bound_,
-        q_.via_stops_,
-        day_idx_t{
-            std::chrono::duration_cast<date::days>(
-                std::chrono::round<std::chrono::days>(
-                    search_interval_.from_ +
-                    ((search_interval_.to_ - search_interval_.from_) / 2)) -
-                tt_.internal_interval().from_)
-                .count()},
-        allowed_claszes,
-        required_filters(q_),
-        q_.transfer_time_settings_,
-        q_.prf_idx_,
-        mc_context{.avoided_ = q_.avoided_claszes_}};
+    UTL_START_TIMING(setup);
+    auto algo = Algo{tt_, rtt_, algo_state, q_};
+    UTL_STOP_TIMING(setup);
+    stats_.setup_time_ = static_cast<std::uint64_t>(UTL_TIMING_MS(setup));
+    return algo;
   }
 
   search(timetable const& tt,
@@ -163,7 +108,7 @@ struct search {
               return interval<unixtime_t>{start_time, start_time};
             })},
         fastest_direct_{get_fastest_direct(tt_, q_, SearchDir)},
-        algo_{init(q_.allowed_claszes_, algo_state)},
+        algo_{init(algo_state)},
         timeout_(timeout) {
     if constexpr (requires { algo_.set_td_start(q_.td_start_); }) {
       algo_.set_td_start(q_.td_start_);

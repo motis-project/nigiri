@@ -16,6 +16,7 @@
 
 #include "nigiri/common/delta_t.h"
 #include "nigiri/routing/clasz_mask.h"
+#include "nigiri/routing/destinations.h"
 #include "nigiri/routing/filter_mask.h"
 #include "nigiri/routing/journey.h"
 #include "nigiri/routing/limits.h"
@@ -202,6 +203,7 @@ struct mcraptor_state {
     return *this;
   }
 
+  std::array<destinations, 2U> dest_;
   bag_layer bag_;  // all rounds of a start time
   std::vector<mc_breadcrumb> breadcrumbs_;
   bitvec station_mark_;
@@ -226,22 +228,10 @@ struct basic_mcraptor {
   static constexpr auto const kDepEv =
       kFwd ? event_type::kDep : event_type::kArr;
 
-  basic_mcraptor(
-      timetable const&,
-      rt_timetable const*,
-      state_t&,
-      bitvec& is_dest,
-      std::array<bitvec, kMaxVias>& is_via,
-      std::vector<std::uint16_t>& dist_to_dest,
-      hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest,
-      std::vector<std::uint16_t>& lb,
-      std::vector<via_stop> const& via_stops,
-      day_idx_t base,
-      clasz_mask_t allowed_claszes,
-      filter_mask_t required_filters,
-      transfer_time_settings const&,
-      profile_idx_t prf_idx,
-      mc_context const& = {});
+  basic_mcraptor(timetable const&,
+                 rt_timetable const*,
+                 state_t&,
+                 query const& q);
 
   algo_stats_t get_stats() const { return stats_; }
 
@@ -404,11 +394,12 @@ private:
   rt_timetable const* rtt_{nullptr};
 
   state_t& state_;
-  bitvec const& is_dest_;
-  std::vector<std::uint16_t> const& dist_to_end_;
-  hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_end_;
+  destinations& dest_;
+  bitvec const& is_dest_{dest_.is_dest_};
+  std::vector<std::uint16_t> const& dist_to_end_{dest_.dist_to_dest_};
+  td_offsets_t const& td_dist_to_end_{dest_.td_dist_to_dest_};
   mc_start start_;
-  std::vector<std::uint16_t> const& lb_;
+  std::vector<std::uint16_t> const& lb_{dest_.lb_};
   delta_t worst_at_dest_;
   std::vector<dest_entry> dest_bag_;
   delta_t cur_dep_{};

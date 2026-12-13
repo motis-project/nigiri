@@ -83,28 +83,8 @@ raptor_state one_to_all(timetable const& tt,
 
   auto state = raptor_state{};
 
-  auto is_dest = bitvec{rtt == nullptr ? tt.n_locations() : rtt->n_locations()};
-  auto is_via = std::array<bitvec, kMaxVias>{};
-  auto dist_to_dest = std::vector<std::uint16_t>{};
-  auto lb = std::vector<std::uint16_t>(
-      rtt == nullptr ? tt.n_locations() : rtt->n_locations(), 0U);
-  auto const base = make_base(tt, start_time);
-
-  auto r = raptor<SearchDir, Rt, kVias, search_mode::kOneToAll>{
-      tt,
-      rtt,
-      state,
-      is_dest,
-      is_via,
-      dist_to_dest,
-      q.td_dest_,
-      lb,
-      q.via_stops_,
-      base,
-      q.allowed_claszes_,
-      required_filters(q),
-      q.transfer_time_settings_,
-      q.prf_idx_};
+  auto r =
+      raptor<SearchDir, Rt, kVias, search_mode::kOneToAll>{tt, rtt, state, q};
 
   auto const worst_time_at_dest =
       start_time +
