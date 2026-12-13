@@ -280,9 +280,8 @@ routing::routing_result restricted_range_search(timetable const& tt,
   auto& res = ss.results_;
   auto const anchors = routing::anchors_of(res);
   utl::erase_if(res.els_, [&](journey const& j) {
-    return routing::outside_restriction<SearchDir>(
-        anchors, j.start_time_, j.dest_time_,
-        static_cast<unsigned>(j.transfers_) + 1U);
+    return routing::outside_restriction<SearchDir>(anchors,
+                                                   routing::triple_of(j));
   });
   return r;
 }
@@ -318,11 +317,10 @@ restricted_diff compare_restricted(result_set const& bm,
             (is_ontrip || (window.contains(j.start_time_) &&
                            utl::any_of(
                                anchors,
-                               [&](routing::anchor const& y) {
-                                 return !is_better(y.anchored_,
-                                                   j.start_time_) &&
-                                        y.trips_ <= j.transfers_ + 1U &&
-                                        !is_better(edge, y.found_);
+                               [&](routing::triple const& y) {
+                                 return !is_better(y.dep_, j.start_time_) &&
+                                        y.trips_ <= j.trips() &&
+                                        !is_better(edge, y.arr_);
                                })));
         if (is_decidable) {
           v.push_back(&j);

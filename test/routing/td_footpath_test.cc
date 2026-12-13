@@ -291,8 +291,7 @@ TEST(routing, td_footpath) {
   };
   EXPECT_EQ(30, walked(make_query(), direction::kForward));
 
-  auto bwd = make_query();
-  bwd.flip_dir();
+  auto bwd = make_query().flip();
   bwd.start_time_ = unixtime_t{sys_days{2024_y / June / 19}} + 10h + 40min;
   EXPECT_EQ(30, walked(bwd, direction::kBackward));
   raptor_search(tt, &rtt, bwd, direction::kBackward);  // the engines agree
@@ -854,8 +853,7 @@ TEST(routing, td_footpath_bmrap_bounds) {
         .start_ = {{A, 0min, 0U}},
         .destination_ = {{C, 0min, 0U}},
         .prf_idx_ = kProfile};
-    auto bwd = fwd;
-    bwd.flip_dir();
+    auto bwd = fwd.flip();
     bwd.start_time_ = interval<unixtime_t>{day + 9h, day + 14h};
 
     auto const run = [&](routing::query q, direction const dir,

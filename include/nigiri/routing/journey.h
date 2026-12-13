@@ -124,6 +124,10 @@ struct journey {
 
   void add(leg&& l) { legs_.emplace_back(l); }
 
+  std::uint8_t trips() const {
+    return static_cast<std::uint8_t>(transfers_ + 1U);
+  }
+
   duration_t travel_time() const {
     return duration_t{std::abs((dest_time_ - start_time_).count())};
   }

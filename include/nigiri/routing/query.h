@@ -109,6 +109,7 @@ using td_offsets_t = hash_map<location_idx_t, std::vector<routing::td_offset>>;
 
 struct query {
   void flip_dir();
+  query flip() const;  // a copy for the other direction
   query& sanitize(timetable const&);
   bool operator==(query const& o) const;
 

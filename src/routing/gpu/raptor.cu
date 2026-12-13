@@ -405,7 +405,7 @@ __global__ void fill_bounds_kernel(std::uint64_t const* const round_times,
 }
 
 template <direction SearchDir, bool WithBounds>
-bmrap_bounds gpu_raptor<SearchDir, WithBounds>::fill_bounds(
+bounds_view gpu_raptor<SearchDir, WithBounds>::fill_bounds(
     std::size_t const n_rows, unsigned const slot) {
   auto& s = *state_.impl_;
   auto* const dst = s.bounds_dev_[slot].ptr_;

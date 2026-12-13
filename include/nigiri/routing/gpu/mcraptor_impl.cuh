@@ -642,15 +642,12 @@ struct mcraptor_impl {
     if (bounds_.empty()) {
       return false;
     }
-    // the CURRENT start time's max k limits the rounds, the row depends
-    // on the matrix (see basic_mcraptor::bound_prunes())
-    auto const max_k = cur_max_k_ < bounds_max_k_ ? cur_max_k_ : bounds_max_k_;
-    if (k > max_k) {
+    if (k > bounds_last_k_) {
       return true;
     }
-    auto const row = bounds_staggered_ ? bounds_max_k_ - k : max_k - k;
     return !is_better_or_eq(
-        t, bounds_[static_cast<std::size_t>(row) * bounds_n_locations_ +
+        t, bounds_[static_cast<std::size_t>(bounds_last_k_ - k) *
+                       bounds_n_locations_ +
                    to_idx(l)]);
   }
 
@@ -1953,12 +1950,10 @@ struct mcraptor_impl {
   delta_t start_time_;
 
   cuda::std::span<mc_start_label const> starts_;
-  // --- BM-RAPTOR (see bmrap_bounds.h) ---
+  // --- BM-RAPTOR (see bounds_view.h) ---
   cuda::std::span<delta_t const> bounds_{};
   std::uint32_t bounds_n_locations_{0U};
-  std::uint8_t bounds_max_k_{0U};
-  bool bounds_staggered_{false};  // see bmrap_bounds::staggered_
-  unsigned cur_max_k_{0U};  // this start time's max k
+  unsigned bounds_last_k_{0U};  // row last_k - k in round k
 
   device_query_view q_;
 

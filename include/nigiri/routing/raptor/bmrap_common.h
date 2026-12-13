@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <algorithm>
-#include <utility>
 #include <vector>
 
 #include "utl/helpers/algorithm.h"
@@ -15,7 +14,7 @@
 #include "nigiri/routing/journey.h"
 #include "nigiri/routing/limits.h"
 #include "nigiri/routing/pareto_set.h"
-#include "nigiri/routing/raptor/bmrap_bounds.h"
+#include "nigiri/routing/raptor/bmrap_slack.h"
 #include "nigiri/types.h"
 
 namespace nigiri::routing {
@@ -25,103 +24,87 @@ constexpr bool is_better(auto const a, auto const b) {
   return Dir == direction::kForward ? a < b : a > b;
 }
 
-// sigma_tr of the paper: the extra trips of a slacked k, clamped
-inline constexpr auto kTripSlack = 1.5;
-inline constexpr auto kTripSlackMin = 1.0;
-inline constexpr auto kTripSlackCap = 2.0;
+struct triple {
+  bool operator==(triple const&) const = default;
 
-// a journey of J_A: `anchored_` the query-side time, `found_` the other end
-struct anchor {
-  unixtime_t anchored_, found_;
+  // departs no earlier, arrives no later, with no more trips
+  template <direction SearchDir>
+  bool dominates(triple const& o) const {
+    return !is_better<SearchDir>(dep_, o.dep_) &&
+           !is_better<SearchDir>(o.arr_, arr_) && trips_ <= o.trips_;
+  }
+
+  unixtime_t dep_, arr_;
   std::uint8_t trips_;
 };
 
-// the anchors of a multicriteria result set: its 2-criteria front
-inline std::vector<anchor> anchors_of(pareto_set<journey> const& res) {
-  auto anchors = std::vector<anchor>{};
+inline triple triple_of(journey const& j) {
+  return {j.start_time_, j.dest_time_, j.trips()};
+}
+
+// The anchors of a multicriteria result set: its bi-criteria front
+inline std::vector<triple> anchors_of(pareto_set<journey> const& res) {
+  auto anchors = std::vector<triple>{};
   for (auto const& j : res) {
     if (utl::none_of(res, [&](journey const& o) {
           return o.dominates_without_mc_criteria(j) &&
                  !j.dominates_without_mc_criteria(o);
         })) {
-      anchors.push_back({j.start_time_, j.dest_time_,
-                         static_cast<std::uint8_t>(j.transfers_ + 1U)});
+      anchors.push_back(triple_of(j));
     }
   }
   return anchors;
 }
 
-// Latest arrival of a journey with A(J) = a. The single definition for bounds
-// and restriction, which must agree.
-inline unixtime_t anchor_deadline(anchor const& a) {
-  // relax the magnitude (negative backward)
-  auto const signed_travel = (a.found_ - a.anchored_).count();
-  auto const sign = signed_travel < 0 ? -1 : 1;
+// Latest arrival of a journey J with anchor A(J) = a
+inline unixtime_t slacked_arr(triple const& a) {
+  auto const signed_travel = (a.arr_ - a.dep_).count();
+  auto const sign = signed_travel < 0 ? -1 /* bwd search */ : 1;
   auto const relaxed =
       std::llround(relax_arr(static_cast<double>(std::abs(signed_travel))));
-  return a.anchored_ + i32_minutes{static_cast<std::int32_t>(sign * relaxed)};
+  return a.dep_ + i32_minutes{static_cast<std::int32_t>(sign * relaxed)};
 }
 
-// floor(sigma_tr * |J|), clamped to `max`
-inline std::uint8_t slacked_k(std::uint8_t const trips,
-                              std::uint8_t const max) {
-  auto const extra =
-      std::clamp(trips * (kTripSlack - 1.0), kTripSlackMin, kTripSlackCap);
-  return static_cast<std::uint8_t>(
-      std::clamp<double>(std::floor(trips + extra), trips, max));
-}
-
-// A(J): of the anchors available at `anchored` (anchored no earlier) with at
-// most `trips` trips, the earliest arriving, ties by fewest trips. On the
-// (arrival, trips) front this is the paper's "most trips <= |J|"; on the
-// available slice of the (dep, arr, trips) set that one can arrive later.
+// The earliest arriving anchor with:
+//   * less transfers   a.trips <= trips
+//   * later departure    a.dep >= dep
+// using #transfers as tiebreaker
 template <direction SearchDir>
-anchor const* anchor_of(std::vector<anchor> const& anchors,
-                        unixtime_t const anchored,
+triple const* anchor_of(std::vector<triple> const& anchors,
+                        unixtime_t const dep,
                         unsigned const trips) {
-  anchor const* best = nullptr;
+  triple const* best = nullptr;
   for (auto const& a : anchors) {
-    if (is_better<SearchDir>(a.anchored_, anchored) || a.trips_ > trips) {
+    if (is_better<SearchDir>(a.dep_, dep) || a.trips_ > trips) {
       continue;
     }
-    if (best == nullptr || is_better<SearchDir>(a.found_, best->found_) ||
-        (a.found_ == best->found_ && a.trips_ < best->trips_)) {
+    if (best == nullptr || is_better<SearchDir>(a.arr_, best->arr_) ||
+        (a.arr_ == best->arr_ && a.trips_ < best->trips_)) {
       best = &a;
     }
   }
   return best;
 }
 
-// J_R: an anchor, or within the slacked k and deadline of one of J_A(J) =
-// the anchors on the front of the search from J's departure (each its own A
-// for its trips: what that search finds) arriving no later than A(J)
+// J is not part of the restricted Pareto set: There's no anchor A(J) for which
+// arrival time and transfers of J are within the slack.
 template <direction SearchDir>
-bool outside_restriction(std::vector<anchor> const& anchors,
-                         unixtime_t const anchored,
-                         unixtime_t const found,
-                         unsigned const trips) {
-  if (utl::any_of(anchors, [&](anchor const& a) {
-        return a.trips_ == trips && a.anchored_ == anchored &&
-               a.found_ == found;
-      })) {
+bool outside_restriction(std::vector<triple> const& anchors, triple const& j) {
+  if (utl::find(anchors, j) != end(anchors)) {
     return false;
   }
-  auto const* const a = anchor_of<SearchDir>(anchors, anchored, trips);
-  return a == nullptr || utl::none_of(anchors, [&](anchor const& o) {
-           // Condition (2')
-           auto const in_anchors_of_j =
-               anchor_of<SearchDir>(anchors, anchored, o.trips_) == &o &&
-               !is_better<SearchDir>(a->found_, o.found_);
+  auto const* const a = anchor_of<SearchDir>(anchors, j.dep_, j.trips_);
+  return a == nullptr || utl::none_of(anchors, [&](triple const& o) {
+           auto const is_o_in_anchors_of_j =
+               anchor_of<SearchDir>(anchors, j.dep_, o.trips_) == &o &&
+               !is_better<SearchDir>(a->arr_, o.arr_);
 
-           // Condition (3)
            auto const is_part_of_restricted_pareto_set =
-               trips <= slacked_k(o.trips_, std::uint8_t{kMaxTransfers + 1U}) &&
-               !is_better<SearchDir>(anchor_deadline(o), found);
+               j.trips_ <=
+                   slacked_k(o.trips_, std::uint8_t{kMaxTransfers + 1U}) &&
+               !is_better<SearchDir>(slacked_arr(o), j.arr_);
 
-           // J^R := { J | exists J' in J^A(J):
-           //              |J| <= |J'| + sigma_tr  and
-           //              arr(J) <= arr(J') + sigma_arr }
-           return in_anchors_of_j && is_part_of_restricted_pareto_set;
+           return is_o_in_anchors_of_j && is_part_of_restricted_pareto_set;
          });
 }
 
@@ -133,9 +116,15 @@ bool outside_restriction(std::vector<anchor> const& anchors,
 // found by a later step, which no longer has it - if the anchor departs at or
 // after the step (horizon + 1): the pong can move one before it, and the next
 // step starts after the step's first departure.
-using bound_run = std::pair<unixtime_t, std::uint8_t>;
+struct bound_run {
+  bool operator==(bound_run const&) const = default;
+
+  unixtime_t slacked_arr_;  // the run starts there (slacked_arr())
+  std::uint8_t max_k_;  // at most that many trips
+};
+
 template <direction SearchDir>
-std::vector<bound_run> bound_runs(std::vector<anchor> const& anchors,
+std::vector<bound_run> bound_runs(std::vector<triple> const& anchors,
                                   unixtime_t const horizon,
                                   std::uint8_t const max_k) {
   auto runs = std::vector<bound_run>{};
@@ -143,13 +132,14 @@ std::vector<bound_run> bound_runs(std::vector<anchor> const& anchors,
   for (auto const& a : anchors) {
     auto run_max_k = slacked_k(a.trips_, max_k);
     for (auto const& x : anchors) {
-      if (x.trips_ > a.trips_ && is_better<SearchDir>(x.found_, a.found_) &&
-          is_better<SearchDir>(horizon, x.anchored_)) {
+      if (x.trips_ > a.trips_ &&  //
+          is_better<SearchDir>(x.arr_, a.arr_) &&  //
+          is_better<SearchDir>(horizon, x.dep_)) {
         run_max_k =
             std::min(run_max_k, static_cast<std::uint8_t>(x.trips_ - 1U));
       }
     }
-    runs.emplace_back(anchor_deadline(a), run_max_k);
+    runs.push_back({slacked_arr(a), run_max_k});
   }
   return runs;
 }

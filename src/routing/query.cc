@@ -45,6 +45,12 @@ void sanitize_via_stops(timetable const& tt, query& q) {
   }
 }
 
+query query::flip() const {
+  auto f = *this;
+  f.flip_dir();
+  return f;
+}
+
 void query::flip_dir() {
   std::swap(start_, destination_);
   std::swap(td_start_, td_dest_);

@@ -566,13 +566,11 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
   auto const end_k = max_transfers + 2U;
 
   // BM-RAPTOR pruning (see mcraptor_impl::bound_prunes)
-  if (bounds_ != nullptr) {
-    r.bounds_ = cuda::std::span<delta_t const>{bounds_->data_, bounds_->size()};
-    r.bounds_n_locations_ = bounds_->n_locations_;
-    r.bounds_max_k_ = bounds_->max_k_;
-    r.bounds_staggered_ = bounds_->staggered_;
+  if (!bounds_.empty()) {
+    r.bounds_ = cuda::std::span<delta_t const>{bounds_.data_, bounds_.size()};
+    r.bounds_n_locations_ = bounds_.n_locations_;
+    r.bounds_last_k_ = bounds_last_k_;
   }
-  r.cur_max_k_ = end_k - 1U;  // trips allowed for this start time
   if (n_guide_targets_ != 0U) {
     r.guide_targets_ = cuda::std::span<mc_guide_target const>{
         thrust::raw_pointer_cast(s.guide_targets_.data()), n_guide_targets_};
@@ -774,8 +772,10 @@ void gpu_mcraptor<SearchDir, Criteria>::set_guide(
 }
 
 template <direction SearchDir, typename Criteria>
-void gpu_mcraptor<SearchDir, Criteria>::set_bounds(bmrap_bounds const* b) {
-  bounds_ = (b == nullptr || b->empty()) ? nullptr : b;
+void gpu_mcraptor<SearchDir, Criteria>::set_bounds(bounds_view const& b,
+                                                   unsigned const last_round) {
+  bounds_ = b;
+  bounds_last_k_ = last_round;
 }
 
 // one per gpu/criteria/<set>.cu, at global scope

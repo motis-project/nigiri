@@ -290,7 +290,7 @@ std::vector<tuple_t> restricted_reference(fixture const& f,
     return std::get<2>(a) <= std::get<2>(b) &&
            std::get<0>(a) >= std::get<0>(b) && std::get<1>(a) <= std::get<1>(b);
   };
-  auto anchors = std::vector<routing::anchor>{};
+  auto anchors = std::vector<routing::triple>{};
   for (auto const& j : js) {
     if (std::none_of(begin(js), end(js), [&](tuple_t const& o) {
           return dominates(o, j) && !dominates(j, o);
@@ -302,10 +302,11 @@ std::vector<tuple_t> restricted_reference(fixture const& f,
   }
   std::erase_if(js, [&](tuple_t const& j) {
     auto const& [dep, arr, transfers] = j;
+    auto const trips = static_cast<std::uint8_t>(transfers + 1U);
     return fwd ? routing::outside_restriction<direction::kForward>(
-                     anchors, dep, arr, transfers + 1U)
+                     anchors, {dep, arr, trips})
                : routing::outside_restriction<direction::kBackward>(
-                     anchors, arr, dep, transfers + 1U);
+                     anchors, {arr, dep, trips});
   });
   return js;
 }
@@ -667,20 +668,20 @@ TEST(bmrap, finds_departures_beyond_fastest_direct) {
 // with at most J's trips. Default slack: deadline = departure + travel +
 // clamp(travel / 2, 20 min, 180 min).
 TEST(bmrap, restriction_uses_anchors_up_to_a_of_j) {
-  using routing::anchor;
   using routing::outside_restriction;
+  using routing::triple;
   auto const at = [](int const h, int const m) {
     return unixtime_t{sys_days{2024_y / June / 19}} + std::chrono::hours{h} +
            std::chrono::minutes{m};
   };
-  auto const anchors = std::vector<anchor>{
+  auto const anchors = std::vector<triple>{
       {at(10, 30), at(11, 0), 1U},  // A(J) for J with 2 trips, deadline 11:20
       {at(10, 0), at(10, 55), 3U},  // arrives before A(J), deadline 11:23
       {at(10, 0), at(11, 10), 4U},  // arrives after A(J), deadline 11:45
   };
-  auto const outside = [&](unixtime_t const found) {
-    return outside_restriction<direction::kForward>(anchors, at(10, 0), found,
-                                                    2U);
+  auto const outside = [&](unixtime_t const arr) {
+    return outside_restriction<direction::kForward>(anchors,
+                                                    {at(10, 0), arr, 2U});
   };
   EXPECT_FALSE(outside(at(11, 20))) << "within A(J)'s deadline";
   EXPECT_FALSE(outside(at(11, 22)))
@@ -693,13 +694,13 @@ TEST(bmrap, restriction_uses_anchors_up_to_a_of_j) {
 // search from J reports, whatever the order of the anchor list (bmrapp builds
 // it incrementally, the reference from a pareto set).
 TEST(bmrap, restriction_ties_take_fewest_trips) {
-  using routing::anchor;
   using routing::outside_restriction;
+  using routing::triple;
   auto const at = [](int const h, int const m) {
     return unixtime_t{sys_days{2024_y / June / 19}} + std::chrono::hours{h} +
            std::chrono::minutes{m};
   };
-  auto anchors = std::vector<anchor>{
+  auto anchors = std::vector<triple>{
       {at(10, 0), at(11, 0), 1U},  // slacked k 2: J's 3 trips exceed it
       {at(10, 20), at(11, 0), 3U},  // slacked k 4, deadline 11:20
   };
@@ -707,12 +708,12 @@ TEST(bmrap, restriction_ties_take_fewest_trips) {
     EXPECT_EQ(1U,
               routing::anchor_of<direction::kForward>(anchors, at(9, 50), 3U)
                   ->trips_);
-    EXPECT_TRUE(outside_restriction<direction::kForward>(anchors, at(9, 50),
-                                                         at(11, 10), 3U))
+    EXPECT_TRUE(outside_restriction<direction::kForward>(
+        anchors, {at(9, 50), at(11, 10), 3U}))
         << "over A(J)'s slacked k; the 3-trip anchor ties A(J)'s arrival, so "
            "the search from 9:50 does not find it (not in J_A(J))";
-    EXPECT_FALSE(outside_restriction<direction::kForward>(anchors, at(10, 10),
-                                                          at(11, 10), 3U))
+    EXPECT_FALSE(outside_restriction<direction::kForward>(
+        anchors, {at(10, 10), at(11, 10), 3U}))
         << "departing after the 1-trip anchor, the 3-trip one is A(J)";
     std::reverse(begin(anchors), end(anchors));
   }
@@ -722,20 +723,20 @@ TEST(bmrap, restriction_ties_take_fewest_trips) {
 // own A for its trips), arriving no later than A(J): S (more trips, earlier)
 // counts, R (not on that front: S arrives earlier with fewer trips) does not.
 TEST(bmrap, restriction_uses_the_front_of_j) {
-  using routing::anchor;
   using routing::outside_restriction;
+  using routing::triple;
   auto const at = [](int const h, int const m) {
     return unixtime_t{sys_days{2024_y / June / 19}} + std::chrono::hours{h} +
            std::chrono::minutes{m};
   };
-  auto const anchors = std::vector<anchor>{
+  auto const anchors = std::vector<triple>{
       {at(10, 30), at(11, 0), 1U},  // A1 = A(J) for J's 2 trips, deadline 11:20
       {at(10, 0), at(10, 55), 3U},  // S, on the front, deadline 11:23
       {at(10, 5), at(10, 58), 4U},  // R, not on the front, deadline 11:25
   };
   auto const outside = [&](int const h, int const m) {
-    return outside_restriction<direction::kForward>(anchors, at(10, 0),
-                                                    at(h, m), 2U);
+    return outside_restriction<direction::kForward>(anchors,
+                                                    {at(10, 0), at(h, m), 2U});
   };
   EXPECT_FALSE(outside(11, 15)) << "within A1's deadline";
   EXPECT_FALSE(outside(11, 22)) << "past A1's deadline, within S's";
@@ -751,12 +752,12 @@ TEST(bmrap, restriction_uses_the_front_of_j) {
 // deadline 17:59) departs after it, and the next step (12:33) no longer covers
 // 12:32. Capped by it, the run allowed 6 trips and pruned the journey.
 TEST(bmrap, slacked_k_cap_skips_anchors_before_the_step) {
-  using routing::anchor;
+  using routing::triple;
   auto const day = unixtime_t{sys_days{2026_y / November / 24}};
   auto const at = [&](int const h, int const m) {
     return day + std::chrono::hours{h} + std::chrono::minutes{m};
   };
-  auto const anchors = std::vector<anchor>{{at(12, 32), at(15, 28), 8U},
+  auto const anchors = std::vector<triple>{{at(12, 32), at(15, 28), 8U},
                                            {at(12, 29), at(15, 28), 7U},
                                            {at(12, 29), at(16, 28), 5U},
                                            {at(13, 27), at(16, 28), 6U},

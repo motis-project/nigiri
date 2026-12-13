@@ -282,7 +282,7 @@ routing_result pong(timetable const& tt,
     // ----
     // PONG
     // ----
-    auto ping_bounds = bmrap_bounds{};
+    auto ping_bounds = bounds_view{};
     if constexpr (kPruneWithPingBounds) {
       // Has to happen before pong.reset_arrivals() wipes the shared
       // round_times the ping search just filled.

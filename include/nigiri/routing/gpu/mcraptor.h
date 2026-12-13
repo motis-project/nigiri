@@ -11,7 +11,7 @@
 #include "nigiri/routing/limits.h"
 #include "nigiri/routing/pareto_set.h"
 #include "nigiri/routing/query.h"
-#include "nigiri/routing/raptor/bmrap_bounds.h"
+#include "nigiri/routing/raptor/bounds_view.h"
 #include "nigiri/routing/raptor/mcraptor.h"
 #include "nigiri/routing/raptor/raptor_stats.h"
 #include "nigiri/routing/transfer_time_settings.h"
@@ -122,7 +122,7 @@ struct gpu_mcraptor {
 
   // bounds from gpu_raptor::fill_bounds() of this state (device memory), see
   // basic_mcraptor::set_bounds()
-  void set_bounds(bmrap_bounds const*);
+  void set_bounds(bounds_view const&, unsigned last_round);
 
 private:
   date::sys_days base() const {
@@ -147,7 +147,8 @@ private:
   std::vector<std::pair<location_idx_t, unixtime_t>> starts_;
   std::vector<mc_start_label> start_labels_;  // reused, see execute()
 
-  bmrap_bounds const* bounds_{nullptr};
+  bounds_view bounds_{};
+  unsigned bounds_last_k_{0U};
   std::uint32_t n_guide_targets_{0U};
   bool guided_{false};  // set_guide() got targets, see take_guide()
 };

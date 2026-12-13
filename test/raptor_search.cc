@@ -209,23 +209,22 @@ void expect_found_backward(timetable const& tt,
       })) {
     return;
   }
-  auto back_q = q;
-  back_q.flip_dir();
+  auto bwd_q = q.flip();
   auto done = std::vector<unixtime_t>{};
   for (auto const& j : js) {
     if (!has_ride(j) || utl::find(done, j.dest_time_) != end(done)) {
       continue;
     }
     done.push_back(j.dest_time_);
-    back_q.start_time_ = j.dest_time_;
-    auto const back = run_search<routing::mcraptor_state, Criteria>(
-        tt, rtt, back_q, flip(search_dir));
+    bwd_q.start_time_ = j.dest_time_;
+    auto const bwd = run_search<routing::mcraptor_state, Criteria>(
+        tt, rtt, bwd_q, flip(search_dir));
     for (auto const& x : js) {
       if (x.dest_time_ != j.dest_time_ || !has_ride(x)) {
         continue;
       }
       EXPECT_TRUE(utl::any_of(
-          back,
+          bwd,
           [&](routing::journey const& b) {
             return b.departure_time() >= x.departure_time() &&
                    b.arrival_time() <= x.arrival_time() &&
@@ -236,7 +235,7 @@ void expect_found_backward(timetable const& tt,
           }))
           << "journey not found backward (" << config
           << "): " << fmt::format("{}", x)
-          << ", backward:" << print_results(tt, rtt, back);
+          << ", backward:" << print_results(tt, rtt, bwd);
     }
   }
 }
@@ -338,12 +337,11 @@ pareto_set<routing::journey> expect_bmrap(
     auto const anchors = routing::anchors_of(mc);
     auto restricted = mc;
     utl::erase_if(restricted.els_, [&](routing::journey const& j) {
-      auto const trips = j.transfers_ + 1U;
       return search_dir == direction::kForward
                  ? routing::outside_restriction<direction::kForward>(
-                       anchors, j.start_time_, j.dest_time_, trips)
+                       anchors, routing::triple_of(j))
                  : routing::outside_restriction<direction::kBackward>(
-                       anchors, j.start_time_, j.dest_time_, trips);
+                       anchors, routing::triple_of(j));
     });
     EXPECT_EQ(criteria(restricted), criteria(bm)) << "bmrap (" << config << ")";
   } else {

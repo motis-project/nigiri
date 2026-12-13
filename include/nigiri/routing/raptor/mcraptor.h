@@ -23,7 +23,7 @@
 #include "nigiri/routing/mc_criteria.h"
 #include "nigiri/routing/pareto_set.h"
 #include "nigiri/routing/query.h"
-#include "nigiri/routing/raptor/bmrap_bounds.h"
+#include "nigiri/routing/raptor/bounds_view.h"
 #include "nigiri/routing/raptor/raptor_stats.h"
 #include "nigiri/routing/transfer_time_settings.h"
 #include "nigiri/routing/transfers.h"
@@ -305,8 +305,13 @@ struct basic_mcraptor {
       std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
       pareto_set<journey>& results);
 
-  // BM-RAPTOR bounds on this search's base day; nullptr: plain McRAPTOR
-  void set_bounds(bmrap_bounds const* b) { bounds_ = b; }
+  // BM-RAPTOR bounds on this search's base day (see bounds_view): row
+  // last_round - k in round k, everything past last_round; empty: plain
+  // McRAPTOR
+  void set_bounds(bounds_view const& b, unsigned const last_round) {
+    bounds_ = b;
+    bounds_last_k_ = last_round;
+  }
 
   // Guided searches (bmrap_profile.cc), as on the GPU: take_guide() copies
   // this search's labels, a search of the other direction with set_guide()
@@ -424,21 +429,18 @@ private:
   bool bound_prunes(unsigned const k,
                     std::uint32_t const l,
                     delta_t const t) const {
-    if (bounds_ == nullptr) {
+    if (bounds_.empty()) {
       return false;
     }
-    // row: see bmrap_bounds::staggered_
-    auto const max_k = std::min<unsigned>(cur_max_k_, bounds_->max_k_);
-    if (k > max_k) {
+    if (k > bounds_last_k_) {
       return true;
     }
-    auto const row = bounds_->staggered_ ? bounds_->max_k_ - k : max_k - k;
-    return !is_better_or_eq(t, bounds_->at(row, l));
+    return !is_better_or_eq(t, bounds_.at(bounds_last_k_ - k, l));
   }
 
   // bounded, bound_prunes() is the tighter cutoff
   std::uint16_t effective_lb(std::uint32_t const l_idx) const {
-    return bounds_ != nullptr || lb_.empty() ? std::uint16_t{0U} : lb_[l_idx];
+    return !bounds_.empty() || lb_.empty() ? std::uint16_t{0U} : lb_[l_idx];
   }
 
   struct dest_entry {
@@ -496,9 +498,9 @@ private:
   mc_start start_;
   std::vector<std::uint16_t> const& lb_;
   delta_t worst_at_dest_;
-  bmrap_bounds const* bounds_{nullptr};
+  bounds_view bounds_{};
+  unsigned bounds_last_k_{0U};
   std::vector<mc_guide_target> guide_targets_;  // see set_guide()
-  unsigned cur_max_k_{0U};  // trips of the current start time
   std::vector<dest_entry> dest_bag_;
   delta_t cur_dep_{};
   std::vector<std::pair<location_idx_t, unixtime_t>> starts_;

@@ -12,7 +12,7 @@
 #include "nigiri/routing/mc_context.h"
 #include "nigiri/routing/pareto_set.h"
 #include "nigiri/routing/query.h"
-#include "nigiri/routing/raptor/bmrap_bounds.h"
+#include "nigiri/routing/raptor/bounds_view.h"
 #include "nigiri/routing/raptor/raptor_stats.h"
 #include "nigiri/routing/raptor/reconstruct.h"
 #include "nigiri/routing/transfer_time_settings.h"
@@ -114,10 +114,10 @@ struct gpu_raptor {
 
   // as raptor::fill_bounds(), in the state's `slot` (slot 1: BM-RAPTOR
   // states only); the view's data is device memory
-  bmrap_bounds fill_bounds(std::size_t n_rows, unsigned slot = 0U);
+  bounds_view fill_bounds(std::size_t n_rows, unsigned slot = 0U);
 
   // as raptor::set_bounds(): `b` from fill_bounds() of this state
-  void set_bounds(bmrap_bounds const& b, unsigned const last_round)
+  void set_bounds(bounds_view const& b, unsigned const last_round)
     requires(WithBounds)
   {
     bounds_ = b.data_;

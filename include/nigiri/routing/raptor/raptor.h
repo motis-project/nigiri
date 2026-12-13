@@ -13,7 +13,8 @@
 #include "nigiri/routing/limits.h"
 #include "nigiri/routing/mc_context.h"
 #include "nigiri/routing/pareto_set.h"
-#include "nigiri/routing/raptor/bmrap_bounds.h"
+#include "nigiri/routing/raptor/bmrap_slack.h"
+#include "nigiri/routing/raptor/bounds_view.h"
 #include "nigiri/routing/raptor/debug.h"
 #include "nigiri/routing/raptor/raptor_state.h"
 #include "nigiri/routing/raptor/raptor_stats.h"
@@ -134,7 +135,7 @@ struct raptor {
 
   // The round times as bounds for a search in the other direction (pong,
   // bmrap): row i = at most i trips, in the state's `slot`.
-  bmrap_bounds fill_bounds(std::size_t const n_rows, unsigned const slot = 0U) {
+  bounds_view fill_bounds(std::size_t const n_rows, unsigned const slot = 0U) {
     auto& s = state_;
     auto const n = static_cast<std::size_t>(s.n_locations_);
 
@@ -202,7 +203,7 @@ struct raptor {
 
   // prune with `b` (fill_bounds() of a search with the same vias): row
   // last_round - k in round k, everything past last_round
-  void set_bounds(bmrap_bounds const& b, unsigned const last_round) {
+  void set_bounds(bounds_view const& b, unsigned const last_round) {
     assert(last_round <= b.max_k_ + 1U);
     bounds_ = {
         {reinterpret_cast<std::array<delta_t, Vias + 1U> const*>(b.data_),
@@ -221,7 +222,7 @@ struct raptor {
   void set_start_round(unsigned const k) { start_round_ = k; }
 
   // BM-RAPTOR stage 1: target pruning relaxed by the arrival slack (as
-  // anchor_deadline()), so the round times are a valid tau_arr^->(v, i)
+  // slacked_arr()), so the round times are a valid tau_arr^->(v, i)
   void set_dest_relax(unixtime_t const origin) {
     relax_origin_ = unix_to_delta(base(), origin);
     relax_on_ = true;
