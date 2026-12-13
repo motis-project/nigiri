@@ -109,12 +109,7 @@ struct search {
             })},
         fastest_direct_{get_fastest_direct(tt_, q_, SearchDir)},
         algo_{init(algo_state)},
-        timeout_(timeout) {
-    if constexpr (requires { algo_.set_td_start(q_.td_start_); }) {
-      algo_.set_td_start(q_.td_start_);
-      algo_.set_start_stops(q_.start_, q_.start_match_mode_);
-    }
-  }
+        timeout_(timeout) {}
 
   routing_result execute() {
     auto span = get_otel_tracer()->StartSpan("search::execute");

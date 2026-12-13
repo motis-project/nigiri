@@ -382,7 +382,10 @@ gpu_mcraptor<SearchDir, Criteria>::gpu_mcraptor(timetable const& tt,
       required_filters_{required_filters(q)},
       transfer_time_settings_{q.transfer_time_settings_},
       prf_idx_{q.prf_idx_},
-      worst_at_dest_{kInvalidDelta<SearchDir>} {
+      worst_at_dest_{kInvalidDelta<SearchDir>},
+      start_{.offsets_ = &q.start_,
+             .mode_ = q.start_match_mode_,
+             .td_ = &q.td_start_} {
   utl::verify(q.via_stops_.empty(), "gpu mcraptor: via stops not supported");
   utl::verify(rtt == nullptr || gpu_rtt_ != nullptr,
               "gpu mcraptor: rt search requires the uploaded device rt "

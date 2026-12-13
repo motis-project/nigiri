@@ -16,8 +16,8 @@
 #include "nigiri/loader/dir.h"
 #include "nigiri/loader/load.h"
 #include "nigiri/routing/get_fastest_direct.h"
+#include "nigiri/routing/raptor/bmrap.h"
 #include "nigiri/routing/raptor/bmrap_common.h"
-#include "nigiri/routing/raptor/bmraptor.h"
 #include "nigiri/routing/raptor/mcraptor.h"
 #include "nigiri/routing/raptor/pong.h"
 #include "nigiri/routing/raptor/raptor.h"
@@ -418,7 +418,7 @@ TEST(bmrap, backward_matches_forward) {
 // min_connection_count_ is met. The side it grows on is fixed by the search
 // direction and only matches the requested side in the two PONG-applicable
 // ("aligned") combinations; for the opposed pair a bicriteria range search
-// settles the window up front (see bmrap_profile.cc).
+// settles the window up front (see bmrap.cc).
 
 namespace {
 
@@ -1017,7 +1017,7 @@ TEST(bmrap, anchor_margin_covers_every_trip_count) {
       << "BMRAPP: J restricted away, its A(J) lies past the margin";
 }
 
-// The forward re-realization (bmrap_profile.cc 5b) must still replace the mc
+// The forward re-realization (bmrap.cc 5b) must still replace the mc
 // pong's LATEST connections with the EARLIEST ones under its own bounds (the
 // mc pong's labels). O 10:00 -> M 10:20, then M -> X by 10:25 -> 10:35 or
 // 10:45 -> 10:55, then X 11:00 -> D 11:30: the backward reconstruction takes
@@ -1242,7 +1242,7 @@ TEST(bmrap, anchors_are_realized_unlike_pong) {
 // destination pruning drops tied alternatives. The realization prunes with
 // the mc pong's labels and must still realize every departure with connected
 // legs - which holds as long as the bounded mc phases project with a zero
-// lower bound (see kGuided in bmrap_profile.cc).
+// lower bound (see kGuided in bmrap.cc).
 namespace {
 
 constexpr auto const kTieGTFS = R"(

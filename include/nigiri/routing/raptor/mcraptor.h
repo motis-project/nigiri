@@ -283,12 +283,6 @@ struct basic_mcraptor {
   void reset_arrivals();
   void next_start_time();
   void add_start(location_idx_t, unixtime_t, via_offset_t = 0U);
-  void set_td_start(td_offsets_t const& td) { start_.td_ = &td; }
-  void set_start_stops(std::vector<offset> const& offsets,
-                       location_match_mode const mode) {
-    start_.offsets_ = &offsets;
-    start_.mode_ = mode;
-  }
 
   void execute(
       unixtime_t start_time,
@@ -304,7 +298,7 @@ struct basic_mcraptor {
     bounds_last_k_ = last_round;
   }
 
-  // Guided searches (bmrap_profile.cc), as on the GPU: take_guide() copies
+  // Guided searches (bmrap.cc), as on the GPU: take_guide() copies
   // this search's labels, a search of the other direction with set_guide()
   // keeps only the labels that join one of them into one of the targets
   // (routing::guide_feasible()). No targets: not guided.

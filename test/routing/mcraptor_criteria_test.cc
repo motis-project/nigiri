@@ -14,7 +14,7 @@
 
 #include "nigiri/loader/dir.h"
 #include "nigiri/loader/load.h"
-#include "nigiri/routing/raptor/bmraptor.h"
+#include "nigiri/routing/raptor/bmrap.h"
 #include "nigiri/routing/raptor/mcraptor.h"
 #include "nigiri/routing/raptor_search.h"
 #include "nigiri/routing/search.h"

@@ -1,6 +1,6 @@
 #pragma once
 
-// The restricted Pareto set of BM-RAPTOR (bmrap_profile.cc): anchors, their
+// The restricted Pareto set of BM-RAPTOR (bmrap.cc): anchors, their
 // slacked k and deadline, and the restriction they define.
 
 #include <cmath>
@@ -109,7 +109,7 @@ bool outside_restriction(std::vector<triple> const& anchors, triple const& j) {
 }
 
 // tau_dep^<-(v, i): the paper's reverse search per anchor from its deadline,
-// capped at its slacked k (compute_bounds() in bmrap_profile.cc): per anchor
+// capped at its slacked k (compute_bounds() in bmrap.cc): per anchor
 // its deadline and slacked k, reduced to the front over both. The
 // paper's cap: a journey with as many trips as an earlier-arriving anchor has
 // that one (or a better one) as A(J). A journey departing after that anchor is

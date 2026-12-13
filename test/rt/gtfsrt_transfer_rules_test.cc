@@ -25,7 +25,7 @@
 #include "nigiri/routing/leg_alternatives.h"
 #include "nigiri/routing/one_to_all.h"
 #include "nigiri/routing/query.h"
-#include "nigiri/routing/raptor/bmraptor.h"
+#include "nigiri/routing/raptor/bmrap.h"
 #include "nigiri/routing/raptor/mcraptor.h"
 #include "nigiri/routing/raptor_search.h"
 #include "nigiri/routing/search.h"

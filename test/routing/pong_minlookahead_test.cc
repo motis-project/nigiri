@@ -5,7 +5,7 @@
 #include "nigiri/loader/load.h"
 
 #include "nigiri/routing/query.h"
-#include "nigiri/routing/raptor/bmraptor.h"
+#include "nigiri/routing/raptor/bmrap.h"
 #include "nigiri/routing/raptor/mcraptor.h"
 #include "nigiri/routing/raptor/raptor_state.h"
 #include "nigiri/special_stations.h"

@@ -1,4 +1,4 @@
-#include "nigiri/routing/raptor/bmraptor.h"
+#include "nigiri/routing/raptor/bmrap.h"
 
 #include <algorithm>
 #include <map>
@@ -245,10 +245,6 @@ routing_result bmrap(
   auto pong = pong_t{tt, rtt, r_state, qf, false};
   auto mc_ping = mc_ping_t{tt, rtt, mc_state, q, ping_t::kUseLowerBounds};
   auto mc_pong = mc_pong_t{tt, rtt, mc_state, qf, false};
-  mc_ping.set_td_start(q.td_start_);
-  mc_ping.set_start_stops(q.start_, q.start_match_mode_);
-  mc_pong.set_td_start(qf.td_start_);
-  mc_pong.set_start_stops(qf.start_, qf.start_match_mode_);
   sw.lap(stats.setup_time_);
 
   auto all_anchors = std::vector<triple>{};
