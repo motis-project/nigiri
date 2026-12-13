@@ -223,8 +223,6 @@ struct gpu_mcraptor_state::impl {
   pinned_host_buffer<mc_start_label> starts_pin_;
   device_buffer<mc_start_label> starts_dev_;
 
-  pinned_host_buffer<location_idx_t> rec_dest_pin_;
-  device_buffer<location_idx_t> rec_dest_;
   device_buffer<gpu_mc_journey> rec_out_;
   pinned_host_buffer<gpu_mc_journey> rec_host_out_;
   pinned_host_buffer<std::uint32_t> counters_pin_;
@@ -367,45 +365,32 @@ __global__ void mc_reconstruct_kernel(location_idx_t const* const dest_list,
 // ---- algorithm --------------------------------------------------------------
 
 template <direction SearchDir, typename Criteria>
-gpu_mcraptor<SearchDir, Criteria>::gpu_mcraptor(
-    timetable const& tt,
-    rt_timetable const* rtt,
-    gpu_mcraptor_state& state,
-    bitvec& is_dest,
-    std::array<bitvec, kMaxVias> const&,
-    std::vector<std::uint16_t> const&,
-    hash_map<location_idx_t, std::vector<td_offset>> const&,
-    std::vector<std::uint16_t> const& lb,
-    std::vector<via_stop> const& via_stops,
-    day_idx_t const base,
-    clasz_mask_t const allowed_claszes,
-    filter_mask_t const required_filters,
-    transfer_time_settings const& tts,
-    profile_idx_t const prf_idx,
-    mc_context const& ctx)
+gpu_mcraptor<SearchDir, Criteria>::gpu_mcraptor(timetable const& tt,
+                                                rt_timetable const* rtt,
+                                                gpu_mcraptor_state& state,
+                                                query const& q,
+                                                bool const with_lb)
     : tt_{tt},
       rtt_{rtt},
       gpu_rtt_{rtt == nullptr ? nullptr
                               : static_cast<gpu_rt_timetable const*>(
                                     rtt->gpu_rtt_.ptr_.get())},
       state_{state},
-      is_dest_{is_dest},
-      base_{base},
-      allowed_claszes_{allowed_claszes},
-      ctx_{ctx},
-      required_filters_{required_filters},
-      transfer_time_settings_{tts},
-      prf_idx_{prf_idx},
+      base_{base_day(tt, q)},
+      allowed_claszes_{q.allowed_claszes_},
+      ctx_{.avoided_ = q.avoided_claszes_},
+      required_filters_{required_filters(q)},
+      transfer_time_settings_{q.transfer_time_settings_},
+      prf_idx_{q.prf_idx_},
       worst_at_dest_{kInvalidDelta<SearchDir>} {
-  utl::verify(via_stops.empty(), "gpu mcraptor: via stops not supported");
+  utl::verify(q.via_stops_.empty(), "gpu mcraptor: via stops not supported");
   utl::verify(rtt == nullptr || gpu_rtt_ != nullptr,
               "gpu mcraptor: rt search requires the uploaded device rt "
               "timetable (rt_timetable::gpu_rtt_)");
-  utl::verify(lb.empty() || lb.size() == (rtt == nullptr ? tt.n_locations()
-                                                         : rtt->n_locations()),
-              "gpu mcraptor: lower bounds required (kUseLowerBounds)");
   state_.impl_->resize_rt(rtt == nullptr ? 0U : rtt->n_rt_transports());
   reset_arrivals();
+  state_.impl_->query_[kDirIdx].set(tt, rtt, q, SearchDir, with_lb,
+                                    state_.impl_->stream_);
 }
 
 inline mc_guide_copy guide_view(gpu_mcraptor_state::impl& s,
@@ -626,23 +611,16 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
   }
 
   // === DEVICE RECONSTRUCT ===
-  auto dest_list = std::vector<location_idx_t>{};
-  if (s.query_[kDirIdx].is_intermodal_dest_) {
-    dest_list.push_back(get_special_station(special_station::kEnd));
-  } else {
-    is_dest_.for_each_set_bit(
-        [&](auto const i) { dest_list.push_back(location_idx_t{i}); });
-  }
-  if (dest_list.empty()) {
+  auto const& dest = s.query_[kDirIdx].dest_locs_.dev_;
+  if (dest.empty()) {
     CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
     return;
   }
 
-  auto const n_dest = static_cast<std::uint32_t>(dest_list.size());
+  auto const n_dest = static_cast<std::uint32_t>(dest.size());
   auto const max_dest_labels = n_dest * kMaxBagSlots;
 
-  auto* const dest_dev =
-      s.rec_dest_pin_.upload_async(s.rec_dest_, dest_list, s.stream_);
+  auto* const dest_dev = dest.data();
   auto* const rec_out_dev = s.rec_out_.ensure(max_dest_labels, s.stream_);
   auto* const rec_count_dev = s.rec_count_.ensure(1U, s.stream_);
 

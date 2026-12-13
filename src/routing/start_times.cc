@@ -1,5 +1,8 @@
 #include "nigiri/routing/start_times.h"
 
+#include <algorithm>
+#include <tuple>
+
 #include "utl/enumerate.h"
 #include "utl/equal_ranges_linear.h"
 #include "utl/get_or_create.h"
@@ -410,45 +413,33 @@ void expand_td_offsets(timetable const& tt, rt_timetable const* rtt, query& q) {
   add(q.td_dest_);
 }
 
-void collect_destinations(timetable const& tt,
-                          rt_timetable const* rtt,
-                          std::vector<offset> const& dest,
-                          location_match_mode const match_mode,
-                          bitvec& is_dest,
-                          std::vector<std::uint16_t>& dist_to_dest) {
-  is_dest.resize(n_search_locations(tt, rtt));
-  utl::fill(is_dest.blocks_, 0U);
-
-  static constexpr auto const kIntermodalTarget =
-      to_idx(get_special_station(special_station::kEnd));
-
-  if (match_mode == location_match_mode::kIntermodal) {
-    is_dest.set(kIntermodalTarget, true);
-    dist_to_dest.resize(tt.n_locations());
-    utl::fill(dist_to_dest, std::numeric_limits<std::uint16_t>::max());
-  } else {
-    dist_to_dest.clear();
-  }
-
+std::vector<offset> collect_destinations(timetable const& tt,
+                                         rt_timetable const* rtt,
+                                         std::vector<offset> const& dest,
+                                         location_match_mode const match_mode) {
+  auto const intermodal = match_mode == location_match_mode::kIntermodal;
+  auto dests = std::vector<offset>{};
   for (auto const& d : dest) {
     trace_start("DEST METAS OF {}\n", loc{tt, d.target_});
-    for_each_meta(
-        tt, nullptr, match_mode, d.target_, [&](location_idx_t const l) {
-          if (match_mode == location_match_mode::kIntermodal) {
-            dist_to_dest[to_idx(l)] =
-                std::min(dist_to_dest[to_idx(l)],
-                         static_cast<std::uint16_t>(d.duration_.count()));
-          } else if (!tt.locations_.is_virt(l)) {
-            is_dest.set(to_idx(l), true);
-          }
-          trace_start("  DEST META: {}, duration={}\n", loc{tt, l},
-                      d.duration_);
-        });
+    for_each_meta(tt, intermodal ? rtt : nullptr, match_mode, d.target_,
+                  [&](location_idx_t const l) {
+                    if (intermodal || !tt.locations_.is_virt(l)) {
+                      dests.emplace_back(l, d.duration_, d.mode());
+                    }
+                    trace_start("  DEST META: {}, duration={}\n", loc{tt, l},
+                                d.duration_);
+                  });
   }
 
-  if (rtt != nullptr) {
-    extend_to_rt_virts(*rtt, dist_to_dest);
-  }
+  utl::sort(dests, [](offset const& a, offset const& b) {
+    return std::tie(a.target_, a.duration_) < std::tie(b.target_, b.duration_);
+  });
+  dests.erase(std::unique(begin(dests), end(dests),
+                          [](offset const& a, offset const& b) {
+                            return a.target_ == b.target_;
+                          }),
+              end(dests));
+  return dests;
 }
 
 void collect_via_destinations(timetable const& tt,

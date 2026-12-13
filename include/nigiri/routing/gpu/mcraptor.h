@@ -72,22 +72,10 @@ struct gpu_mcraptor {
   static constexpr auto const kDirIdx =
       SearchDir == direction::kForward ? 0U : 1U;
 
-  gpu_mcraptor(
-      timetable const& tt,
-      rt_timetable const* rtt,
-      gpu_mcraptor_state& state,
-      bitvec& is_dest,
-      std::array<bitvec, kMaxVias> const& is_via,
-      std::vector<std::uint16_t> const& dist_to_dest,
-      hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest,
-      std::vector<std::uint16_t> const& lb,
-      std::vector<via_stop> const& via_stops,
-      day_idx_t base,
-      clasz_mask_t allowed_claszes,
-      filter_mask_t required_filters,
-      transfer_time_settings const& tts,
-      profile_idx_t prf_idx,
-      mc_context const& = {});
+  gpu_mcraptor(timetable const& tt,
+               rt_timetable const* rtt,
+               gpu_mcraptor_state& state,
+               query const& q);
 
   raptor_stats get_stats() const { return stats_; }
 
@@ -133,7 +121,6 @@ private:
   rt_timetable const* rtt_;
   gpu_rt_timetable const* gpu_rtt_;
   gpu_mcraptor_state& state_;
-  bitvec const& is_dest_;
   day_idx_t base_;
   raptor_stats stats_;
   clasz_mask_t allowed_claszes_;

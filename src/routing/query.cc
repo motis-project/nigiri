@@ -3,10 +3,23 @@
 #include <algorithm>
 
 #include "utl/verify.h"
+#include "utl/visit.h"
 
 #include "nigiri/for_each_meta.h"
+#include "nigiri/timetable.h"
 
 namespace nigiri::routing {
+
+day_idx_t base_day(timetable const& tt, query const& q) {
+  auto const i = utl::visit(
+      q.start_time_, [](interval<unixtime_t> const x) { return x; },
+      [](unixtime_t const t) { return interval<unixtime_t>{t, t}; });
+  return day_idx_t{std::chrono::duration_cast<date::days>(
+                       std::chrono::round<std::chrono::days>(
+                           i.from_ + (i.to_ - i.from_) / 2) -
+                       tt.internal_interval().from_)
+                       .count()};
+}
 
 bool query::operator==(query const& o) const {
   auto const eq = [](auto&& a, auto&& b) {

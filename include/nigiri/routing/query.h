@@ -140,6 +140,8 @@ struct query {
   bool keep_last_ontrip_{false};
 };
 
+day_idx_t base_day(timetable const&, query const&);
+
 inline filter_mask_t required_filters(query const& q) {
   return q.required_filters_ |
          (q.prf_idx_ == kWheelchairProfile ? kWheelchairSections : 0U);

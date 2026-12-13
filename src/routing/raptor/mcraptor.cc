@@ -24,39 +24,26 @@ bool mcraptor_supported(query const& q, rt_timetable const*) {
 }
 
 template <direction SearchDir, typename Criteria>
-basic_mcraptor<SearchDir, Criteria>::basic_mcraptor(
-    timetable const& tt,
-    rt_timetable const* rtt,
-    state_t& state,
-    bitvec const& is_dest,
-    std::array<bitvec, kMaxVias> const&,
-    std::vector<std::uint16_t> const& dist_to_dest,
-    hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest,
-    std::vector<std::uint16_t> const& lb,
-    std::vector<via_stop> const& via_stops,
-    day_idx_t const base,
-    clasz_mask_t const allowed_claszes,
-    filter_mask_t const required_filters,
-    transfer_time_settings const& tts,
-    profile_idx_t const prf_idx,
-    mc_context const& ctx)
+basic_mcraptor<SearchDir, Criteria>::basic_mcraptor(timetable const& tt,
+                                                    rt_timetable const* rtt,
+                                                    state_t& state,
+                                                    query const& q,
+                                                    bool const with_lb)
     : tt_{tt},
       rtt_{rtt},
       state_{state.resize(n_search_locations(tt, rtt),
                           tt.n_routes(),
                           rtt != nullptr ? rtt->n_rt_transports() : 0U)},
-      is_dest_{is_dest},
-      dist_to_end_{dist_to_dest},
-      td_dist_to_end_{td_dist_to_dest},
-      lb_{lb},
-      base_{base},
-      allowed_claszes_{allowed_claszes},
-      ctx_{ctx},
-      is_wheelchair_{(required_filters & kWheelchairSections) != 0U},
-      required_filters_{required_filters},
-      transfer_time_settings_{tts},
-      prf_idx_{prf_idx} {
-  utl::verify(via_stops.empty(), "mcraptor: via stops not supported");
+      dest_{state_.dest_[kFwd ? 0U : 1U]},
+      base_{base_day(tt, q)},
+      allowed_claszes_{q.allowed_claszes_},
+      ctx_{.avoided_ = q.avoided_claszes_},
+      is_wheelchair_{(required_filters(q) & kWheelchairSections) != 0U},
+      required_filters_{required_filters(q)},
+      transfer_time_settings_{q.transfer_time_settings_},
+      prf_idx_{q.prf_idx_} {
+  utl::verify(q.via_stops_.empty(), "mcraptor: via stops not supported");
+  dest_.set(tt, rtt, q, SearchDir, with_lb);
   reset_arrivals();
 }
 
