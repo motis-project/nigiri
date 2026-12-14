@@ -1145,7 +1145,8 @@ int main(int argc, char* argv[]) {
 
       auto cells = std::vector<result_set>{};
       for (auto const& algo : algos) {
-        auto const use_pong = algo == "pong";
+        // pong is a range algorithm: on-trip (-i 0) runs search.h, as in motis
+        auto const use_pong = algo == "pong" && interval_size != 0;
         // bmrapp: on the raptor state, all criteria; mcraptor-restricted: cpu
         // range McRAPTOR over all criteria, cut down (restricted_range_search)
         auto const use_bmrap = algo == "bmrapp";
