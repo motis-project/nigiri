@@ -45,24 +45,22 @@ struct gpu_mc_impl {
     auto const n_locations = r_.tt_.n_locations_;
     auto const n_route_stops = r_.tt_.route_of_stop_.data_.size();
 
-    auto* const tasks = reinterpret_cast<std::byte*>(ptr(r_.et_task_list_));
-    breadcrumbs_ = {reinterpret_cast<mc_breadcrumb*>(tasks), r_.mc_arena_cap_};
-    et_task_list_ = {reinterpret_cast<route_stop_idx_t*>(
-                         tasks + r_.mc_arena_cap_ * sizeof(mc_breadcrumb)),
+    breadcrumbs_ = {reinterpret_cast<mc_breadcrumb*>(ptr(r_.et_task_list_)),
+                    r_.mc_arena_cap_};
+    et_task_list_ = {reinterpret_cast<route_stop_idx_t*>(breadcrumbs_.data() +
+                                                         breadcrumbs_.size()),
                      r_.mc_n_tasks_};
-    board_ref_ = {reinterpret_cast<board_ref*>(
-                      thrust::raw_pointer_cast(r.et_result_.data())),
+    board_ref_ = {reinterpret_cast<board_ref*>(ptr(r_.et_result_)),
                   n_route_stops};
 
-    auto* const words = ptr(r_.round_times_);
-    bags_ = {reinterpret_cast<mc_label_t*>(words), r_.mc_n_bags()};
-    bag_chain_head_ = {reinterpret_cast<std::uint32_t*>(words + r_.mc_n_bags()),
-                       n_locations};
-    bag_pool_ = {reinterpret_cast<mc_label_t*>(words + r_.mc_pool_at()),
-                 r_.mc_links_at() - r_.mc_pool_at()};
-    bag_chain_next_ = {
-        reinterpret_cast<std::uint32_t*>(words + r_.mc_links_at()),
-        r_.mc_bag_pool_cap_};
+    bags_ = {ptr(r_.round_times_), std::size_t{n_locations} * kBagInlineSize};
+    bag_pool_ = {bags_.data() + bags_.size(),
+                 r_.mc_bag_pool_cap_ * kBagPoolBlockSize};
+    bag_chain_head_ = {
+        reinterpret_cast<std::uint32_t*>(bag_pool_.data() + bag_pool_.size()),
+        n_locations};
+    bag_chain_next_ = {bag_chain_head_.data() + bag_chain_head_.size(),
+                       r_.mc_bag_pool_cap_};
 
     bag_locks_.resize(n_locations);
     bag_n_slots_.resize(n_locations);
@@ -592,7 +590,7 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
               "gpu mcraptor: capacity overflow: bag={} (pool {} of {} blocks) "
               "arena={} ({} of {} breadcrumbs) route_bag={}",
               (overflow & kOverflowBag) != 0U, counters[kCounterBagPool],
-              s.r_.mc_bag_pool_cap_, (overflow & kOverflowArena) != 0U,
+              s.bag_chain_next_.size(), (overflow & kOverflowArena) != 0U,
               counters[kCounterBreadcrumbs], s.breadcrumbs_.size(),
               (overflow & kOverflowRouteBag) != 0U);
 

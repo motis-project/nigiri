@@ -65,11 +65,7 @@ gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt)
 gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt,
                                    gpu_mcraptor_limits const& mc)
     : impl_{std::make_unique<impl>(gtt, &mc)} {
-  auto& s = *impl_;
-  s.bounds_dev_[1].ensure(
-      static_cast<std::size_t>(s.tt_.n_locations_) * (kMaxTransfers + 2U),
-      s.stream_);
-  s.mc_ = std::make_unique<gpu_mc_impl>(s, mc);
+  impl_->mc_ = std::make_unique<gpu_mc_impl>(*impl_, mc);
 }
 
 gpu_raptor_state::~gpu_raptor_state() = default;

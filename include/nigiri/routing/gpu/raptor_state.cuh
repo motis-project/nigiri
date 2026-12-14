@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cstddef>
 #include <algorithm>
 #include <memory>
 
@@ -27,7 +26,7 @@ namespace nigiri::routing::gpu {
 struct gpu_mc_impl;  // mcraptor.cuh
 
 struct gpu_raptor_state::impl {
-  // mc != nullptr: BM-RAPTOR state, its mc buffers live in the scalar ones
+  // mc != nullptr: BM-RAPTOR state
   impl(gpu_timetable const& gtt, gpu_mcraptor_limits const* mc)
       : gtt_{&gtt}, tt_{gtt.impl_->to_device_timetable()} {
     auto const n_locations = static_cast<std::size_t>(tt_.n_locations_);
@@ -50,9 +49,10 @@ struct gpu_raptor_state::impl {
     cudaStreamCreate(&stream_);
 
     et_result_.resize(n_route_stops, kEtInvalid);  // all-invalid between rounds
-    et_task_list_.resize(std::max(
-        n_route_stops,
-        (mc_et_task_bytes() + sizeof(et_task) - 1U) / sizeof(et_task)));
+    et_task_list_.ensure(
+        std::max(n_route_stops,
+                 (mc_et_task_bytes() + sizeof(et_task) - 1U) / sizeof(et_task)),
+        stream_);
     et_task_count_.resize(1U);
     route_list_.resize(tt_.n_routes_);
     route_list_count_.resize(1U);
@@ -77,29 +77,25 @@ struct gpu_raptor_state::impl {
     any_marked_.resize(1U);
     done_.resize(1U);
     bounds_dev_[0].ensure(n_locations * (kMaxTransfers + 2U), stream_);
+    if (mc != nullptr) {
+      bounds_dev_[1].ensure(n_locations * (kMaxTransfers + 2U), stream_);
+    }
   }
 
   // Work still queued on the stream (e.g. the selective clears at the end of
   // a query) would otherwise run on the buffers the members free below.
   ~impl();
 
-  // mc buffers: breadcrumbs + task list in et_task_list_; bags, chain heads,
-  // pool + chain links in round_times_
+  // mc buffers in et_task_list_: breadcrumbs | tasks,
+  // in round_times_: bags | pool | chain heads | chain links
   std::size_t mc_et_task_bytes() const {
     return mc_arena_cap_ * sizeof(mc_breadcrumb) +
            mc_n_tasks_ * sizeof(route_stop_idx_t);
   }
-  std::size_t mc_n_bags() const {
-    return std::size_t{tt_.n_locations_} * kBagInlineSize;
-  }
-  std::size_t mc_pool_at() const {
-    return mc_n_bags() + (tt_.n_locations_ + 1U) / 2U;
-  }
-  std::size_t mc_links_at() const {
-    return mc_pool_at() + std::size_t{mc_bag_pool_cap_} * kBagPoolBlockSize;
-  }
   std::size_t mc_round_time_words() const {
-    return mc_links_at() + (mc_bag_pool_cap_ + 1U) / 2U;
+    auto const n = std::size_t{tt_.n_locations_};
+    return n * kBagInlineSize + mc_bag_pool_cap_ * kBagPoolBlockSize +
+           (n + mc_bag_pool_cap_ + 1U) / 2U;
   }
 
   // the only per-query sizing: the rt timetable may be absent or may have
@@ -113,7 +109,7 @@ struct gpu_raptor_state::impl {
   std::unique_ptr<gpu_mc_impl> mc_;
   std::size_t mc_n_tasks_{0U};
   std::size_t mc_arena_cap_{0U};
-  std::uint32_t mc_bag_pool_cap_{0U};
+  std::size_t mc_bag_pool_cap_{0U};
 
   thrust::device_vector<std::uint32_t> any_marked_;
   thrust::device_vector<std::uint32_t> done_;
@@ -149,7 +145,7 @@ struct gpu_raptor_state::impl {
   thrust::device_vector<packed_trip_t> et_result_;
   // et_result_ is all-invalid between rounds unless the mc phase used it
   bool et_result_dirty_{false};
-  thrust::device_vector<et_task> et_task_list_;
+  device_buffer<et_task> et_task_list_;
   thrust::device_vector<std::uint32_t> et_task_count_;
   thrust::device_vector<std::uint32_t> route_list_;
   thrust::device_vector<std::uint32_t> route_list_count_;
