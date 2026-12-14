@@ -321,16 +321,12 @@ routing_result bmrap(timetable const& tt,
   auto max_k = std::uint8_t{0U};
   auto anchors_valid_until = std::optional<unixtime_t>{};
 
-  // In the scan, results have the mc pong's convention (dest_time_ = departure,
-  // start_time_ = arrival). The restriction applies when counting, not on
-  // insertion: A(J) is only final once the scan has passed J's departure.
+  // The restriction applies when counting, not on insertion: A(J) is only
+  // final once the scan has passed J's departure.
   auto const n_results = [&](bool const include_too_slow) {
     return utl::count_if(s_state.results_, [&](journey const& j) {
-      if (!is_better(j.dest_time_, start_time)) {
-        return false;
-      }
-      if (outside_restriction<SearchDir>(
-              all_anchors, {j.dest_time_, j.start_time_, j.trips()})) {
+      if (!is_better(j.start_time_, start_time) ||
+          outside_restriction<SearchDir>(all_anchors, triple_of(j))) {
         return false;
       }
       if (!include_too_slow && !(j.travel_time() < fastest_direct &&
@@ -403,18 +399,14 @@ routing_result bmrap(timetable const& tt,
               add_starts_bwd(pong, arr);
               pong.execute(arr, max_transfers, all_rounds(loosest - kDir),
                            tight);
-              // Each ping journey has its latest departure (pong_search
-              // throws). A miss only costs this step its anchor: log, count.
               for (auto const& j : group) {
-                if (utl::none_of(tight, [&](journey const& t) {
-                      return t.transfers_ == j.transfers_ &&
-                             t.start_time_ == arr;
-                    })) {
-                  ++stats.pong_missing_;
-                  log(log_lvl::error, "bmrap",
-                      "no pong for transfers={}, start_time={} found",
-                      j.transfers_, arr);
-                }
+                utl::verify(utl::any_of(tight,
+                                        [&](journey const& t) {
+                                          return t.transfers_ == j.transfers_ &&
+                                                 t.start_time_ == arr;
+                                        }),
+                            "no pong for transfers={}, start_time={} found",
+                            j.transfers_, arr);
               }
             });
       }
@@ -472,10 +464,8 @@ routing_result bmrap(timetable const& tt,
     run_mc_ping(start_time, static_cast<std::uint8_t>(max_k - 1U),
                 mc_worst + kDir, mc_results);
     if (is_ontrip) {
-      // the result, in the scan's convention
       reconstruct(mc_ping, q, mc_results, "on-trip");
       for (auto& j : mc_results) {
-        std::swap(j.start_time_, j.dest_time_);
         s_state.results_.add(std::move(j));
       }
       sw.lap(stats.mc_ping_time_);
@@ -489,11 +479,11 @@ routing_result bmrap(timetable const& tt,
     // latest departure can lie after the dominating one, where no later step
     // finds it. An arrival group is skipped when all its journeys already are
     // re-anchored in the results (the mc ping finds most of the previous
-    // step's again). Results have the scan's convention, mc journeys not.
+    // step's again).
     auto const re_anchored = [&](journey const& x) {
       return utl::any_of(s_state.results_, [&](journey const& y) {
-        return y.start_time_ == x.dest_time_ &&
-               !is_better(y.dest_time_, x.start_time_) &&
+        return y.dest_time_ == x.dest_time_ &&
+               !is_better(y.start_time_, x.start_time_) &&
                x.transfers_ == y.transfers_ &&
                x.mc_criteria() == y.mc_criteria();
       });
@@ -509,8 +499,8 @@ routing_result bmrap(timetable const& tt,
             // its departures still set the advance (step 6)
             ++stats.mc_pong_skipped_;
             for (auto const& r : s_state.results_) {
-              if (r.start_time_ == arr && r.transfers_ <= group_transfers) {
-                skipped_deps.push_back(r.dest_time_);
+              if (r.dest_time_ == arr && r.transfers_ <= group_transfers) {
+                skipped_deps.push_back(r.start_time_);
               }
             }
             return;
@@ -584,9 +574,10 @@ routing_result bmrap(timetable const& tt,
           }
         });
     sw.lap(stats.mc_pong_time_);
-    for (auto const& j : step_results) {
+    for (auto j : step_results) {  // into the query's convention
       if (!j.error_) {
-        s_state.results_.add(journey{j});
+        std::swap(j.start_time_, j.dest_time_);
+        s_state.results_.add(std::move(j));
       }
     }
 
@@ -629,14 +620,10 @@ routing_result bmrap(timetable const& tt,
                 : scan_interval;
   utl::erase_if(s_state.results_, [&](journey const& j) {
     return !j.is_reconstructed_ || j.error_ ||
-           !scanned.contains(j.dest_time_) ||
+           !scanned.contains(j.start_time_) ||
            j.travel_time() >= fastest_direct ||
            j.travel_time() > q.max_travel_time_;
   });
-  for (auto& x : s_state.results_) {
-    std::swap(x.start_time_, x.dest_time_);
-  }
-
   // legs reconstructed on qf (unlike the realized ones spliced in below and
   // the on-trip ones, on q)
   for (auto& j : s_state.results_) {

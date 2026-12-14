@@ -23,7 +23,6 @@ struct bmrap_stats {
         {"bmrapp_anchors", anchors_},
         {"bmrapp_aligned", aligned_ ? 1U : 0U},
         {"bmrapp_exit", exit_},
-        {"bmrapp_pong_missing", pong_missing_},
         {"bmrapp_mc_pong_skipped", mc_pong_skipped_},
         {"bmrapp_mc_labels", mc.n_earliest_arrival_updated_by_route_ +
                                  mc.n_earliest_arrival_updated_by_footpath_},
@@ -57,7 +56,6 @@ struct bmrap_stats {
   std::uint64_t anchors_{0U};
   bool aligned_{false};
   std::uint64_t exit_{0U};  // 0=cond 2=anchors
-  std::uint64_t pong_missing_{0U};
   std::uint64_t mc_pong_skipped_{0U};
   std::uint64_t realized_{0U};
   std::uint64_t unrealized_{0U};

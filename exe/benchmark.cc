@@ -1271,6 +1271,14 @@ int main(int argc, char* argv[]) {
                                       invalid,
                                       invalid == 0U ? "PASS" : "FAIL"));
         total += invalid;
+
+        // threw (q#i FAILED): the comparisons skip its empty result
+        auto const failed = static_cast<std::uint64_t>(utl::count_if(
+            c.latencies_, [](double const ms) { return ms < 0.0; }));
+        summary.push_back(fmt::format("{:<24} queries: failed={:<4} {}",
+                                      c.label_, failed,
+                                      failed == 0U ? "PASS" : "FAIL"));
+        total += failed;
       }
       for (auto a = std::size_t{0U}; a < cells.size(); ++a) {
         for (auto b = a + 1U; b < cells.size(); ++b) {
