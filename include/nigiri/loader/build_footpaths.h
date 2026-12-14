@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <array>
 #include <functional>
 
 #include "nigiri/loader/import_context.h"
@@ -22,6 +23,9 @@ struct finalize_options {
   std::function<void(timetable&,
                      mutable_fws_multimap<location_idx_t, footpath>&)>
       compute_walks_{};
+
+  std::array<float, kNProfiles> lb_graph_footpath_factor_{1.0F, 1.0F, 1.0F,
+                                                          1.0F, 1.0F};
 };
 
 // walks between stops incl. transfer times

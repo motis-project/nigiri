@@ -303,8 +303,10 @@ void finalize(timetable& tt,
     auto const timer = scoped_timer{"loader.lb_graph"};
     for (auto prf = profile_idx_t{0U}; prf != kNProfiles; ++prf) {
       if (!tt.locations_.footpaths_out_[prf].empty()) {
-        build_lb_graph<direction::kForward>(tt, prf);
-        build_lb_graph<direction::kBackward>(tt, prf);
+        build_lb_graph<direction::kForward>(tt, prf,
+                                            opt.lb_graph_footpath_factor_[prf]);
+        build_lb_graph<direction::kBackward>(
+            tt, prf, opt.lb_graph_footpath_factor_[prf]);
       }
     }
   }
