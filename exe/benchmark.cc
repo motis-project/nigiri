@@ -371,6 +371,9 @@ std::uint64_t validate_legs(
   auto invalid = std::uint64_t{0U};
   for (auto i = 0U; i != cell.res_.size(); ++i) {
     for (auto const& j : cell.res_[i]) {
+      if (!j.is_reconstructed_) {
+        continue;  // keep_last_ontrip_: past the interval, for compare_results
+      }
       auto const problems = leg_problems(
           tt, queries[i].q_, j, cell.mc_criteria_ == routing::mc_crits::all());
       if (!problems.empty()) {
