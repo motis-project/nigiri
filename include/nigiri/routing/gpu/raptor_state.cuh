@@ -1,16 +1,21 @@
 #pragma once
 
+#include <cstddef>
+#include <algorithm>
 #include <memory>
 
 #include "nigiri/routing/gpu/cccl.cuh"
 
 #include "thrust/device_vector.h"
 
+#include "utl/verify.h"
+
 #include "nigiri/routing/gpu/device_buffer.cuh"
 #include "nigiri/routing/gpu/device_query.cuh"
 #include "nigiri/routing/gpu/device_timetable.cuh"
 #include "nigiri/routing/gpu/earliest_transport.cuh"
 #include "nigiri/routing/gpu/journey_pod.h"
+#include "nigiri/routing/gpu/mcraptor_impl.cuh"
 #include "nigiri/routing/gpu/pinned_host_buffer.cuh"
 #include "nigiri/routing/gpu/raptor.h"
 #include "nigiri/routing/gpu/timetable_impl.cuh"
@@ -22,23 +27,46 @@ namespace nigiri::routing::gpu {
 struct gpu_mc_impl;  // mcraptor.cuh
 
 struct gpu_raptor_state::impl {
-  explicit impl(gpu_timetable const& gtt)
+  // mc != nullptr: BM-RAPTOR state, its mc buffers live in the scalar ones
+  impl(gpu_timetable const& gtt, gpu_mcraptor_limits const* mc)
       : gtt_{&gtt}, tt_{gtt.impl_->to_device_timetable()} {
+    auto const n_locations = static_cast<std::size_t>(tt_.n_locations_);
+    auto const n_route_stops = tt_.route_of_stop_.data_.size();
+    if (mc != nullptr) {
+      mc_n_tasks_ = std::min<std::size_t>(n_route_stops,
+                                          mc->et_tasks_.value_or(kEtTaskMax));
+      mc_arena_cap_ =
+          mc->breadcrumbs_.has_value()
+              ? std::size_t{*mc->breadcrumbs_}
+              : std::clamp(n_locations * kArenaSizeLocationFactorHeuristic,
+                           std::size_t{kArenaMin}, std::size_t{kArenaMax});
+      mc_bag_pool_cap_ = mc->bag_pool_blocks_.value_or(
+          std::clamp(tt_.n_locations_ / 2U, kBagPoolMin, kBagPoolMax));
+      utl::verify(
+          mc_arena_cap_ < mc_label::kDemoted,
+          "gpu mcraptor: {} breadcrumbs exceed the label's {}-bit index",
+          mc_arena_cap_, mc_label::kBreadcrumbBits);
+    }
     cudaStreamCreate(&stream_);
 
-    auto const n_route_stops = tt_.route_of_stop_.data_.size();
     et_result_.resize(n_route_stops, kEtInvalid);  // all-invalid between rounds
-    et_task_list_.resize(n_route_stops);
+    et_task_list_.resize(std::max(
+        n_route_stops,
+        (mc_et_task_bytes() + sizeof(et_task) - 1U) / sizeof(et_task)));
     et_task_count_.resize(1U);
     route_list_.resize(tt_.n_routes_);
     route_list_count_.resize(1U);
 
     // the state is bound to this timetable for its whole lifetime -> all
-    // n_locations/n_routes-sized buffers are allocated once here; the
-    // selective-clear scheme requires an all-invalid (0xFF) start
+    // buffers are allocated once here; the selective-clear scheme requires an
+    // all-invalid (0xFF) start
     time_at_dest_.resize(kMaxTransfers + 2);
-    round_times(static_cast<std::size_t>(tt_.n_locations_) *
-                (kMaxTransfers + 4U));  // + tmp_, best_
+    round_times_.resize(std::max(n_locations * (kMaxTransfers + 4U),
+                                 mc == nullptr ? 0U : mc_round_time_words()),
+                        ~std::uint64_t{0U});
+    auto* const rows = ptr(round_times_) + n_locations * (kMaxTransfers + 2U);
+    tmp_ = {rows, n_locations};
+    best_ = {rows + n_locations, n_locations};
     auto const n_loc_words = n_bitvec_words(tt_.n_locations_);
     station_mark_.resize(n_loc_words);
     prev_station_mark_.resize(n_loc_words);
@@ -48,27 +76,30 @@ struct gpu_raptor_state::impl {
                           (kMaxTransfers + 2U));
     any_marked_.resize(1U);
     done_.resize(1U);
-    bounds_dev_[0].ensure(
-        static_cast<std::size_t>(tt_.n_locations_) * (kMaxTransfers + 2U),
-        stream_);
+    bounds_dev_[0].ensure(n_locations * (kMaxTransfers + 2U), stream_);
   }
 
   // Work still queued on the stream (e.g. the selective clears at the end of
   // a query) would otherwise run on the buffers the members free below.
   ~impl();
 
-  // The storage of round_times_, tmp_ and best_ (the mc buffers share it),
-  // grown to at least n words: all-invalid.
-  std::uint64_t* round_times(std::size_t const n) {
-    if (round_times_.size() < n) {
-      round_times_.resize(n);
-      async_byte_fill(round_times_, 0xFF, stream_);
-      auto const n_locations = static_cast<std::size_t>(tt_.n_locations_);
-      auto* const rows = ptr(round_times_) + n_locations * (kMaxTransfers + 2U);
-      tmp_ = {rows, n_locations};
-      best_ = {rows + n_locations, n_locations};
-    }
-    return ptr(round_times_);
+  // mc buffers: breadcrumbs + task list in et_task_list_; bags, chain heads,
+  // pool + chain links in round_times_
+  std::size_t mc_et_task_bytes() const {
+    return mc_arena_cap_ * sizeof(mc_breadcrumb) +
+           mc_n_tasks_ * sizeof(route_stop_idx_t);
+  }
+  std::size_t mc_n_bags() const {
+    return std::size_t{tt_.n_locations_} * kBagInlineSize;
+  }
+  std::size_t mc_pool_at() const {
+    return mc_n_bags() + (tt_.n_locations_ + 1U) / 2U;
+  }
+  std::size_t mc_links_at() const {
+    return mc_pool_at() + std::size_t{mc_bag_pool_cap_} * kBagPoolBlockSize;
+  }
+  std::size_t mc_round_time_words() const {
+    return mc_links_at() + (mc_bag_pool_cap_ + 1U) / 2U;
   }
 
   // the only per-query sizing: the rt timetable may be absent or may have
@@ -80,6 +111,9 @@ struct gpu_raptor_state::impl {
   gpu_timetable const* gtt_;
   // gpu_raptor_state(gtt, gpu_mcraptor_limits): GPU McRAPTOR / BM-RAPTOR
   std::unique_ptr<gpu_mc_impl> mc_;
+  std::size_t mc_n_tasks_{0U};
+  std::size_t mc_arena_cap_{0U};
+  std::uint32_t mc_bag_pool_cap_{0U};
 
   thrust::device_vector<std::uint32_t> any_marked_;
   thrust::device_vector<std::uint32_t> done_;

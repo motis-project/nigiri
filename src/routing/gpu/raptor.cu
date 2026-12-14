@@ -60,11 +60,11 @@ std::unique_ptr<void, void (*)(void*)> make_gpu_rtt(timetable const& tt,
 }
 
 gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt)
-    : impl_{std::make_unique<impl>(gtt)} {}
+    : impl_{std::make_unique<impl>(gtt, nullptr)} {}
 
 gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt,
                                    gpu_mcraptor_limits const& mc)
-    : gpu_raptor_state{gtt} {
+    : impl_{std::make_unique<impl>(gtt, &mc)} {
   auto& s = *impl_;
   s.bounds_dev_[1].ensure(
       static_cast<std::size_t>(s.tt_.n_locations_) * (kMaxTransfers + 2U),

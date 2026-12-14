@@ -42,32 +42,27 @@ struct gpu_mc_impl {
     utl::verify(boardings <= (1U << board_ref::kFirstBits),
                 "gpu mcraptor: {} boardings exceed the board ref", boardings);
 
+    auto const n_locations = r_.tt_.n_locations_;
     auto const n_route_stops = r_.tt_.route_of_stop_.data_.size();
+
+    auto* const tasks = reinterpret_cast<std::byte*>(ptr(r_.et_task_list_));
+    breadcrumbs_ = {reinterpret_cast<mc_breadcrumb*>(tasks), r_.mc_arena_cap_};
     et_task_list_ = {reinterpret_cast<route_stop_idx_t*>(
-                         thrust::raw_pointer_cast(r.et_task_list_.data())),
-                     std::min<std::size_t>(
-                         n_route_stops, limits.et_tasks_.value_or(kEtTaskMax))};
+                         tasks + r_.mc_arena_cap_ * sizeof(mc_breadcrumb)),
+                     r_.mc_n_tasks_};
     board_ref_ = {reinterpret_cast<board_ref*>(
                       thrust::raw_pointer_cast(r.et_result_.data())),
                   n_route_stops};
 
-    // bags, chain heads, pool and chain links in the scalar round times:
-    // each phase leaves them all-invalid
-    auto const n_locations = r_.tt_.n_locations_;
-    bag_pool_cap_ = limits.bag_pool_blocks_.value_or(
-        std::clamp(n_locations / 2U, kBagPoolMin, kBagPoolMax));
-    auto const n_bags = static_cast<std::size_t>(n_locations) * kBagInlineSize;
-    auto const n_pool = std::size_t{bag_pool_cap_} * kBagPoolBlockSize;
-    auto const heads_at = n_bags;
-    auto const pool_at = heads_at + (n_locations + 1U) / 2U;
-    auto const links_at = pool_at + n_pool;
-    auto* const words = r_.round_times(links_at + (bag_pool_cap_ + 1U) / 2U);
-    bags_ = {reinterpret_cast<mc_label_t*>(words), n_bags};
-    bag_chain_head_ = {reinterpret_cast<std::uint32_t*>(words + heads_at),
+    auto* const words = ptr(r_.round_times_);
+    bags_ = {reinterpret_cast<mc_label_t*>(words), r_.mc_n_bags()};
+    bag_chain_head_ = {reinterpret_cast<std::uint32_t*>(words + r_.mc_n_bags()),
                        n_locations};
-    bag_pool_ = {reinterpret_cast<mc_label_t*>(words + pool_at), n_pool};
-    bag_chain_next_ = {reinterpret_cast<std::uint32_t*>(words + links_at),
-                       bag_pool_cap_};
+    bag_pool_ = {reinterpret_cast<mc_label_t*>(words + r_.mc_pool_at()),
+                 r_.mc_links_at() - r_.mc_pool_at()};
+    bag_chain_next_ = {
+        reinterpret_cast<std::uint32_t*>(words + r_.mc_links_at()),
+        r_.mc_bag_pool_cap_};
 
     bag_locks_.resize(n_locations);
     bag_n_slots_.resize(n_locations);
@@ -77,17 +72,6 @@ struct gpu_mc_impl {
       dest_best_total_[d].resize(kMaxTransfers + 2U);
       dest_lock_[d].resize(1U);
     }
-
-    auto const arena_cap =
-        limits.breadcrumbs_.has_value()
-            ? std::size_t{*limits.breadcrumbs_}
-            : std::clamp(static_cast<std::size_t>(n_locations) *
-                             kArenaSizeLocationFactorHeuristic,
-                         std::size_t{kArenaMin}, std::size_t{kArenaMax});
-    utl::verify(arena_cap < mc_label::kDemoted,
-                "gpu mcraptor: {} breadcrumbs exceed the label's {}-bit index",
-                arena_cap, mc_label::kBreadcrumbBits);
-    breadcrumbs_.resize(arena_cap);
 
     touched_.resize(n_bitvec_words(n_locations));
 
@@ -134,14 +118,13 @@ struct gpu_mc_impl {
   cuda::std::span<mc_label_t> bag_pool_;
   cuda::std::span<std::uint32_t> bag_chain_next_;
   cuda::std::span<std::uint32_t> bag_chain_head_;
-  std::uint32_t bag_pool_cap_;
   thrust::device_vector<std::uint32_t> bag_locks_;
   thrust::device_vector<bag_n_slots_t> bag_n_slots_;
   thrust::device_vector<mc_label_t> dest_bag_[2];
   thrust::device_vector<std::uint32_t> dest_lock_[2];
   thrust::device_vector<std::uint32_t> dest_best_key_[2];
   thrust::device_vector<std::uint32_t> dest_best_total_[2];
-  thrust::device_vector<mc_breadcrumb> breadcrumbs_;
+  cuda::std::span<mc_breadcrumb> breadcrumbs_;
 
   thrust::device_vector<std::uint32_t> touched_;
 
@@ -405,7 +388,7 @@ mcraptor_impl<SearchDir, Criteria> make_impl(
       .dest_lock_ = ptr(s.dest_lock_[dir_idx]),
       .dest_best_key_ = to_mutable_view(s.dest_best_key_[dir_idx]),
       .dest_best_total_ = to_mutable_view(s.dest_best_total_[dir_idx]),
-      .breadcrumbs_ = to_mutable_view(s.breadcrumbs_),
+      .breadcrumbs_ = s.breadcrumbs_,
       .n_breadcrumbs_ = ptr(s.counters_) + kCounterBreadcrumbs,
       .touched_ = {to_mutable_view(s.touched_)},
       .station_mark_ = {to_mutable_view(s.r_.station_mark_)},
@@ -609,7 +592,7 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
               "gpu mcraptor: capacity overflow: bag={} (pool {} of {} blocks) "
               "arena={} ({} of {} breadcrumbs) route_bag={}",
               (overflow & kOverflowBag) != 0U, counters[kCounterBagPool],
-              s.bag_pool_cap_, (overflow & kOverflowArena) != 0U,
+              s.r_.mc_bag_pool_cap_, (overflow & kOverflowArena) != 0U,
               counters[kCounterBreadcrumbs], s.breadcrumbs_.size(),
               (overflow & kOverflowRouteBag) != 0U);
 
