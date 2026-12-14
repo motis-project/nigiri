@@ -390,14 +390,9 @@ routing_result bmrap(timetable const& tt,
             ping_results,
             [&](unixtime_t const arr, std::span<journey const> const group,
                 std::uint8_t const max_transfers) {
-              auto const loosest =
-                  utl::min_element(group, [&](journey const& a,
-                                              journey const& b) {
-                    return is_better(a.start_time_, b.start_time_);
-                  })->start_time_;
               pong.set_bounds(fwd_bounds, max_transfers + 1U);
               add_starts_bwd(pong, arr);
-              pong.execute(arr, max_transfers, all_rounds(loosest), tight);
+              pong.execute(arr, max_transfers, all_rounds(start_time), tight);
               for (auto const& j : group) {
                 utl::verify(utl::any_of(tight,
                                         [&](journey const& t) {
@@ -581,9 +576,10 @@ routing_result bmrap(timetable const& tt,
     }
 
     // ---- 6. ADVANCE ----
-    // past the loosest departure at or after the step over anchors, mc journeys
-    // and skipped groups: the mc set can change between anchor departures; one
-    // before the step (mc pong bound step - 1 min) would stall the scan
+    // past the loosest departure at or after start_time over anchors, mc
+    // journeys and skipped groups: the mc set can change between anchor
+    // departures; one before start_time (mc pong bound start_time - 1 min)
+    // would stall the scan
     auto loosest_dep = std::optional<unixtime_t>{};
     auto const consider = [&](unixtime_t const d) {
       if (!is_better(d, start_time) &&
