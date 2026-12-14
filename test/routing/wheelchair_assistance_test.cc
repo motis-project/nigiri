@@ -239,11 +239,11 @@ TEST(routing, wheelchair_accessible_trips) {
                           ? interval<unixtime_t>{at(9, 30), at(10, 30)}
                           : arrs;
       auto ss = routing::search_state{};
-      auto plain = routing::mcraptor_state{};
-      EXPECT_EQ(
-          expected,
-          dep_arr(
-              *routing::raptor_search(tt, rtt, ss, plain, q, dir).journeys_))
+      auto plain = routing::raptor_state{};
+      EXPECT_EQ(expected,
+                dep_arr(*routing::raptor_search<routing::mc_criteria<>>(
+                             tt, rtt, ss, plain, q, dir)
+                             .journeys_))
           << to << " mcraptor " << (dir == direction::kForward ? "fwd" : "bwd");
       // the same state serves every criteria set
       EXPECT_EQ(

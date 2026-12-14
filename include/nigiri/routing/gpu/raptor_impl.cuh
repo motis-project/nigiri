@@ -31,12 +31,6 @@ constexpr auto const kNoTransferAllowedMinutes =
 #define debug(...) printf(__VA_ARGS__)
 #endif
 
-struct et_task {
-  route_idx_t r_;
-  stop_idx_t stop_idx_;
-  delta_t time_;
-};
-
 template <direction SearchDir, bool WithBounds>
 struct raptor_impl {
   static constexpr via_offset_t Vias = 0U;

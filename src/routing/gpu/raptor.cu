@@ -31,9 +31,10 @@
 #include "nigiri/routing/gpu/device_query.cuh"
 #include "nigiri/routing/gpu/device_timetable.cuh"
 #include "nigiri/routing/gpu/launch.cuh"
-#include "nigiri/routing/gpu/mcraptor.h"
+#include "nigiri/routing/gpu/mcraptor.cuh"
 #include "nigiri/routing/gpu/pinned_host_buffer.cuh"
 #include "nigiri/routing/gpu/raptor_impl.cuh"
+#include "nigiri/routing/gpu/raptor_state.cuh"
 #include "nigiri/routing/gpu/timetable_impl.cuh"
 #include "nigiri/routing/gpu/types.cuh"
 #include "nigiri/routing/raptor/reconstruct.h"
@@ -58,132 +59,25 @@ std::unique_ptr<void, void (*)(void*)> make_gpu_rtt(timetable const& tt,
           [](void* p) { delete static_cast<gpu_rt_timetable*>(p); }};
 }
 
-struct gpu_raptor_state::impl {
-  explicit impl(gpu_timetable const& gtt)
-      : gtt_{&gtt}, tt_{gtt.impl_->to_device_timetable()} {
-    cudaStreamCreate(&stream_);
-
-    auto const n_route_stops = tt_.route_of_stop_.data_.size();
-    et_result_.resize(n_route_stops, kEtInvalid);  // all-invalid between rounds
-    et_task_list_.resize(n_route_stops);
-    et_task_count_.resize(1U);
-    route_list_.resize(tt_.n_routes_);
-    route_list_count_.resize(1U);
-
-    // the state is bound to this timetable for its whole lifetime -> all
-    // n_locations/n_routes-sized buffers are allocated once here; the
-    // selective-clear scheme requires an all-invalid (0xFF) start
-    time_at_dest_.resize(kMaxTransfers + 2);
-    tmp_.resize(tt_.n_locations_);
-    best_.resize(tt_.n_locations_);
-    round_times_.resize(tt_.n_locations_ * (kMaxTransfers + 2));
-    async_byte_fill(round_times_, 0xFF, stream_);
-    async_byte_fill(best_, 0xFF, stream_);
-    async_byte_fill(tmp_, 0xFF, stream_);
-    auto const n_loc_words = n_bitvec_words(tt_.n_locations_);
-    station_mark_.resize(n_loc_words);
-    prev_station_mark_.resize(n_loc_words);
-    route_mark_.resize(n_bitvec_words(tt_.n_routes_));
-    round_touched_stride_ = n_loc_words;
-    round_touched_.resize(static_cast<std::size_t>(round_touched_stride_) *
-                          (kMaxTransfers + 2U));
-    any_marked_.resize(1U);
-    done_.resize(1U);
-    bounds_dev_[0].ensure(
-        static_cast<std::size_t>(tt_.n_locations_) * (kMaxTransfers + 2U),
-        stream_);
-  }
-
-  // Work still queued on the stream (e.g. the selective clears at the end of
-  // a query) would otherwise run on the buffers the members free below.
-  ~impl() {
-    mc_state_.reset();  // runs on stream_ (gpu_mcraptor_scratch)
-    cudaStreamSynchronize(stream_);
-    cudaStreamDestroy(stream_);
-  }
-
-  // the only per-query sizing: the rt timetable may be absent or may have
-  // grown (rt updates) since the last query on this state
-  void resize_rt(unsigned const n_rt_transports) {
-    rt_transport_mark_.ensure(n_bitvec_words(n_rt_transports), stream_);
-  }
-
-  gpu_timetable const* gtt_;
-  std::unique_ptr<gpu_mcraptor_state> mc_state_;  // see mc_state()
-
-  thrust::device_vector<std::uint32_t> any_marked_;
-  thrust::device_vector<std::uint32_t> done_;
-  pinned_host_buffer<std::uint32_t> done_pin_;
-
-  // 16bit time | 48bit breadcrumb
-  thrust::device_vector<std::uint64_t> time_at_dest_;
-  thrust::device_vector<std::uint64_t> tmp_;
-  thrust::device_vector<std::uint64_t> best_;
-  thrust::device_vector<std::uint64_t> round_times_;
-
-  thrust::device_vector<std::uint32_t> station_mark_;
-  thrust::device_vector<std::uint32_t> prev_station_mark_;
-  thrust::device_vector<std::uint32_t> route_mark_;
-  device_buffer<std::uint32_t> rt_transport_mark_;  // zeroed by next_start_time
-  thrust::device_vector<std::uint32_t> round_touched_;
-  std::uint32_t round_touched_stride_{0U};
-  bool has_reusable_round_times_{false};
-
-  // per-direction query data: [0]=fwd, [1]=bwd
-  device_query query_[2];
-  device_query no_dest_;  // engines without destinations (bmrap's bounds)
-
-  pinned_host_buffer<std::pair<location_idx_t, unixtime_t>> starts_;
-  device_buffer<std::pair<location_idx_t, unixtime_t>> starts_dev_;
-
-  // reusable reconstruction buffers
-  device_buffer<gpu_journey> rec_out_;
-  pinned_host_buffer<gpu_journey> rec_host_out_;
-
-  device_timetable tt_;
-
-  thrust::device_vector<packed_trip_t> et_result_;
-  // et_result_ is all-invalid between rounds unless the mc state borrowed it
-  // (gpu_mcraptor_scratch)
-  bool et_result_dirty_{false};
-  thrust::device_vector<et_task> et_task_list_;
-  thrust::device_vector<std::uint32_t> et_task_count_;
-  thrust::device_vector<std::uint32_t> route_list_;
-  thrust::device_vector<std::uint32_t> route_list_count_;
-
-  // fill_bounds() slots, n_locations x (kMaxTransfers + 2): 0 = the ping's
-  // (pong, bmrap's tau_arr^->), 1 = bmrap's tau_dep^<- (BM-RAPTOR states only)
-  device_buffer<delta_t> bounds_dev_[2];
-
-  cudaStream_t stream_;
-};
-
 gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt)
     : impl_{std::make_unique<impl>(gtt)} {}
 
 gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt,
                                    gpu_mcraptor_limits const& mc)
     : gpu_raptor_state{gtt} {
-  // the second bound slot (any max k) first: the mc state takes the rest
   auto& s = *impl_;
   s.bounds_dev_[1].ensure(
       static_cast<std::size_t>(s.tt_.n_locations_) * (kMaxTransfers + 2U),
       s.stream_);
-  s.mc_state_ = std::make_unique<gpu_mcraptor_state>(
-      gtt, mc,
-      gpu_mcraptor_scratch{
-          .et_result_ = thrust::raw_pointer_cast(s.et_result_.data()),
-          .et_task_list_ = reinterpret_cast<std::uint32_t*>(
-              thrust::raw_pointer_cast(s.et_task_list_.data())),
-          .stream_ = s.stream_,
-          .et_result_dirty_ = &s.et_result_dirty_,
-          .query_ = s.query_});
+  s.mc_ = std::make_unique<gpu_mc_impl>(s, mc);
 }
 
 gpu_raptor_state::~gpu_raptor_state() = default;
 
-gpu_mcraptor_state* gpu_raptor_state::mc_state() {
-  return impl_->mc_state_.get();
+gpu_raptor_state::impl::~impl() {
+  mc_.reset();  // runs on stream_
+  cudaStreamSynchronize(stream_);
+  cudaStreamDestroy(stream_);
 }
 
 template <direction SearchDir, bool WithBounds>
@@ -474,8 +368,8 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
       .starts_ = starts,
       .q_ = query_.view(),
       .round_times_ = {to_mutable_view(s.round_times_), n_locations_},
-      .best_ = {to_mutable_view(s.best_), n_locations_},
-      .tmp_ = {to_mutable_view(s.tmp_), n_locations_},
+      .best_ = {s.best_, n_locations_},
+      .tmp_ = {s.tmp_, n_locations_},
       .time_at_dest_ = {to_mutable_view(s.time_at_dest_), n_locations_},
       .station_mark_ = {to_mutable_view(s.station_mark_)},
       .prev_station_mark_ = {to_mutable_view(s.prev_station_mark_)},

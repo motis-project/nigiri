@@ -59,7 +59,7 @@ R,S,T,RE 1,
                                    stops, stop_times));
 }
 
-template <typename AlgoState, typename Criteria = routing::mc_criteria<>>
+template <typename AlgoState, typename Criteria = void>
 pareto_set<routing::journey> search(timetable const& tt,
                                     stop_idx_t const from,
                                     stop_idx_t const to) {
@@ -104,11 +104,12 @@ TEST(mcraptor, long_route) {
        {stops_t{0U, kStops - 1U}, stops_t{2050U, kStops - 1U}}) {
     auto const raptor = search<routing::raptor_state>(tt, from, to);
     expect_one_ride(tt, raptor, from, to);
-    expect_one_ride(tt, search<routing::mcraptor_state>(tt, from, to), from,
-                    to);
+    expect_one_ride(
+        tt, search<routing::raptor_state, routing::mc_criteria<>>(tt, from, to),
+        from, to);
     expect_one_ride(
         tt,
-        search<routing::mcraptor_state,
+        search<routing::raptor_state,
                routing::non_transit_mode_switches_criteria>(tt, from, to),
         from, to);
   }

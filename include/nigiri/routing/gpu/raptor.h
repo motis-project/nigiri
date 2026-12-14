@@ -53,20 +53,15 @@ struct gpu_rt_timetable {
 std::unique_ptr<void, void (*)(void*)> make_gpu_rtt(timetable const&,
                                                     rt_timetable const&);
 
-struct gpu_mcraptor_state;
 struct device_query;
 struct gpu_mcraptor_limits;
 
 struct gpu_raptor_state {
   explicit gpu_raptor_state(gpu_timetable const&);
-  // BM-RAPTOR: also allocates its bound matrices and the device mc state
-  // (capacities: mc) here, never later
+  // GPU McRAPTOR / BM-RAPTOR: also the mc buffers (capacities: mc) and the
+  // second bound slot, allocated here, never later
   gpu_raptor_state(gpu_timetable const&, gpu_mcraptor_limits const& mc);
   ~gpu_raptor_state();
-
-  // the device state of BM-RAPTOR's mc phases (borrows this state's scratch
-  // and stream), nullptr if constructed without gpu_mcraptor_limits
-  gpu_mcraptor_state* mc_state();
 
   struct impl;
   std::unique_ptr<impl> impl_;

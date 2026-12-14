@@ -55,9 +55,8 @@ TEST(mcraptor_transfer_rules, banned_stop_keeps_walk_ins) {
   auto const q = exact_query(tt, "A", "D", interval{at("09:55"), at("10:05")});
   auto ss = routing::search_state{};
   auto as = routing::raptor_state{};
-  auto ms = routing::mcraptor_state{};
   EXPECT_EQ(1U, routing::bmrap_search<routing::non_transit_criteria>(
-                    tt, nullptr, ss, as, ms, q, direction::kForward)
+                    tt, nullptr, ss, as, q, direction::kForward)
                     .journeys_->size());
 }
 
@@ -91,13 +90,14 @@ TEST(mcraptor_transfer_rules, change_within_stop_is_no_walk) {
       EXPECT_EQ(arr, begin(js)->arrival_time()) << to << " " << engine;
       EXPECT_EQ(0U, begin(js)->non_transit_minutes_) << to << " " << engine;
     };
-    check(mc_search<routing::mcraptor_state, routing::non_transit_criteria>(tt,
-                                                                            q),
-          "cpu");
+    check(
+        mc_search<routing::raptor_state, routing::non_transit_criteria>(tt, q),
+        "cpu");
 #if defined(NIGIRI_CUDA)
     auto const gtt = routing::gpu::gpu_timetable{tt};
-    check(mc_search<routing::gpu::gpu_mcraptor_state,
-                    routing::non_transit_criteria>(tt, q, gtt),
+    check(mc_search<routing::gpu::gpu_raptor_state,
+                    routing::non_transit_criteria>(
+              tt, q, gtt, routing::gpu::gpu_mcraptor_limits{}),
           "gpu");
 #endif
   }

@@ -17,8 +17,6 @@
 #include "nigiri/routing/transfer_time_settings.h"
 #include "nigiri/types.h"
 
-struct CUstream_st;  // cudaStream_t
-
 namespace nigiri::routing::gpu {
 
 // labels of both guide copies (take_guide(), one per direction, sharing the
@@ -33,30 +31,9 @@ struct gpu_mcraptor_limits {
   std::uint32_t guide_labels_{kMcGuideLabels};
 };
 
-// scratch and stream borrowed from the owning scalar state: both engines
-// rewrite the scratch every round, and on one stream never overlap
-struct gpu_mcraptor_scratch {
-  std::uint32_t* et_result_;
-  std::uint32_t* et_task_list_;
-  CUstream_st* stream_;
-  bool* et_result_dirty_;  // set when this state rewrites et_result_
-  device_query* query_;  // the scalar state's query_: [0]=fwd, [1]=bwd
-};
-
-struct gpu_mcraptor_state {
-  explicit gpu_mcraptor_state(
-      gpu_timetable const&,
-      gpu_mcraptor_limits const& = {},
-      std::optional<gpu_mcraptor_scratch> const& = std::nullopt);
-  ~gpu_mcraptor_state();
-
-  struct impl;
-  std::unique_ptr<impl> impl_;
-};
-
 template <direction SearchDir, typename Criteria>
 struct gpu_mcraptor {
-  using algo_state_t = gpu_mcraptor_state;
+  using algo_state_t = gpu_raptor_state;
   using algo_stats_t = raptor_stats;
 
   // without lb pruning the fixed-size bags overflow, unless bounded
@@ -64,11 +41,13 @@ struct gpu_mcraptor {
   static constexpr auto const kDirIdx =
       SearchDir == direction::kForward ? 0U : 1U;
 
+  // fill_dest = false: the state's slot holds q's destinations (BM-RAPTOR:
+  // its scalar engine filled it)
   gpu_mcraptor(timetable const& tt,
                rt_timetable const* rtt,
-               gpu_mcraptor_state& state,
+               gpu_raptor_state& state,
                query const& q,
-               bool with_lb = true);
+               bool fill_dest = true);
 
   raptor_stats get_stats() const { return stats_; }
 
@@ -107,7 +86,7 @@ private:
   timetable const& tt_;
   rt_timetable const* rtt_;
   gpu_rt_timetable const* gpu_rtt_;
-  gpu_mcraptor_state& state_;
+  gpu_raptor_state& state_;
   day_idx_t base_;
   raptor_stats stats_;
   clasz_mask_t allowed_claszes_;

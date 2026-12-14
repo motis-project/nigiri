@@ -11,7 +11,8 @@ interval<unixtime_t> raptor_search_interval(direction,
                                             timetable const&,
                                             query const&);
 
-template <typename Criteria = mc_criteria<>, typename AlgoState>
+// Criteria = void: raptor, else McRAPTOR (on the state's mc buffers)
+template <typename Criteria = void, typename AlgoState>
 routing_result raptor_search(
     timetable const&,
     rt_timetable const*,

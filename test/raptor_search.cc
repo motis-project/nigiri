@@ -87,9 +87,7 @@ auto criteria(pareto_set<routing::journey> const& js) {
   return v;
 }
 
-template <typename State,
-          typename Criteria = routing::mc_criteria<>,
-          typename... StateArgs>
+template <typename State, typename Criteria = void, typename... StateArgs>
 pareto_set<routing::journey> run_search(timetable const& tt,
                                         rt_timetable const* rtt,
                                         routing::query const& q,
@@ -217,7 +215,7 @@ void expect_found_backward(timetable const& tt,
     }
     done.push_back(j.dest_time_);
     bwd_q.start_time_ = j.dest_time_;
-    auto const bwd = run_search<routing::mcraptor_state, Criteria>(
+    auto const bwd = run_search<routing::raptor_state, Criteria>(
         tt, rtt, bwd_q, flip(search_dir));
     for (auto const& x : js) {
       if (x.dest_time_ != j.dest_time_ || !has_ride(x)) {
@@ -249,8 +247,7 @@ pareto_set<routing::journey> expect_superset(timetable const& tt,
                                              std::vector<tuple_t> const& base,
                                              mc_crits const crits,
                                              std::string_view const config) {
-  auto mc =
-      run_search<routing::mcraptor_state, Criteria>(tt, rtt, q, search_dir);
+  auto mc = run_search<routing::raptor_state, Criteria>(tt, rtt, q, search_dir);
   expect_legs_match_criteria(tt, rtt, mc, q.avoided_claszes_, crits, config);
   auto const mc_tuples = journey_tuples(mc);
   for (auto const& t : base) {
@@ -275,8 +272,8 @@ pareto_set<routing::journey> expect_superset(timetable const& tt,
     auto const fastest_direct =
         routing::get_fastest_direct(tt, range_q, search_dir);
     auto from_t = pareto_set<routing::journey>{};
-    for (auto j : run_search<routing::mcraptor_state, Criteria>(
-             tt, rtt, range_q, search_dir)) {
+    for (auto j : run_search<routing::raptor_state, Criteria>(tt, rtt, range_q,
+                                                              search_dir)) {
       j.start_time_ = *t;
       if (j.travel_time() < fastest_direct &&
           j.travel_time() <= q.max_travel_time_) {
@@ -297,9 +294,8 @@ pareto_set<routing::journey> run_bmrap(timetable const& tt,
                                        StateArgs&&... state_args) {
   auto search_state = routing::search_state{};
   auto state = State{std::forward<StateArgs>(state_args)...};
-  auto mc_state = routing::mcraptor_state{};
-  return *routing::bmrap_search<Criteria>(tt, rtt, search_state, state,
-                                          mc_state, q, search_dir)
+  return *routing::bmrap_search<Criteria>(tt, rtt, search_state, state, q,
+                                          search_dir)
               .journeys_;
 }
 
@@ -368,8 +364,8 @@ void expect_gpu_equal(timetable const& tt,
                       pareto_set<routing::journey> const& cpu,
                       mc_crits const crits,
                       std::string_view const config) {
-  auto const gpu = run_search<routing::gpu::gpu_mcraptor_state, Criteria>(
-      tt, rtt, q, search_dir, gpu_tt);
+  auto const gpu = run_search<routing::gpu::gpu_raptor_state, Criteria>(
+      tt, rtt, q, search_dir, gpu_tt, routing::gpu::gpu_mcraptor_limits{});
   EXPECT_EQ(criteria(cpu), criteria(gpu)) << "gpu mcraptor (" << config << ")";
   expect_legs_match_criteria(tt, rtt, gpu, q.avoided_claszes_, crits,
                              fmt::format("gpu {}", config));
@@ -419,8 +415,10 @@ static range_result search_range(timetable const& tt,
               print_results(tt, rtt, gpu_results));
 
     if (mc) {
-      auto const gpu_plain = run_search<routing::gpu::gpu_mcraptor_state>(
-          tt, rtt, q, search_dir, *gpu_tt);
+      auto const gpu_plain =
+          run_search<routing::gpu::gpu_raptor_state, routing::mc_criteria<>>(
+              tt, rtt, q, search_dir, *gpu_tt,
+              routing::gpu::gpu_mcraptor_limits{});
       EXPECT_EQ(base_tuples, journey_tuples(gpu_plain)) << "gpu mcraptor";
       expect_legs_match_criteria(tt, rtt, gpu_plain, q.avoided_claszes_, {},
                                  "gpu mcraptor");
@@ -438,7 +436,8 @@ static range_result search_range(timetable const& tt,
     // without McRAPTOR criteria, mcraptor is raptor - down to the legs (as
     // found: mcraptor does not run optimize_footpaths)
     auto const mc_plain =
-        run_search<routing::mcraptor_state>(tt, rtt, q, search_dir);
+        run_search<routing::raptor_state, routing::mc_criteria<>>(tt, rtt, q,
+                                                                  search_dir);
     if (mc_same_legs) {
       auto as_found_state = routing::raptor_state{};
       as_found_state.skip_optimize_footpaths_ = true;

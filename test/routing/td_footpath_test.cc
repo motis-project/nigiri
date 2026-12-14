@@ -278,7 +278,7 @@ TEST(routing, td_footpath) {
   // end, isn't walking: 3 walks of 10 minutes each.
   auto const walked = [&](routing::query q, direction const dir) {
     auto ss = routing::search_state{};
-    auto state = routing::mcraptor_state{};
+    auto state = routing::raptor_state{};
     auto const r = routing::raptor_search<routing::non_transit_criteria>(
         tt, &rtt, ss, state, std::move(q), dir);
     auto const fastest = std::min_element(

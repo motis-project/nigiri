@@ -130,12 +130,11 @@ TEST(routing, pong_min_lookahead) {
   // start time on-trip (departing then), so it runs an interval from there
   auto ss = routing::search_state{};
   auto rs = routing::raptor_state{};
-  auto ms = routing::mcraptor_state{};
   auto const bmrap = [&](routing::query q) {
     auto const t = std::get<unixtime_t>(q.start_time_);
     q.start_time_ = interval<unixtime_t>{t, t + 1min};
     return *routing::bmrap_search<routing::mc_criteria<>>(
-                tt, nullptr, ss, rs, ms, q, direction::kForward)
+                tt, nullptr, ss, rs, q, direction::kForward)
                 .journeys_;
   };
 

@@ -26,15 +26,15 @@ bool mcraptor_supported(query const& q, rt_timetable const*) {
 template <direction SearchDir, typename Criteria>
 basic_mcraptor<SearchDir, Criteria>::basic_mcraptor(timetable const& tt,
                                                     rt_timetable const* rtt,
-                                                    state_t& state,
+                                                    raptor_state& state,
                                                     query const& q,
-                                                    bool const with_lb)
+                                                    bool const fill_dest)
     : tt_{tt},
       rtt_{rtt},
-      state_{state.resize(n_search_locations(tt, rtt),
-                          tt.n_routes(),
-                          rtt != nullptr ? rtt->n_rt_transports() : 0U)},
-      dest_{state_.dest_[kFwd ? 0U : 1U]},
+      state_{state.mc_.resize(n_search_locations(tt, rtt),
+                              tt.n_routes(),
+                              rtt != nullptr ? rtt->n_rt_transports() : 0U)},
+      dest_{state.dest_[kFwd ? 0U : 1U]},
       start_{.offsets_ = &q.start_,
              .mode_ = q.start_match_mode_,
              .td_ = &q.td_start_},
@@ -46,7 +46,9 @@ basic_mcraptor<SearchDir, Criteria>::basic_mcraptor(timetable const& tt,
       transfer_time_settings_{q.transfer_time_settings_},
       prf_idx_{q.prf_idx_} {
   utl::verify(q.via_stops_.empty(), "mcraptor: via stops not supported");
-  dest_.set(tt, rtt, q, SearchDir, with_lb);
+  if (fill_dest) {
+    dest_.set(tt, rtt, q, SearchDir, kUseLowerBounds);
+  }
   reset_arrivals();
 }
 

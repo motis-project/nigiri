@@ -187,7 +187,6 @@ TEST(routing, pong_steps_no_further_than_the_ping_covers) {
 
   auto ss = routing::search_state{};
   auto rs = routing::raptor_state{};
-  auto ms = routing::mcraptor_state{};
   for (auto const dir : {direction::kForward, direction::kBackward}) {
     auto const fwd = dir == direction::kForward;
     auto const from = day(fwd ? 0U : 9U, "10:00");
@@ -206,8 +205,8 @@ TEST(routing, pong_steps_no_further_than_the_ping_covers) {
           << algo << " K " << (fwd ? "fwd" : "bwd");
     };
     check(*routing::pong_search(tt, nullptr, ss, rs, q, dir).journeys_, "pong");
-    check(*routing::bmrap_search<routing::mc_criteria<>>(tt, nullptr, ss, rs,
-                                                         ms, q, dir)
+    check(*routing::bmrap_search<routing::mc_criteria<>>(tt, nullptr, ss, rs, q,
+                                                         dir)
                .journeys_,
           "bmrap");
   }

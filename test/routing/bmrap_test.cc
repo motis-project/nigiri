@@ -178,15 +178,14 @@ template <typename Criteria>
 run_result bmrapp(fixture const& f, routing::query q, direction const dir) {
   auto ss = routing::search_state{};
   auto as = routing::raptor_state{};
-  auto ms = routing::mcraptor_state{};
-  auto const r = routing::bmrap_search<Criteria>(f.tt_, nullptr, ss, as, ms,
+  auto const r = routing::bmrap_search<Criteria>(f.tt_, nullptr, ss, as,
                                                  std::move(q), dir);
   return {tuples(*r.journeys_), r.interval_, r.algo_stats_};
 }
 
-// Plain range search: with raptor_state the two-criteria search, i.e. the
-// anchor set J_A itself; with an mcraptor state the unrestricted set.
-template <typename AlgoState, typename Criteria = routing::mc_criteria<>>
+// Plain range search: Criteria = void the two-criteria search, i.e. the
+// anchor set J_A itself; with criteria the unrestricted McRAPTOR set.
+template <typename AlgoState, typename Criteria = void>
 run_result reference(fixture const& f, routing::query q, direction const dir) {
   auto ss = routing::search_state{};
   auto as = AlgoState{};
@@ -270,7 +269,7 @@ void expect_restricted_subset_of_mcraptor(direction const dir) {
   auto const q = f.make_query(dir);
   auto const restricted = bmrapp<Criteria>(f, q, dir).js_;
   ASSERT_FALSE(restricted.empty());
-  expect_subset(reference<routing::mcraptor_state, Criteria>(f, q, dir).js_,
+  expect_subset(reference<routing::raptor_state, Criteria>(f, q, dir).js_,
                 restricted, name(dir));
 }
 
@@ -284,7 +283,7 @@ std::vector<tuple_t> restricted_reference(fixture const& f,
                                           routing::query const& q,
                                           direction const dir) {
   auto const fwd = dir == direction::kForward;
-  auto js = reference<routing::mcraptor_state, Criteria>(f, q, dir).js_;
+  auto js = reference<routing::raptor_state, Criteria>(f, q, dir).js_;
   // the tuple is (dep, arr, transfers) in both directions
   auto const dominates = [](tuple_t const& a, tuple_t const& b) {
     return std::get<2>(a) <= std::get<2>(b) &&
@@ -902,9 +901,8 @@ TEST(bmrap, mc_ping_bound_follows_anchor_deadlines) {
   auto const j = tuple_t{day + 6h, day + 8h + 10min, 0U};  // 08:00 -> 10:10
   auto ss = routing::search_state{};
   auto as = routing::raptor_state{};
-  auto ms = routing::mcraptor_state{};
   auto const bm = tuples(*routing::bmrap_search<routing::non_transit_criteria>(
-                              tt, nullptr, ss, as, ms, q, direction::kForward)
+                              tt, nullptr, ss, as, q, direction::kForward)
                               .journeys_);
   ASSERT_FALSE(bm.empty()) << "the anchor itself was not found";
   EXPECT_TRUE(std::find(begin(bm), end(bm), j) != end(bm))
@@ -1006,10 +1004,9 @@ TEST(bmrap, anchor_margin_covers_every_trip_count) {
   auto const j = tuple_t{day + 8h + 20min, day + 13h, 0U};  // 10:20 -> 15:00
   auto ss = routing::search_state{};
   auto as = routing::raptor_state{};
-  auto ms = routing::mcraptor_state{};
   auto const profile =
       tuples(*routing::bmrap_search<routing::non_transit_criteria>(
-                  tt, nullptr, ss, as, ms, q, direction::kForward)
+                  tt, nullptr, ss, as, q, direction::kForward)
                   .journeys_);
   // a fixed window is BMRAPP's "opposed" case: its anchors come from the same
   // range search and close_anchor_profile()
@@ -1093,9 +1090,8 @@ TEST(bmrap, realization_takes_earliest_connections) {
 
     auto ss = routing::search_state{};
     auto as = routing::raptor_state{};
-    auto ms = routing::mcraptor_state{};
     auto const r = routing::bmrap_search<routing::non_transit_criteria>(
-        tt, nullptr, ss, as, ms, q, dir);
+        tt, nullptr, ss, as, q, dir);
     auto const j = std::find_if(begin(*r.journeys_), end(*r.journeys_),
                                 [&](routing::journey const& x) {
                                   return x.departure_time() == day + 8h &&
@@ -1227,9 +1223,8 @@ TEST(bmrap, anchors_are_realized_unlike_pong) {
 
   auto ss = routing::search_state{};
   auto as = routing::raptor_state{};
-  auto ms = routing::mcraptor_state{};
   auto const r = routing::bmrap_search<routing::non_transit_criteria>(
-      tt, nullptr, ss, as, ms, q, direction::kForward);
+      tt, nullptr, ss, as, q, direction::kForward);
   EXPECT_EQ(std::pair(loc("B"), unixtime_t{day + 8h + 40min}),
             transfer(*r.journeys_))
       << "BMRAPP: the earliest arrival at E, via B";
@@ -1353,11 +1348,10 @@ TEST(bmrap, guided_realization_survives_ties) {
             interval<unixtime_t>{day + 8h + 55min, day + 9h + 15min};
       }
       auto ss = routing::search_state{};
-      auto ms = routing::mcraptor_state{};
       auto const check = [&](auto& algo_state, char const* engine) {
         auto const r = routing::bmrap_search<
             routing::non_transit_avoided_modes_mode_switches_criteria>(
-            tt, nullptr, ss, algo_state, ms, q, dir);
+            tt, nullptr, ss, algo_state, q, dir);
         auto const tag =
             fmt::format("{} {} {}", c.name_,
                         dir == direction::kForward ? "fwd" : "bwd", engine);
@@ -1492,9 +1486,8 @@ TEST(bmrap, relaxed_ping_keeps_best_intermodal_arrival) {
 
   auto ss2 = routing::search_state{};
   auto as2 = routing::raptor_state{};
-  auto ms2 = routing::mcraptor_state{};
   expect_subset(tuples(*routing::bmrap_search<routing::mc_criteria<>>(
-                            tt, nullptr, ss2, as2, ms2, q, direction::kForward)
+                            tt, nullptr, ss2, as2, q, direction::kForward)
                             .journeys_),
                 pong, "two destination offsets in one round");
 }
@@ -1509,8 +1502,7 @@ run_result bmrapp_gpu(fixture const& f, routing::query q, direction const dir) {
   auto gtt = routing::gpu::gpu_timetable{f.tt_};
   auto as =
       routing::gpu::gpu_raptor_state{gtt, routing::gpu::gpu_mcraptor_limits{}};
-  auto ms = routing::mcraptor_state{};
-  auto const r = routing::bmrap_search<Criteria>(f.tt_, nullptr, ss, as, ms,
+  auto const r = routing::bmrap_search<Criteria>(f.tt_, nullptr, ss, as,
                                                  std::move(q), dir);
   return {tuples(*r.journeys_), r.interval_, r.algo_stats_};
 }
@@ -1522,10 +1514,10 @@ std::vector<tuple_t> run_gpu_mcraptor(fixture const& f,
                                       direction const dir) {
   auto ss = routing::search_state{};
   auto gtt = routing::gpu::gpu_timetable{f.tt_};
-  auto as = routing::gpu::gpu_mcraptor_state{gtt};
-  return tuples(
-      *(routing::raptor_search(f.tt_, nullptr, ss, as, std::move(q), dir)
-            .journeys_));
+  auto as = routing::gpu::gpu_raptor_state{gtt, {}};
+  return tuples(*(routing::raptor_search<routing::mc_criteria<>>(
+                      f.tt_, nullptr, ss, as, std::move(q), dir)
+                      .journeys_));
 }
 
 template <typename Criteria>
@@ -1543,8 +1535,10 @@ TEST(bmrap, gpu_mcraptor_matches_cpu) {
   auto const f = fixture{};
   for (auto const dir : kDirs) {
     auto const q = f.make_query(dir);
-    EXPECT_EQ(reference<routing::mcraptor_state>(f, q, dir).js_,
-              run_gpu_mcraptor(f, q, dir))
+    EXPECT_EQ(
+        (reference<routing::raptor_state, routing::mc_criteria<>>(f, q, dir)
+             .js_),
+        run_gpu_mcraptor(f, q, dir))
         << name(dir);
   }
 }
@@ -1858,16 +1852,15 @@ TEST(bmrap, opposed_window_dominated_from_past_its_end) {
     };
     auto ss = routing::search_state{};
     auto rs = routing::raptor_state{};
-    auto ms = routing::mcraptor_state{};
     EXPECT_TRUE(no_walk(*routing::bmrap_search<routing::non_transit_criteria>(
-                             tt, nullptr, ss, rs, ms, q, direction::kForward)
+                             tt, nullptr, ss, rs, q, direction::kForward)
                              .journeys_));
 #if defined(NIGIRI_CUDA)
     auto const gtt = routing::gpu::gpu_timetable{tt};
     auto gs = routing::gpu::gpu_raptor_state{
         gtt, routing::gpu::gpu_mcraptor_limits{}};
     EXPECT_TRUE(no_walk(*routing::bmrap_search<routing::non_transit_criteria>(
-                             tt, nullptr, ss, gs, ms, q, direction::kForward)
+                             tt, nullptr, ss, gs, q, direction::kForward)
                              .journeys_))
         << "gpu";
 #endif

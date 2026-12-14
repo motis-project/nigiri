@@ -273,7 +273,7 @@ std::vector<std::string> leg_problems(timetable const& tt,
 template <direction SearchDir>
 routing::routing_result restricted_range_search(timetable const& tt,
                                                 search_state& ss,
-                                                routing::mcraptor_state& state,
+                                                routing::raptor_state& state,
                                                 routing::query q) {
   auto r = routing::raptor_search<bmrapp_criteria_t>(tt, nullptr, ss, state,
                                                      std::move(q), SearchDir);
@@ -730,7 +730,6 @@ struct worker_state {
 
   search_state ss_;
   std::unique_ptr<AlgoState> rs_;
-  routing::mcraptor_state mc_;  // bmrapp's CPU mc phases
 };
 
 template <typename WorkerState,
@@ -1178,7 +1177,7 @@ int main(int argc, char* argv[]) {
                   // Criteria = void => plain bi-criteria (or bmrapp)
                   if (use_bmrap) {
                     return routing::bmrap_search<bmrapp_criteria_t>(
-                        tt, nullptr, w.ss_, *w.rs_, w.mc_, std::move(q), dir);
+                        tt, nullptr, w.ss_, *w.rs_, std::move(q), dir);
                   }
                   return use_pong
                              ? routing::pong_search(tt, nullptr, w.ss_, *w.rs_,
@@ -1189,7 +1188,7 @@ int main(int argc, char* argv[]) {
                 } else {
                   // Criteria != void => McRAPTOR
                   if constexpr (std::is_same_v<AlgoState,
-                                               routing::mcraptor_state> &&
+                                               routing::raptor_state> &&
                                 std::is_same_v<Criteria, bmrapp_criteria_t>) {
                     if (use_restricted) {
                       return dir == direction::kForward
@@ -1210,7 +1209,7 @@ int main(int argc, char* argv[]) {
         try {
           if (run_cpu && use_restricted) {
             cells.push_back(
-                run.template operator()<routing::mcraptor_state,
+                run.template operator()<routing::raptor_state,
                                         bmrapp_criteria_t>("cpu", threads_v));
           } else if (run_cpu) {
             cells.push_back(
@@ -1218,7 +1217,7 @@ int main(int argc, char* argv[]) {
                             mc,
                             [&](auto c) {
                               return run.template
-                              operator()<routing::mcraptor_state, decltype(c)>(
+                              operator()<routing::raptor_state, decltype(c)>(
                                   "cpu", threads_v);
                             })
                       : run.template operator()<routing::raptor_state>(
@@ -1236,16 +1235,15 @@ int main(int argc, char* argv[]) {
                     "gpu", gpu_states_v, *gpu_tt, mc_limits));
           } else if (run_gpu && !use_restricted) {  // a cpu reference
             cells.push_back(
-                is_mc
-                    ? routing::with_mc_criteria(
-                          mc,
-                          [&](auto c) {
-                            return run.template operator()<
-                                routing::gpu::gpu_mcraptor_state, decltype(c)>(
-                                "gpu", gpu_states_v, *gpu_tt, mc_limits);
-                          })
-                    : run.template operator()<routing::gpu::gpu_raptor_state>(
-                          "gpu", gpu_states_v, *gpu_tt));
+                is_mc ? routing::with_mc_criteria(
+                            mc,
+                            [&](auto c) {
+                              return run.template operator()<
+                                  routing::gpu::gpu_raptor_state, decltype(c)>(
+                                  "gpu", gpu_states_v, *gpu_tt, mc_limits);
+                            })
+                      : run.template operator()<routing::gpu::gpu_raptor_state>(
+                            "gpu", gpu_states_v, *gpu_tt));
           }
 #endif
         } catch (std::exception const& e) {

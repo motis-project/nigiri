@@ -13,6 +13,7 @@
 #include "nigiri/common/flat_matrix_view.h"
 #include "nigiri/routing/destinations.h"
 #include "nigiri/routing/limits.h"
+#include "nigiri/routing/raptor/mcraptor_state.h"
 
 namespace nigiri {
 struct timetable;
@@ -112,6 +113,7 @@ struct raptor_state {
 
   std::array<destinations, 2U> dest_;
   destinations no_dest_;
+  mcraptor_state mc_;  // basic_mcraptor
   unsigned n_locations_{};
   std::vector<delta_t> tmp_storage_;
   std::vector<delta_t> best_storage_;

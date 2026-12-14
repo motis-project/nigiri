@@ -183,7 +183,7 @@ inline constexpr auto kNoIdx = ~0U;
 // guided searches: mc_guide_entry, mc_guide_target (mc_criteria.h)
 inline constexpr auto kMcGuideTargetCap = 64U;
 
-// one copy (gpu_mcraptor_state::impl::guide_copy)
+// one copy (gpu_mc_impl::guide_copy)
 struct mc_guide_copy {
   mc_guide_entry* labels_;
   std::uint32_t* begin_;  // n_locations

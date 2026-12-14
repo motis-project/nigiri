@@ -10,6 +10,7 @@
 
 #include "utl/erase_if.h"
 #include "utl/helpers/algorithm.h"
+#include "utl/raii.h"
 #include "utl/verify.h"
 #include "utl/visit.h"
 
@@ -54,8 +55,12 @@ struct bicriteria_algo {
 template <direction SearchDir, typename Criteria, typename AlgoState>
 struct mc_algo {
   using type = basic_mcraptor<SearchDir, Criteria>;
-  using state = mcraptor_state;
 };
+
+// GPU: the mc bags live in the raptor round times (gpu_mc_impl), each side
+// leaves them all-invalid before the other runs
+template <typename AlgoState>
+constexpr auto const kSharedBags = false;
 
 #if defined(NIGIRI_CUDA)
 template <direction SearchDir, bool Rt, bool WithBounds>
@@ -66,8 +71,10 @@ struct bicriteria_algo<SearchDir, Rt, gpu::gpu_raptor_state, WithBounds> {
 template <direction SearchDir, typename Criteria>
 struct mc_algo<SearchDir, Criteria, gpu::gpu_raptor_state> {
   using type = gpu::gpu_mcraptor<SearchDir, Criteria>;
-  using state = gpu::gpu_mcraptor_state;
 };
+
+template <>
+constexpr auto const kSharedBags<gpu::gpu_raptor_state> = true;
 #endif
 
 std::array<unixtime_t, kMaxTransfers + 2U> all_rounds(unixtime_t const t) {
@@ -184,14 +191,12 @@ bounds_view compute_bounds(timetable const& tt,
 // mc phases: they run in sequence, and a phase guided by another's labels reads
 // a copy of them.
 template <direction SearchDir, bool Rt, typename Criteria, typename AlgoState>
-routing_result bmrap(
-    timetable const& tt,
-    rt_timetable const* rtt,
-    search_state& s_state,
-    AlgoState& r_state,
-    typename mc_algo<SearchDir, Criteria, AlgoState>::state& mc_state,
-    query q,
-    std::optional<std::chrono::seconds> const timeout) {
+routing_result bmrap(timetable const& tt,
+                     rt_timetable const* rtt,
+                     search_state& s_state,
+                     AlgoState& r_state,
+                     query q,
+                     std::optional<std::chrono::seconds> const timeout) {
   constexpr auto const kFwd = (SearchDir == direction::kForward);
   static constexpr auto const kDir = duration_t{kFwd ? 1 : -1};
   using ping_t = typename bicriteria_algo<SearchDir, Rt, AlgoState>::type;
@@ -243,8 +248,20 @@ routing_result bmrap(
   // after the range search: its engine fills the same state slots
   auto ping = ping_t{tt, rtt, r_state, q};
   auto pong = pong_t{tt, rtt, r_state, qf, false};
-  auto mc_ping = mc_ping_t{tt, rtt, mc_state, q, ping_t::kUseLowerBounds};
-  auto mc_pong = mc_pong_t{tt, rtt, mc_state, qf, false};
+  auto mc_ping = mc_ping_t{tt, rtt, r_state, q, false};  // ping filled it
+  auto mc_pong = mc_pong_t{tt, rtt, r_state, qf, false};  // pong filled it
+  auto const release_raptor = [&]() {
+    if constexpr (kSharedBags<AlgoState>) {
+      pong.reset_arrivals();
+      pong.next_start_time();  // tmp_, best_
+    }
+  };
+  auto const release_mc = [&]() {
+    if constexpr (kSharedBags<AlgoState>) {
+      mc_ping.reset_arrivals();
+    }
+  };
+  auto const release_mc_on_exit = utl::finally{[&]() { release_mc(); }};
   sw.lap(stats.setup_time_);
 
   auto all_anchors = std::vector<triple>{};
@@ -345,6 +362,7 @@ routing_result bmrap(
     if (!anchors_valid_until.has_value() ||
         is_better(*anchors_valid_until, start_time)) {
       ++stats.anchor_recomputes_;
+      release_mc();
 
       // ---- 1. PING ----
       sw = stopwatch{};
@@ -436,6 +454,7 @@ routing_result bmrap(
           stats.slacked_pong_, &fwd_bounds);
       sw.lap(stats.slacked_pong_time_);
       mc_ping.set_bounds(bounds, bounds.max_k_);  // staggered: all end there
+      release_raptor();
     }
     ++stats.steps_;
 
@@ -672,40 +691,25 @@ routing_result bmrap_search(timetable const& tt,
                             rt_timetable const* rtt,
                             search_state& s_state,
                             AlgoState& algo_state,
-                            [[maybe_unused]] mcraptor_state& mc_state,
                             query q,
                             direction const search_dir,
                             std::optional<std::chrono::seconds> const timeout) {
-  auto const run = [&](auto& mc) {
-    auto const go = [&]<direction Dir, bool Rt>() {
-      return bmrap<Dir, Rt, Criteria, AlgoState>(tt, rtt, s_state, algo_state,
-                                                 mc, std::move(q), timeout);
-    };
-    auto const fwd = search_dir == direction::kForward;
-    return rtt == nullptr
-               ? (fwd ? go.template operator()<direction::kForward, false>()
-                      : go.template operator()<direction::kBackward, false>())
-               : (fwd ? go.template operator()<direction::kForward, true>()
-                      : go.template operator()<direction::kBackward, true>());
+  auto const go = [&]<direction Dir, bool Rt>() {
+    return bmrap<Dir, Rt, Criteria, AlgoState>(tt, rtt, s_state, algo_state,
+                                               std::move(q), timeout);
   };
-
-#if defined(NIGIRI_CUDA)
-  if constexpr (std::is_same_v<AlgoState, gpu::gpu_raptor_state>) {
-    auto* const mc = algo_state.mc_state();
-    utl::verify(mc != nullptr,
-                "bmrap: GPU state without BM-RAPTOR (gpu_mcraptor_limits)");
-    return run(*mc);
-  } else
-#endif
-  {
-    return run(mc_state);
-  }
+  auto const fwd = search_dir == direction::kForward;
+  return rtt == nullptr
+             ? (fwd ? go.template operator()<direction::kForward, false>()
+                    : go.template operator()<direction::kBackward, false>())
+             : (fwd ? go.template operator()<direction::kForward, true>()
+                    : go.template operator()<direction::kBackward, true>());
 }
 
-#define NIGIRI_BMRAPP_INSTANTIATE(C, S)                         \
-  template routing_result bmrap_search<C>(                      \
-      timetable const&, rt_timetable const*, search_state&, S&, \
-      mcraptor_state&, query, direction, std::optional<std::chrono::seconds>);
+#define NIGIRI_BMRAPP_INSTANTIATE(C, S)                                \
+  template routing_result bmrap_search<C>(                             \
+      timetable const&, rt_timetable const*, search_state&, S&, query, \
+      direction, std::optional<std::chrono::seconds>);
 
 NIGIRI_BMRAPP_INSTANTIATE(mc_criteria<>, raptor_state)
 NIGIRI_BMRAPP_INSTANTIATE(non_transit_criteria, raptor_state)
