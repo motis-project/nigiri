@@ -136,13 +136,13 @@ void add_anchor(std::vector<triple>& anchors, triple const& a) {
 }
 
 // tau_dep^<-(v, i) (see get_bound_runs()): the runs share one rRAPTOR, whose
-// accumulated maximum is the union. `horizon`: the far end of the main search.
+// accumulated maximum is the union.
 template <direction SearchDir, bool Rt, typename AlgoState>
 bounds_view compute_bounds(timetable const& tt,
                            rt_timetable const* rtt,
                            query const& q,
                            std::vector<triple> const& anchors,
-                           unixtime_t const horizon,
+                           unixtime_t const start_time,
                            std::uint8_t const max_k,
                            AlgoState& state,
                            raptor_stats& stats,
@@ -160,12 +160,12 @@ bounds_view compute_bounds(timetable const& tt,
 
   auto starts = std::vector<start>{};
   auto results = pareto_set<journey>{};
-  for (auto const& run : get_bound_runs<SearchDir>(anchors, horizon, max_k)) {
+  for (auto const& run : get_bound_runs<SearchDir>(anchors, max_k)) {
     // staggered: slot i = "i trips remaining" for every run
     r.set_start_round(static_cast<unsigned>(max_k - run.max_k_));
     add_starts(r, tt, rtt, qf, kPruneDir, run.slacked_arr_, starts);
     r.execute(run.slacked_arr_, static_cast<std::uint8_t>(run.max_k_ - 1U),
-              all_rounds(horizon), results);
+              all_rounds(start_time), results);
   }
   stats = stats + r.get_stats();
 
@@ -397,8 +397,7 @@ routing_result bmrap(timetable const& tt,
                   })->start_time_;
               pong.set_bounds(fwd_bounds, max_transfers + 1U);
               add_starts_bwd(pong, arr);
-              pong.execute(arr, max_transfers, all_rounds(loosest - kDir),
-                           tight);
+              pong.execute(arr, max_transfers, all_rounds(loosest), tight);
               for (auto const& j : group) {
                 utl::verify(utl::any_of(tight,
                                         [&](journey const& t) {
@@ -441,9 +440,9 @@ routing_result bmrap(timetable const& tt,
 
       // ---- 3. SLACKED PONG ----
       sw = stopwatch{};
-      bounds = compute_bounds<SearchDir, Rt>(
-          tt, rtt, q, anchors, /*horizon=*/start_time - kDir, max_k, r_state,
-          stats.slacked_pong_, &fwd_bounds);
+      bounds = compute_bounds<SearchDir, Rt>(tt, rtt, q, anchors, start_time,
+                                             max_k, r_state,
+                                             stats.slacked_pong_, &fwd_bounds);
       sw.lap(stats.slacked_pong_time_);
       mc_ping.set_bounds(bounds, bounds.max_k_);  // staggered: all end there
       release_raptor();
@@ -584,7 +583,7 @@ routing_result bmrap(timetable const& tt,
     // ---- 6. ADVANCE ----
     // past the loosest departure at or after the step over anchors, mc journeys
     // and skipped groups: the mc set can change between anchor departures; one
-    // before the step (pong bound loosest - 1 min) would stall the scan
+    // before the step (mc pong bound step - 1 min) would stall the scan
     auto loosest_dep = std::optional<unixtime_t>{};
     auto const consider = [&](unixtime_t const d) {
       if (!is_better(d, start_time) &&

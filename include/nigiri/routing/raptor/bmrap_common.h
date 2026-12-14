@@ -108,14 +108,6 @@ bool outside_restriction(std::vector<triple> const& anchors, triple const& j) {
          });
 }
 
-// tau_dep^<-(v, i): the paper's reverse search per anchor from its deadline,
-// capped at its slacked k (compute_bounds() in bmrap.cc): per anchor
-// its deadline and slacked k, reduced to the front over both. The
-// paper's cap: a journey with as many trips as an earlier-arriving anchor has
-// that one (or a better one) as A(J). A journey departing after that anchor is
-// found by a later step, which no longer has it - if the anchor departs at or
-// after the step (horizon + 1): the pong can move one before it, and the next
-// step starts after the step's first departure.
 struct bound_run {
   bool operator==(bound_run const&) const = default;
 
@@ -125,16 +117,13 @@ struct bound_run {
 
 template <direction SearchDir>
 std::vector<bound_run> get_bound_runs(std::vector<triple> const& anchors,
-                                      unixtime_t const horizon,
                                       std::uint8_t const max_k) {
   auto runs = std::vector<bound_run>{};
   runs.reserve(anchors.size());
   for (auto const& a : anchors) {
     auto run_max_k = slacked_k(a.trips_, max_k);
     for (auto const& x : anchors) {
-      if (x.trips_ > a.trips_ &&  //
-          is_better<SearchDir>(x.arr_, a.arr_) &&  //
-          is_better<SearchDir>(horizon, x.dep_)) {
+      if (x.trips_ > a.trips_ && is_better<SearchDir>(x.arr_, a.arr_)) {
         run_max_k =
             std::min(run_max_k, static_cast<std::uint8_t>(x.trips_ - 1U));
       }

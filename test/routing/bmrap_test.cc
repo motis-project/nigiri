@@ -742,34 +742,21 @@ TEST(bmrap, restriction_uses_the_front_of_j) {
   EXPECT_TRUE(outside(11, 24)) << "only within R's deadline: R does not count";
 }
 
-// get_fastest_direct() scales the footpath distance by fastest_direct_factor_
-// in 16 bit minutes: benchmarks disable the cap with a large factor, which
-// wrapped around to a tiny bound, and every engine filtered all journeys.
-// The anchors of one step of a Europe-wide query (2026-11-24, step 12:30). The
-// pong moved one of them (12:29) before the step. It must not cap the anchor
-// 13:27 -> 16:28: a journey departing at 12:32 with 7 trips (A(J) that anchor,
-// deadline 17:59) departs after it, and the next step (12:33) no longer covers
-// 12:32. Capped by it, the run allowed 6 trips and pruned the journey.
-TEST(bmrap, slacked_k_cap_skips_anchors_before_the_step) {
+// The paper's cap: an earlier-arriving anchor with more trips caps a run at its
+// trips - 1 (anchors of one step of a Europe-wide query, step 12:30).
+TEST(bmrap, bound_runs_cap) {
   using routing::triple;
   auto const day = unixtime_t{sys_days{2026_y / November / 24}};
   auto const at = [&](int const h, int const m) {
     return day + std::chrono::hours{h} + std::chrono::minutes{m};
   };
   auto const anchors = std::vector<triple>{{at(12, 32), at(15, 28), 8U},
-                                           {at(12, 29), at(15, 28), 7U},
-                                           {at(12, 29), at(16, 28), 5U},
                                            {at(13, 27), at(16, 28), 6U},
                                            {at(13, 27), at(17, 28), 5U}};
-  auto const runs = routing::get_bound_runs<direction::kForward>(
-      anchors, /*horizon=*/at(12, 29), /*max_k=*/10U);
-  // slacked_k() of each, capped only by anchors departing from 12:30 on;
-  // 13:27 -> 16:28 (17:59, 7) is covered by 12:29 -> 16:28 (18:28, 7)
-  EXPECT_EQ((std::vector<routing::bound_run>{{at(16, 56), 10U},
-                                             {at(16, 58), 9U},
-                                             {at(18, 28), 7U},
-                                             {at(19, 29), 5U}}),
-            runs);
+  // slacked_k() 10, 8 and 7: 8 capped by the 8-trip anchor, 7 by the 6-trip one
+  EXPECT_EQ((std::vector<routing::bound_run>{
+                {at(16, 56), 10U}, {at(17, 59), 7U}, {at(19, 29), 5U}}),
+            routing::get_bound_runs<direction::kForward>(anchors, 10U));
 }
 
 namespace {
