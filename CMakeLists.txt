@@ -30,6 +30,7 @@ if (NOT DEFINED PROJECT_IS_TOP_LEVEL OR PROJECT_IS_TOP_LEVEL)
   set(MZ_OPENSSL OFF CACHE BOOL "Enables OpenSSL for encryption")
   set(MZ_LIBBSD OFF CACHE BOOL "Builds with libbsd crypto random")
   set(MZ_DECOMPRESS_ONLY ON CACHE BOOL "Builds only the decompression code")
+  include(cmake/minizip-ng-deps.cmake)
 endif ()
 
 include(cmake/pkg.cmake)
