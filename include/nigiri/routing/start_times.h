@@ -41,12 +41,11 @@ void get_starts(
 
 void expand_td_offsets(timetable const&, rt_timetable const*, query&);
 
-void collect_destinations(timetable const&,
-                          rt_timetable const*,
-                          std::vector<offset> const& destinations,
-                          location_match_mode const,
-                          bitvec& is_destination,
-                          std::vector<std::uint16_t>& dist_to_dest);
+std::vector<offset> collect_destinations(
+    timetable const&,
+    rt_timetable const*,
+    std::vector<offset> const& destinations,
+    location_match_mode);
 
 void collect_via_destinations(timetable const&,
                               rt_timetable const*,

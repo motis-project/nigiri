@@ -6,6 +6,7 @@
 
 #include "date/date.h"
 
+#include "utl/enumerate.h"
 #include "utl/helpers/algorithm.h"
 #include "utl/overloaded.h"
 #include "utl/progress_tracker.h"

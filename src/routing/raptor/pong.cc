@@ -108,95 +108,22 @@ routing_result pong(timetable const& tt,
       [](unixtime_t const start_time) {
         return interval<unixtime_t>{start_time, start_time};
       });
-  auto const base_day =
-      day_idx_t{std::chrono::duration_cast<date::days>(
-                    std::chrono::round<std::chrono::days>(
-                        search_interval.from_ +
-                        ((search_interval.to_ - search_interval.from_) / 2)) -
-                    tt.internal_interval().from_)
-                    .count()};
-
   auto const lookahead_end = kFwd ? search_interval.from_ + kMaxLookAhead
                                   : search_interval.to_ - kMaxLookAhead;
 
   // ====
   // PING
   // ----
-  auto ping_dist_to_dest = std::vector<std::uint16_t>{};
-  auto ping_is_dest = bitvec{};
-  auto ping_is_via = std::array<bitvec, kMaxVias>{};
-  collect_destinations(tt, rtt, q.destination_, q.dest_match_mode_,
-                       ping_is_dest, ping_dist_to_dest);
-  for (auto const [i, via] : utl::enumerate(q.via_stops_)) {
-    collect_via_destinations(tt, rtt, via.location_, ping_is_via[i]);
-  }
-
-  auto lb_time = std::chrono::steady_clock::duration{};
-  auto const ping_lb_start = std::chrono::steady_clock::now();
-  auto ping_lb = std::vector<std::uint16_t>{};
-  if constexpr (ping_algo_t::kUseLowerBounds) {
-    dijkstra(tt, rtt, q, SearchDir, ping_lb);
-  }
-  lb_time += std::chrono::steady_clock::now() - ping_lb_start;
-
-  auto ping = ping_algo_t{tt,
-                          rtt,
-                          r_state,
-                          ping_is_dest,
-                          ping_is_via,
-                          ping_dist_to_dest,
-                          q.td_dest_,
-                          ping_lb,
-                          q.via_stops_,
-                          base_day,
-                          q.allowed_claszes_,
-                          required_filters(q),
-                          q.transfer_time_settings_,
-                          q.prf_idx_};
+  auto const setup_start = std::chrono::steady_clock::now();
+  auto ping = ping_algo_t{tt, rtt, r_state, q};
 
   // ====
   // PONG
   // ----
   q.flip_dir();
-
-  auto pong_dist_to_dest = std::vector<std::uint16_t>{};
-  auto pong_is_dest = bitvec{};
-  collect_destinations(tt, rtt, q.destination_, q.dest_match_mode_,
-                       pong_is_dest, pong_dist_to_dest);
-
-  auto pong_is_via = std::array<bitvec, kMaxVias>{};
-  for (auto const [i, via] : utl::enumerate(q.via_stops_)) {
-    collect_via_destinations(tt, rtt, via.location_, pong_is_via[i]);
-  }
-
-  auto const pong_lb_start = std::chrono::steady_clock::now();
-  auto pong_lb = std::vector<std::uint16_t>{};
-  if constexpr (pong_algo_t::kUseLowerBounds) {
-    if (kPruneWithPingBounds) {
-      pong_lb.assign(rtt == nullptr ? tt.n_locations() : rtt->n_locations(),
-                     0U);
-    } else {
-      dijkstra(tt, rtt, q, flip(SearchDir), pong_lb);
-    }
-  }
-  lb_time += std::chrono::steady_clock::now() - pong_lb_start;
-
-  auto pong = pong_algo_t{tt,
-                          rtt,
-                          r_state,
-                          pong_is_dest,
-                          pong_is_via,
-                          pong_dist_to_dest,
-                          q.td_dest_,
-                          pong_lb,
-                          q.via_stops_,
-                          base_day,
-                          q.allowed_claszes_,
-                          required_filters(q),
-                          q.transfer_time_settings_,
-                          q.prf_idx_};
-
+  auto pong = pong_algo_t{tt, rtt, r_state, q, !kPruneWithPingBounds};
   q.flip_dir();
+  auto const setup_time = std::chrono::steady_clock::now() - setup_start;
 
   // ========
   // >> PLAY!
@@ -206,8 +133,8 @@ routing_result pong(timetable const& tt,
       .journeys_ = &s_state.results_,
       .interval_ = search_interval,
       .search_stats_ =
-          {.lb_time_ = static_cast<std::uint64_t>(
-               std::chrono::duration_cast<std::chrono::milliseconds>(lb_time)
+          {.setup_time_ = static_cast<std::uint64_t>(
+               std::chrono::duration_cast<std::chrono::milliseconds>(setup_time)
                    .count())},
       .algo_stats_ = {}};
   auto start_time =

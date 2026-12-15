@@ -134,8 +134,6 @@ struct gpu_raptor_state::impl {
   device_buffer<std::pair<location_idx_t, unixtime_t>> starts_dev_;
 
   // reusable reconstruction buffers
-  pinned_host_buffer<location_idx_t> rec_dest_pin_;
-  device_buffer<location_idx_t> rec_dest_;
   device_buffer<gpu_journey> rec_out_;
   pinned_host_buffer<gpu_journey> rec_host_out_;
 
@@ -158,22 +156,11 @@ gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt)
 gpu_raptor_state::~gpu_raptor_state() = default;
 
 template <direction SearchDir, bool WithBounds>
-gpu_raptor<SearchDir, WithBounds>::gpu_raptor(
-    timetable const& tt,
-    rt_timetable const* rtt,
-    gpu_raptor_state& state,
-    nigiri::bitvec const& is_dest,
-    std::array<nigiri::bitvec, kMaxVias> const& /* is_via (GPU: no vias) */,
-    std::vector<std::uint16_t> const& dist_to_dest,
-    hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest,
-    std::vector<std::uint16_t> const& /* lb (GPU: no lower bounds) */,
-    std::vector<via_stop> const& via_stops,
-    day_idx_t const base,
-    clasz_mask_t const allowed_claszes,
-    filter_mask_t const required_filters,
-    transfer_time_settings const& tts,
-    profile_idx_t const prf_idx,
-    mc_context const&)
+gpu_raptor<SearchDir, WithBounds>::gpu_raptor(timetable const& tt,
+                                              rt_timetable const* rtt,
+                                              gpu_raptor_state& state,
+                                              query const& q,
+                                              bool)
     : tt_{tt},
       rtt_{rtt},
       gpu_rtt_{rtt == nullptr ? nullptr
@@ -181,20 +168,19 @@ gpu_raptor<SearchDir, WithBounds>::gpu_raptor(
                                     rtt->gpu_rtt_.ptr_.get())},
       n_locations_{state.impl_->tt_.n_locations_},
       state_{state},
-      is_dest_{is_dest},
-      base_{base},
-      allowed_claszes_{allowed_claszes},
-      required_filters_{required_filters},
-      transfer_time_settings_{tts},
-      prf_idx_{prf_idx},
+      base_{base_day(tt, q)},
+      allowed_claszes_{q.allowed_claszes_},
+      required_filters_{required_filters(q)},
+      transfer_time_settings_{q.transfer_time_settings_},
+      prf_idx_{q.prf_idx_},
       bounds_{state.impl_->bounds_dev_.ptr_} {
   utl::verify(rtt == nullptr || gpu_rtt_ != nullptr,
               "GPU raptor: rt search requires the uploaded device rt "
               "timetable (rt_timetable::gpu_rtt_)");
   state_.impl_->resize_rt(rtt == nullptr ? 0U : rtt->n_rt_transports());
   reset_arrivals();
-  state_.impl_->query_[kDirIdx].upload_async(
-      is_dest, dist_to_dest, td_dist_to_dest, {}, state_.impl_->stream_);
+  state_.impl_->query_[kDirIdx].set(tt, rtt, q, SearchDir, kUseLowerBounds,
+                                    state_.impl_->stream_);
 }
 
 template <direction SearchDir, bool WithBounds>
@@ -324,33 +310,40 @@ __global__ void transfers_footpaths_kernel(raptor_impl<SearchDir, WithBounds> r,
 }
 
 template <direction PingDir>
-__global__ void fill_bounds_kernel(
-    std::uint64_t const* const round_times,
-    delta_t* const bounds,
-    std::uint32_t const n_locations,
-    std::uint32_t const n_rows,
-    cuda::std::span<std::uint64_t const> const td_stops) {
+__global__ void fill_bounds_kernel(std::uint64_t const* const round_times,
+                                   delta_t* const bounds,
+                                   std::uint32_t const n_locations,
+                                   std::uint32_t const n_rows,
+                                   device_timetable const tt,
+                                   device_rt_timetable const rtt,
+                                   transfer_time_settings const tts) {
+  constexpr auto const kPassAll = PingDir == direction::kForward
+                                      ? std::numeric_limits<delta_t>::min()
+                                      : std::numeric_limits<delta_t>::max();
+  auto const n_used = tt.n_static_locations_ +
+                      static_cast<std::uint32_t>(rtt.rt_base_.data_.size());
   auto const gid = get_global_thread_id();
   auto const stride = get_global_stride();
-  for (auto l = gid; l < n_locations; l += stride) {
-    if (l / 64U < td_stops.size() && test_bit(td_stops.data(), l)) {
-      // Stop has td_footpaths -> no bounds.
-      constexpr auto const kPassAll = PingDir == direction::kForward
-                                          ? std::numeric_limits<delta_t>::min()
-                                          : std::numeric_limits<delta_t>::max();
+  for (auto l = gid; l < n_used; l += stride) {
+    auto const transfer_time = tt.get_transfer_time(rtt, location_idx_t{l});
+    if (transfer_time == kNoTransferAllowedMinutes) {  // no bounds
       for (auto k = 0U; k != n_rows; ++k) {
         bounds[k * n_locations + l] = kPassAll;
       }
       continue;
     }
 
-    auto best_key = std::uint16_t{0xFFFFU};  // worst key = invalid
+    // Adjust for transfer time.
+    auto const off = (PingDir == direction::kForward ? 1 : -1) *
+                     adjusted_transfer_time(tts, transfer_time);
+    auto best = kInvalidDelta<PingDir>;
     for (auto k = 0U; k != n_rows; ++k) {
-      auto const key = static_cast<std::uint16_t>(
-          round_times[k * n_locations + l] >> kBcBits);
-      best_key = key < best_key ? key : best_key;
+      auto const t =
+          device_times<PingDir, 1U>::from_key(static_cast<std::uint16_t>(
+              round_times[k * n_locations + l] >> kBcBits));
+      best = (PingDir == direction::kForward ? t < best : t > best) ? t : best;
       bounds[k * n_locations + l] =
-          device_times<PingDir, 1U>::from_key(best_key);
+          best == kInvalidDelta<PingDir> ? best : clamp(best - off);
     }
   }
 }
@@ -358,16 +351,12 @@ __global__ void fill_bounds_kernel(
 template <direction SearchDir, bool WithBounds>
 void gpu_raptor<SearchDir, WithBounds>::fill_bounds(std::size_t const n_rows) {
   auto& s = *state_.impl_;
-  auto td_stops = cuda::std::span<std::uint64_t const>{};
-  if (gpu_rtt_ != nullptr && has_profile_td_footpaths(prf_idx_)) {
-    auto const& blocks = SearchDir == direction::kForward
-                             ? gpu_rtt_->impl_->has_td_out_[prf_idx_]
-                             : gpu_rtt_->impl_->has_td_in_[prf_idx_];
-    td_stops = to_view(blocks);
-  }
   launch(fill_bounds_kernel<SearchDir>, s.stream_, ptr(s.round_times_),
          s.bounds_dev_.ptr_, s.tt_.n_locations_,
-         static_cast<std::uint32_t>(n_rows), td_stops);
+         static_cast<std::uint32_t>(n_rows), s.tt_,
+         gpu_rtt_ != nullptr ? gpu_rtt_->impl_->to_device_rt_timetable(prf_idx_)
+                             : device_rt_timetable{},
+         transfer_time_settings_);
 }
 
 template <typename Fn>
@@ -537,23 +526,15 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   s.has_reusable_round_times_ = true;
 
   // === DEVICE RECONSTRUCT ===
-  auto dest_list = std::vector<location_idx_t>{};
-  if (s.query_[kDirIdx].is_intermodal_dest_) {
-    dest_list.push_back(get_special_station(special_station::kEnd));
-  } else {
-    is_dest_.for_each_set_bit([&](auto const i) {
-      dest_list.push_back(location_idx_t{static_cast<std::uint32_t>(i)});
-    });
-  }
-  if (dest_list.empty()) {
+  auto const& dest = s.query_[kDirIdx].dest_locs_.dev_;
+  if (dest.empty()) {
     return;
   }
 
-  auto const n_dest = static_cast<std::uint32_t>(dest_list.size());
+  auto const n_dest = static_cast<std::uint32_t>(dest.size());
   auto const total = n_dest * end_k;
 
-  auto* const dest_dev =
-      s.rec_dest_pin_.upload_async(s.rec_dest_, dest_list, s.stream_);
+  auto* const dest_dev = dest.data();
   auto* const rec_out_dev = s.rec_out_.ensure(total, s.stream_);
 
   {

@@ -11,6 +11,7 @@
 
 #include "nigiri/common/delta_t.h"
 #include "nigiri/common/flat_matrix_view.h"
+#include "nigiri/routing/destinations.h"
 #include "nigiri/routing/limits.h"
 
 namespace nigiri {
@@ -101,6 +102,7 @@ struct raptor_state {
 
   bool skip_optimize_footpaths_{false};
 
+  std::array<destinations, 2U> dest_;
   unsigned n_locations_{};
   std::vector<delta_t> tmp_storage_;
   std::vector<delta_t> best_storage_;
