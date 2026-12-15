@@ -658,40 +658,6 @@ std::vector<double> run_load(
   return lat;
 }
 
-// bmrapp: the average time per phase (bmrapp_ms_* stats) over the answered
-// queries, and what the phases leave of the average latency
-void print_phases(
-    std::string const& tag,
-    std::vector<double> const& latencies,
-    std::vector<std::map<std::string, std::uint64_t>> const& stats) {
-  constexpr auto kPrefix = std::string_view{"bmrapp_ms_"};
-  auto sum = std::map<std::string, double>{};
-  auto latency = 0.0;
-  auto n = 0U;
-  for (auto i = 0U; i != stats.size(); ++i) {
-    if (latencies[i] < 0.0 || !stats[i].contains("bmrapp_steps")) {
-      continue;
-    }
-    ++n;
-    latency += latencies[i];
-    for (auto const& [k, v] : stats[i]) {
-      if (k.starts_with(kPrefix)) {
-        sum[k.substr(kPrefix.size())] += static_cast<double>(v);
-      }
-    }
-  }
-  if (n == 0U) {
-    return;
-  }
-  auto line = fmt::format("  phases {} (avg ms, n={}):", tag, n);
-  auto phases = 0.0;
-  for (auto const& [k, v] : sum) {
-    line += fmt::format(" {}={:.0f}", k, v / n);
-    phases += v;
-  }
-  fmt::println("{} other={:.0f}", line, (latency - phases) / n);
-}
-
 // --stats_path: one JSON line per (cell, query) - latency, result count, the
 // query window and covered interval (unix minutes) and the algo stats
 auto stats_out = std::ofstream{};
@@ -769,7 +735,6 @@ result_set run_cell(
           out.intervals_[i] = r.interval_;
           stats[i] = r.algo_stats_;
         });
-    print_phases(tag, out.latencies_, stats);
     dump_stats(tag, queries, out, stats);
   }
 
