@@ -322,26 +322,12 @@ routing_result bmrap(timetable const& tt,
   auto max_k = std::uint8_t{0U};
   auto anchors_valid_until = std::optional<unixtime_t>{};
 
-  // The restriction applies when counting, not on insertion: A(J) is only
-  // final once the scan has passed J's departure.
   auto const n_results = [&](bool const include_too_slow) {
     return utl::count_if(s_state.results_, [&](journey const& j) {
-      if (!is_better(j.start_time_, start_time) ||
-          outside_restriction<SearchDir>(all_anchors, triple_of(j))) {
-        return false;
-      }
-      if (!include_too_slow && !(j.travel_time() < fastest_direct &&
-                                 j.travel_time() <= q.max_travel_time_)) {
-        return false;
-      }
-      return !utl::any_of(s_state.results_, [&](journey const& o) {
-        if (&o == &j || !o.dominates(j)) {
-          return false;
-        }
-        // every Pareto-optimal journey counts, as in the response; exact
-        // duplicates once
-        return !j.dominates(o) || &o < &j;
-      });
+      return is_better(j.start_time_, start_time) &&
+             !outside_restriction<SearchDir>(all_anchors, triple_of(j)) &&
+             (include_too_slow || (j.travel_time() < fastest_direct &&
+                                   j.travel_time() <= q.max_travel_time_));
     });
   };
 
