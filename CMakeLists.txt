@@ -34,6 +34,7 @@ if (NOT DEFINED PROJECT_IS_TOP_LEVEL OR PROJECT_IS_TOP_LEVEL)
 endif ()
 
 include(cmake/pkg.cmake)
+include(cmake/minizip-ng-vendored-zstd.cmake)
 
 
 # --- GTFS-RT PROTOBUF ---
