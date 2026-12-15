@@ -252,7 +252,7 @@ struct raptor {
       std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
       pareto_set<journey>& results) {
     auto const end_k = max_transfers + 2U + start_round_;
-    slack_origin_ = unix_to_delta(base(), start_time);
+    start_time_ = unix_to_delta(base(), start_time);
 
     for (auto k = 0U; k != time_at_dest_.size(); ++k) {
       time_at_dest_[k] =
@@ -1416,12 +1416,12 @@ private:
     if constexpr (SearchMode == search_mode::kOneToAll) {
       return;
     }
-    auto const travel = static_cast<double>(dir(t - slack_origin_));
+    auto const travel = static_cast<double>(dir(t - start_time_));
     auto const slacked =
-        !slacked_dest_pruning_ || travel <= 0.0
+        !slacked_dest_pruning_
             ? t
             : clamp(
-                  static_cast<int>(slack_origin_) +
+                  static_cast<int>(start_time_) +
                   dir(static_cast<int>(std::llround(slacked_travel(travel)))));
     for (auto i = k; i != time_at_dest_.size(); ++i) {
       time_at_dest_[i] = get_best(time_at_dest_[i], slacked);
@@ -1440,8 +1440,8 @@ private:
   std::span<std::array<delta_t, Vias + 1>> best_;
   flat_matrix_view<std::array<delta_t, Vias + 1>> round_times_;
   unsigned start_round_{0U};
-  // see enable_slacked_dest_pruning(), from execute()'s start time
-  delta_t slack_origin_{0};
+  // execute()'s start time: the arrival slack is measured from it
+  delta_t start_time_{0};
   bool slacked_dest_pruning_{false};
   destinations& dest_;
   bitvec const& is_dest_{dest_.is_dest_};

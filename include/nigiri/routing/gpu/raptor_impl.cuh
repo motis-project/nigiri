@@ -1019,11 +1019,11 @@ struct raptor_impl {
 
   // as raptor::update_time_at_dest()
   __device__ void update_time_at_dest(unsigned const k, delta_t const t) {
-    auto const travel = static_cast<double>(dir(t - slack_origin_));
+    auto const travel = static_cast<double>(dir(t - start_time_));
     auto const slacked =
-        !slacked_dest_pruning_ || travel <= 0.0
+        !slacked_dest_pruning_
             ? t
-            : clamp(static_cast<int>(slack_origin_) +
+            : clamp(static_cast<int>(start_time_) +
                     dir(static_cast<int>(::llround(slacked_travel(travel)))));
     for (auto i = k; i != max_transfers_ + 1U; ++i) {
       time_at_dest_.update_min(i, slacked);
@@ -1033,7 +1033,7 @@ struct raptor_impl {
   // the starts' round (staggered runs)
   std::uint8_t start_round_{0U};
   // target pruning with the arrival slack, see update_time_at_dest()
-  delta_t slack_origin_{0};
+  delta_t start_time_{0};
   bool slacked_dest_pruning_{false};
   std::uint32_t* any_marked_;
   std::uint32_t* done_;

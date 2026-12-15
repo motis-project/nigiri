@@ -157,7 +157,7 @@ rt_timetable make_rtt(timetable const& tt,
       continue;
     }
     auto const [t, stops] = tt.trip_transport_ranges_[trip].front();
-    if (stops.size() < 3U || !tt.is_transport_active(t, d) ||
+    if (stops.size() < 3 || !tt.is_transport_active(t, d) ||
         !rtt.is_in_rt_interval(tt, transport{t, d})) {
       continue;
     }
@@ -347,12 +347,12 @@ std::vector<std::string> leg_problems(timetable const& tt,
   return problems;
 }
 
-// bmrapp against the range McRAPTOR with the same criteria, cut down by the
-// restriction (bmrap_common.h) with its own 2-criteria journeys as the
-// anchors, for every journey the reference can decide: one anchored at d with n
-// trips iff one of its anchors available at d with at most n trips arrives
-// within its covered interval (any anchor it never saw arrives later).
-// Differing legs are only counted.
+// bmrapp against the range McRAPTOR with the same criteria or more (its front
+// over bmrapp's criteria), cut down by the restriction (bmrap_common.h) with
+// its own 2-criteria journeys as the anchors, for every journey the reference
+// can decide: one anchored at d with n trips iff one of its anchors available
+// at d with at most n trips arrives within its covered interval (any anchor it
+// never saw arrives later). Differing legs are only counted.
 struct restricted_diff {
   std::uint64_t mismatches_{0U}, compared_{0U}, other_legs_{0U};
 };
@@ -363,6 +363,7 @@ restricted_diff compare_restricted(result_set const& bm,
   auto const is_better = [&](unixtime_t const a, unixtime_t const b) {
     return fwd ? a < b : a > b;
   };
+  auto const c = bm.mc_criteria_;
   auto d = restricted_diff{};
   for (auto i = 0U; i != bm.res_.size(); ++i) {
     auto const& itv = ref.intervals_[i];
@@ -391,12 +392,18 @@ restricted_diff compare_restricted(result_set const& bm,
                                         y.trips_ <= j.trips() &&
                                         !is_better(edge, y.arr_);
                                })));
-        if (is_decidable && !(filter && outside(j))) {
+        // restricted Pareto set: Pareto-optimal over c in the whole set (one
+        // per tie), then restricted
+        if (is_decidable &&
+            !(filter && (outside(j) || utl::any_of(res, [&](journey const& o) {
+                           return o.dominates(j, c) &&
+                                  (!j.dominates(o, c) || &o < &j);
+                         })))) {
           v.push_back(&j);
         }
       }
       utl::sort(v, [&](journey const* a, journey const* b) {
-        return a->criteria() < b->criteria();
+        return a->criteria(c) < b->criteria(c);
       });
       return v;
     };
@@ -405,8 +412,9 @@ restricted_diff compare_restricted(result_set const& bm,
     auto problems = std::vector<std::string>{};
     d.compared_ += b.size();
     for (auto const* x : b) {
-      auto const it = utl::find_if(
-          r, [&](journey const* y) { return x->criteria() == y->criteria(); });
+      auto const it = utl::find_if(r, [&](journey const* y) {
+        return x->criteria(c) == y->criteria(c);
+      });
       if (it == end(r)) {
         problems.push_back(fmt::format("only {}: {}", bm.label_, *x));
       } else if ((*it)->legs_ != x->legs_) {
@@ -415,7 +423,7 @@ restricted_diff compare_restricted(result_set const& bm,
     }
     for (auto const* y : r) {
       if (utl::none_of(b, [&](journey const* x) {
-            return x->criteria() == y->criteria();
+            return x->criteria(c) == y->criteria(c);
           })) {
         problems.push_back(fmt::format("only {}: {}", ref.label_, *y));
       }
@@ -851,7 +859,6 @@ int main(int argc, char* argv[]) {
   auto paging = false;
   auto n_rt_updates = std::uint32_t{0U};
   auto intermodal_max_duration = std::uint16_t{0U};
-  auto engines = std::vector<std::string>{"cpu", "gpu"};
   auto algos = std::vector<std::string>{"range", "pong"};
   auto modes = std::vector<std::string>{"s2s", "c2c"};
   auto dirs = std::vector<std::string>{"fwd"};
@@ -866,25 +873,22 @@ int main(int argc, char* argv[]) {
   desc.add_options()("help,h", "produce this help message")  //
       ("tt_path,p", bpo::value(&tt_path)->required(),
        "path to a binary file containing a serialized nigiri timetable")  //
-      ("engines", bpo::value(&engines)->multitoken(),
-       "engines to benchmark (default: cpu gpu); every axis is a vector -- "
-       "the run is the full cross product of engines x algos x modes x dirs "
-       "(x threads/states within an engine), all against the once-loaded "
-       "timetable, with one PROFILE throughput/latency line per point; "
-       "whenever more than one (engine, algo) cell ran within a (mode, dir), "
-       "their pareto sets are pairwise cross-checked per query and the "
-       "process exits non-zero on any divergence")  //
       ("algo,a", bpo::value(&algos)->multitoken(),
        "algorithms: range | pong | mcraptor[+nt][+am][+ms] | "
-       "bmrapp[+nt][+am][+ms] (default: range pong), McRAPTOR criteria in "
-       "addition to time and transfers: nt = non-transit minutes, am = "
-       "avoided modes, ms = mode switches; bmrapp is the BM-RAPTOR profile "
-       "search, which must equal the mcraptor cell with the same criteria cut "
-       "down by the restricted-set definition, criteria and all "
-       "(compare_restricted()); every cell's legs are validated "
-       "(leg_problems()); every ran cell (any engine/algo combination) within "
+       "bmrapp[+nt][+am][+ms], each optionally @cpu | @gpu (default: range "
+       "pong; without a suffix on every engine of the build), McRAPTOR "
+       "criteria in addition to time and transfers: nt = non-transit minutes, "
+       "am = avoided modes, ms = mode switches; bmrapp is the BM-RAPTOR "
+       "profile search, which must equal a mcraptor cell with the same "
+       "criteria or more (its front over bmrapp's criteria) cut down by the "
+       "restricted-set definition (compare_restricted()); every axis is a "
+       "vector -- the run is the full cross product of algos (x engines) x "
+       "modes x dirs (x threads/states within an engine) against the "
+       "once-loaded timetable, one PROFILE throughput/latency line per point; "
+       "every cell's legs are validated (leg_problems()) and every cell within "
        "a (mode, dir) is checked pairwise against every other for agreement "
-       "on the intersection of the final search intervals")  //
+       "on the intersection of the final search intervals, exiting non-zero "
+       "on any divergence")  //
       ("modes", bpo::value(&modes)->multitoken(),
        "<start>2<dest> query modes with s = station, c = coordinate: "
        "s2s | s2c | c2s | c2c (default: s2s c2c); c = intermodal offsets "
@@ -1090,7 +1094,7 @@ int main(int argc, char* argv[]) {
   }
   // process program options - end
 
-  // ---- benchmark matrix: engines x algos x modes x dirs (x threads/states)
+  // ---- benchmark matrix: algos (x engines) x modes x dirs (x threads/states)
   for (auto const& d : dirs) {
     if (d != "fwd" && d != "bwd" && d != "fwd-opp" && d != "bwd-opp") {
       std::cerr << "invalid dir \"" << d
@@ -1099,26 +1103,35 @@ int main(int argc, char* argv[]) {
     }
   }
 
-  auto run_cpu = false, run_gpu = false;
-  for (auto const& e : engines) {
-    if (e == "cpu") {
-      run_cpu = true;
-    } else if (e == "gpu") {
-      run_gpu = true;
-    } else {
-      std::cerr << "invalid engine \"" << e << "\", expected cpu | gpu\n";
-      return 1;
-    }
-  }
-
+#if defined(NIGIRI_CUDA)
+  auto const all_engines = std::vector<std::string>{"cpu", "gpu"};
+#else
+  auto const all_engines = std::vector<std::string>{"cpu"};
+#endif
+  struct algo_engines {
+    std::string algo_;
+    std::vector<std::string> engines_;
+  };
+  auto runs = std::vector<algo_engines>{};
   for (auto const& a : algos) {
-    if (a != "range" && a != "pong" && !parse_mc_crits(a, "mcraptor") &&
-        !parse_mc_crits(a, "bmrapp")) {
+    auto const at = a.find('@');
+    auto const algo = a.substr(0U, at);
+    if (algo != "range" && algo != "pong" &&
+        !parse_mc_crits(algo, "mcraptor") && !parse_mc_crits(algo, "bmrapp")) {
       std::cerr << "invalid algo \"" << a
                 << "\", expected range | pong | mcraptor[+nt][+am][+ms] | "
-                   "bmrapp[+nt][+am][+ms]\n";
+                   "bmrapp[+nt][+am][+ms], optionally @cpu | @gpu\n";
       return 1;
     }
+    auto const engine =
+        at == std::string::npos ? std::string{} : a.substr(at + 1U);
+    if (!engine.empty() && utl::find(all_engines, engine) == end(all_engines)) {
+      std::cerr << "invalid engine in \"" << a
+                << "\", expected @cpu | @gpu (NIGIRI_CUDA builds only)\n";
+      return 1;
+    }
+    runs.push_back({algo, engine.empty() ? all_engines
+                                         : std::vector<std::string>{engine}});
   }
 
   if (paging && interval_size == 0) {
@@ -1146,20 +1159,13 @@ int main(int argc, char* argv[]) {
 
 #if defined(NIGIRI_CUDA)
   auto gpu_tt = std::optional<routing::gpu::gpu_timetable>{};
-  if (run_gpu) {
+  if (utl::any_of(runs, [](algo_engines const& r) {
+        return utl::find(r.engines_, "gpu") != end(r.engines_);
+      })) {
     gpu_tt.emplace(tt);
     if (rtt.has_value()) {
       rtt->gpu_rtt_.ptr_ = routing::gpu::make_gpu_rtt(tt, *rtt);
     }
-  }
-#else
-  if (run_gpu) {
-    if (!run_cpu) {
-      std::cerr << "--engines gpu requires a NIGIRI_CUDA build\n";
-      return 1;
-    }
-    std::cout << "NIGIRI_CUDA not enabled -> running CPU only\n";
-    run_gpu = false;
   }
 #endif
 
@@ -1175,14 +1181,6 @@ int main(int argc, char* argv[]) {
       "| {0:-<46} | {0:->5}: | {0:->5}: | {0:->5}: | {0:->5}: | "
       "{0:->5}: | {0:->5}: |\n",
       "");
-
-  auto active_engines = std::vector<std::string>{};
-  if (run_cpu) {
-    active_engines.emplace_back("cpu");
-  }
-  if (run_gpu) {
-    active_engines.emplace_back("gpu");
-  }
 
   // threw (q#i FAILED): the comparisons skip its empty result
   auto const n_failed = [](result_set const& c) {
@@ -1226,7 +1224,8 @@ int main(int argc, char* argv[]) {
       }
 
       auto cells = std::vector<result_set>{};
-      for (auto const& algo : algos) {
+      for (auto const& r : runs) {
+        auto const& algo = r.algo_;
         // pong is a range algorithm: on-trip (-i 0) runs search.h, as in motis
         auto const use_pong = algo == "pong" && interval_size != 0;
         auto const bmrapp_mc = parse_mc_crits(algo, "bmrapp");
@@ -1308,7 +1307,7 @@ int main(int argc, char* argv[]) {
         };
 
         try {
-          for (auto const& engine : active_engines) {
+          for (auto const& engine : r.engines_) {
             auto cell = run_engine(engine, qs, "");
             if (engine == "cpu") {
               ++qa_n_cpu_cells;
@@ -1319,7 +1318,7 @@ int main(int argc, char* argv[]) {
 
             // the drivers are shared and CPU = GPU is checked per cell: the
             // last engine (GPU if run) pages
-            if (paging && engine == active_engines.back()) {
+            if (paging && engine == r.engines_.back()) {
               // motis' page cursors: LATER [to, to + w), EARLIER [from - w,
               // from), each extending away from the page it came from
               auto const page = [&](result_set const& c, decltype(qs) const& qv,
@@ -1397,11 +1396,10 @@ int main(int argc, char* argv[]) {
       }
       for (auto a = std::size_t{0U}; a < cells.size(); ++a) {
         for (auto b = a + 1U; b < cells.size(); ++b) {
-          if (((is_mcraptor(cells[a]) && is_bmrapp(cells[b])) ||
-               (is_bmrapp(cells[a]) && is_mcraptor(cells[b]))) &&
-              cells[a].mc_criteria_ == cells[b].mc_criteria_) {
-            auto const& bm = is_bmrapp(cells[a]) ? cells[a] : cells[b];
-            auto const& ref = is_bmrapp(cells[a]) ? cells[b] : cells[a];
+          auto const& bm = is_bmrapp(cells[a]) ? cells[a] : cells[b];
+          auto const& ref = is_bmrapp(cells[a]) ? cells[b] : cells[a];
+          if (is_bmrapp(bm) && is_mcraptor(ref) &&
+              bm.mc_criteria_.is_subset_of(ref.mc_criteria_)) {
             auto const d = compare_restricted(bm, ref, dir);
             summary.push_back(fmt::format(
                 "{:<24} vs {:<24} n={:<6} mismatches={:<4} {} ({} journeys "
@@ -1417,8 +1415,9 @@ int main(int argc, char* argv[]) {
           if (!ca.is_subset_of(cb) && !cb.is_subset_of(ca)) {
             continue;  // criteria not nested: not comparable
           }
-          // a restricted set has no subset relation: only its own criteria
-          // and 2-criteria cells compare
+          // two restricted sets have no subset relation (the restriction is
+          // not closed under dominance): bmrapp only compares with 2-criteria
+          // cells here
           auto const ra = is_bmrapp(cells[a]);
           auto const rb = is_bmrapp(cells[b]);
           if (((ra || rb) && ca != cb && ca != routing::mc_crits{} &&
