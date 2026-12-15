@@ -19,6 +19,7 @@ jobs:
       CUDACXX: /usr/local/cuda/bin/nvcc
       CLICOLOR_FORCE: 1
       LD_LIBRARY_PATH: /usr/local/cuda/lib64
+      MC_LIMITS: --mc_breadcrumbs 56000000 --mc_bag_pool_blocks 3000000
     steps:
       - uses: actions/checkout@v4
 
@@ -78,8 +79,7 @@ jobs:
             --interval_size 0 \
             --threads 8 \
             --gpu_states 2 \
-            --mc_breadcrumbs 56000000 \
-            --mc_bag_pool_blocks 3000000 \
+            $MC_LIMITS \
             --warmup false \
             -n 25
 
@@ -103,8 +103,7 @@ jobs:
             --dirs fwd-opp bwd-opp \
             --threads 8 \
             --gpu_states 2 \
-            --mc_breadcrumbs 56000000 \
-            --mc_bag_pool_blocks 3000000 \
+            $MC_LIMITS \
             --warmup false \
             -n 10
 
@@ -127,8 +126,7 @@ jobs:
             --dirs fwd bwd \
             --threads 8 \
             --gpu_states 2 \
-            --mc_breadcrumbs 56000000 \
-            --mc_bag_pool_blocks 3000000 \
+            $MC_LIMITS \
             --warmup false \
             -n 5
 
@@ -143,8 +141,7 @@ jobs:
             --transfer_time_factor 1.5 \
             --threads 8 \
             --gpu_states 2 \
-            --mc_breadcrumbs 56000000 \
-            --mc_bag_pool_blocks 3000000 \
+            $MC_LIMITS \
             --warmup false \
             -n 5
 
@@ -160,8 +157,7 @@ jobs:
               --modes c2c \
               --dirs fwd bwd \
               --gpu_states 1 \
-              --mc_breadcrumbs 56000000 \
-              --mc_bag_pool_blocks 3000000 \
+              $MC_LIMITS \
               --warmup false \
               -n 2
           done
