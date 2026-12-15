@@ -1380,8 +1380,8 @@ TEST(bmrap, guided_realization_survives_ties) {
 }
 
 // Two destination offsets reached in the same round: D1 at 10:30 (2
-// transfers), then D2 at 10:35. The ping's target pruning is relaxed by the
-// arrival slack, so 10:35 still beats time_at_dest_ - it must not overwrite the
+// transfers), then D2 at 10:35. The ping's target pruning uses the arrival
+// slack, so 10:35 still beats time_at_dest_ - it must not overwrite the
 // round's 10:30, or the journey turns into one a direct trip dominates (10:32
 // from the 10:00 step, 10:33 from the 10:01 step), the anchors keep only one
 // trip, and the slacked k cuts the mc phases off from the 2-transfer
@@ -1441,7 +1441,7 @@ S,20240619,1
 
 }  // namespace
 
-TEST(bmrap, relaxed_ping_keeps_best_intermodal_arrival) {
+TEST(bmrap, slacked_ping_keeps_best_intermodal_arrival) {
   auto const tt = loader::load(
       mem_dir::read(std::string{kTwoDestGTFS}),
       {sys_days{2024_y / June / 18}, sys_days{2024_y / June / 20}});

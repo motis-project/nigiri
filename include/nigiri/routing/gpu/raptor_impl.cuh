@@ -1019,22 +1019,22 @@ struct raptor_impl {
 
   // as raptor::update_time_at_dest()
   __device__ void update_time_at_dest(unsigned const k, delta_t const t) {
-    auto const travel = static_cast<double>(dir(t - relax_origin_));
-    auto const relaxed =
-        !relax_on_ || travel <= 0.0
+    auto const travel = static_cast<double>(dir(t - slack_origin_));
+    auto const slacked =
+        !slacked_dest_pruning_ || travel <= 0.0
             ? t
-            : clamp(static_cast<int>(relax_origin_) +
-                    dir(static_cast<int>(::llround(relax_arr(travel)))));
+            : clamp(static_cast<int>(slack_origin_) +
+                    dir(static_cast<int>(::llround(slacked_travel(travel)))));
     for (auto i = k; i != max_transfers_ + 1U; ++i) {
-      time_at_dest_.update_min(i, relaxed);
+      time_at_dest_.update_min(i, slacked);
     }
   }
 
   // the starts' round (staggered runs)
   std::uint8_t start_round_{0U};
-  // relaxed target pruning, see update_time_at_dest()
-  delta_t relax_origin_{0};
-  bool relax_on_{false};
+  // target pruning with the arrival slack, see update_time_at_dest()
+  delta_t slack_origin_{0};
+  bool slacked_dest_pruning_{false};
   std::uint32_t* any_marked_;
   std::uint32_t* done_;
   device_timetable tt_;

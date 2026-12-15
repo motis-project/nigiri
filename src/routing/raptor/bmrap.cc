@@ -179,7 +179,7 @@ bounds_view compute_bounds(timetable const& tt,
 //
 //   1. ping          2-criteria earliest arrival from the step
 //   2. pong          re-anchors each anchor to its latest departure
-//   3. slacked pong  tau_dep^<-(v, i) from the slack-relaxed anchor deadlines
+//   3. slacked pong  tau_dep^<-(v, i) from the slacked anchor deadlines
 //   4. mc ping       bounded multicriteria search from the step
 //   5. mc pong       re-anchors each mc journey to its latest departure
 //   5b. realize      forward rerun for the earliest connections
@@ -230,15 +230,13 @@ routing_result bmrap(timetable const& tt,
   auto stats = bmrap_stats{};
   auto sw = stopwatch{};
 
-  // The scan only grows the interval on the side it runs towards ("aligned").
+  // The scan only grows the interval on the side it runs towards (aligned).
   // Opposed (paging the other way), a 2-criteria range search runs up front:
   // it extends the interval as asked (numItineraries met on 2-criteria
   // journeys, possibly more come back), the scan then covers that interval.
-  auto const aligned = is_ontrip || ((SearchDir == direction::kBackward) !=
-                                     q.extend_interval_later_);
-
+  auto const is_aligned = q.is_aligned(SearchDir);
   auto scan_interval = search_interval;
-  if (!aligned) {
+  if (!is_aligned) {
     auto range_s_state = search_state{};
     auto const ar =
         raptor_search(tt, rtt, range_s_state, r_state, q, SearchDir, timeout);
@@ -276,17 +274,6 @@ routing_result bmrap(timetable const& tt,
   };
   auto const add_starts_bwd = [&](auto& algo, unixtime_t const t) {
     add_starts(algo, tt, rtt, qf, flip(SearchDir), t, starts);
-  };
-  auto const run_ping = [&](unixtime_t const t) {
-    auto results = pareto_set<journey>{};
-    ping.reset_arrivals();
-    // the arrival slack on the target pruning makes the round times a valid
-    // tau_arr^->(v, i) matrix (paper, Sec. 4.3)
-    ping.set_dest_relax(t);
-    add_starts_fwd(ping, t);
-    ping.execute(t, q.max_transfers_,
-                 all_rounds(worst_at_dest<SearchDir>(q, t)), results);
-    return results;
   };
   auto const run_mc_ping =
       [&](unixtime_t const t, std::uint8_t const max_transfers,
@@ -331,12 +318,11 @@ routing_result bmrap(timetable const& tt,
     });
   };
 
-  // stepping past the far end grows the window: aligned only
   auto const lookahead_end = kFwd ? search_interval.from_ + kMaxLookAhead
                                   : search_interval.to_ - kMaxLookAhead;
   while ((is_better(start_time, end_time) ||
-          (aligned && n_results(true) + n_results(false) <
-                          2 * static_cast<int>(q.min_connection_count_))) &&
+          (is_aligned && n_results(true) + n_results(false) <
+                             2 * static_cast<int>(q.min_connection_count_))) &&
          tt.external_interval().contains(start_time) &&
          is_better(start_time, lookahead_end) &&
          !(timeout && (clk::now() - t0) >= *timeout)) {
@@ -349,7 +335,13 @@ routing_result bmrap(timetable const& tt,
 
       // ---- 1. PING ----
       sw = stopwatch{};
-      auto ping_results = run_ping(start_time);
+      auto ping_results = pareto_set<journey>{};
+      ping.reset_arrivals();
+      ping.enable_slacked_dest_pruning();
+      add_starts_fwd(ping, start_time);
+      ping.execute(start_time, q.max_transfers_,
+                   all_rounds(worst_at_dest<SearchDir>(q, start_time)),
+                   ping_results);
       sw.lap(stats.ping_time_);
 
       // before the pong overwrites the round times; sized by the ping's
@@ -596,10 +588,11 @@ routing_result bmrap(timetable const& tt,
   // opposed, the range search fixed the window; on-trip: the query time
   auto const scanned =
       is_ontrip ? search_interval
-      : aligned ? (kFwd ? interval<unixtime_t>{scan_interval.from_, start_time}
-                        : interval<unixtime_t>{start_time + duration_t{1},
-                                               scan_interval.to_})
-                : scan_interval;
+      : is_aligned
+          ? (kFwd ? interval<unixtime_t>{scan_interval.from_, start_time}
+                  : interval<unixtime_t>{start_time + duration_t{1},
+                                         scan_interval.to_})
+          : scan_interval;
   utl::erase_if(s_state.results_, [&](journey const& j) {
     return !j.is_reconstructed_ || j.error_ ||
            !scanned.contains(j.start_time_) ||
@@ -637,7 +630,7 @@ routing_result bmrap(timetable const& tt,
 
   utl::sort(s_state.results_, result_order);
 
-  stats.aligned_ = aligned;
+  stats.aligned_ = is_aligned;
   stats.anchors_ = all_anchors.size();
   stats.ping_ = ping.get_stats();
   stats.pong_ = pong.get_stats();

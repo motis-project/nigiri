@@ -115,12 +115,9 @@ struct gpu_raptor {
   void set_start_round(unsigned k) {
     start_round_ = static_cast<std::uint8_t>(k);
   }
-  // relaxed target pruning, so the round times form a valid tau_arr^->(v, i)
-  // matrix (as raptor::set_dest_relax())
-  void set_dest_relax(unixtime_t const origin) {
-    relax_origin_ = origin;
-    relax_on_ = true;
-  }
+  // target pruning with the arrival slack, so the round times form a valid
+  // tau_arr^->(v, i) matrix (as raptor::enable_slacked_dest_pruning())
+  void enable_slacked_dest_pruning() { slacked_dest_pruning_ = true; }
 
 private:
   date::sys_days base() const {
@@ -148,8 +145,7 @@ private:
 
   // BM-RAPTOR (see the setters above)
   std::uint8_t start_round_{0U};
-  unixtime_t relax_origin_{};
-  bool relax_on_{false};
+  bool slacked_dest_pruning_{false};
 };
 
 }  // namespace nigiri::routing::gpu

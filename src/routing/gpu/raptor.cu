@@ -347,9 +347,8 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   auto const with_td_dest = !query_.td_dest_.locs().empty();
   auto r = raptor_impl<SearchDir, WithBounds>{
       .start_round_ = start_round_,
-      .relax_origin_ =
-          relax_on_ ? unix_to_delta(base(), relax_origin_) : delta_t{0},
-      .relax_on_ = relax_on_,
+      .slack_origin_ = unix_to_delta(base(), start_time),
+      .slacked_dest_pruning_ = slacked_dest_pruning_,
       .any_marked_ = ptr(s.any_marked_),
       .done_ = ptr(s.done_),
       .tt_ = s.tt_,

@@ -8,7 +8,7 @@
 
 namespace nigiri::routing {
 
-CISTA_CUDA_COMPAT inline double relax_arr(double const minutes) {
+CISTA_CUDA_COMPAT inline double slacked_travel(double const minutes) {
   constexpr auto const kArrSlack = 1.5;
   constexpr auto const kArrSlackMin = 20.0;
   constexpr auto const kArrSlackMax = 180.0;

@@ -60,9 +60,9 @@ inline std::vector<triple> anchors_of(pareto_set<journey> const& res) {
 inline unixtime_t slacked_arr(triple const& a) {
   auto const signed_travel = (a.arr_ - a.dep_).count();
   auto const sign = signed_travel < 0 ? -1 /* bwd search */ : 1;
-  auto const relaxed =
-      std::llround(relax_arr(static_cast<double>(std::abs(signed_travel))));
-  return a.dep_ + i32_minutes{static_cast<std::int32_t>(sign * relaxed)};
+  auto const slacked = std::llround(
+      slacked_travel(static_cast<double>(std::abs(signed_travel))));
+  return a.dep_ + i32_minutes{static_cast<std::int32_t>(sign * slacked)};
 }
 
 // The earliest arriving anchor with:

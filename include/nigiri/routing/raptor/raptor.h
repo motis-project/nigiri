@@ -208,12 +208,10 @@ struct raptor {
   // space; a run allowed n of m trips writes round k at slot k + (m - n).
   void set_start_round(unsigned const k) { start_round_ = k; }
 
-  // BM-RAPTOR stage 1: target pruning relaxed by the arrival slack (as
-  // slacked_arr()), so the round times are a valid tau_arr^->(v, i)
-  void set_dest_relax(unixtime_t const origin) {
-    relax_origin_ = unix_to_delta(base(), origin);
-    relax_on_ = true;
-  }
+  // BM-RAPTOR stage 1: target pruning with the arrival slack (as
+  // slacked_arr(), from execute()'s start time), so the round times are a
+  // valid tau_arr^->(v, i)
+  void enable_slacked_dest_pruning() { slacked_dest_pruning_ = true; }
 
   void reset_arrivals() {
     utl::fill(time_at_dest_, kInvalid);
@@ -254,6 +252,7 @@ struct raptor {
       std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
       pareto_set<journey>& results) {
     auto const end_k = max_transfers + 2U + start_round_;
+    slack_origin_ = unix_to_delta(base(), start_time);
 
     for (auto k = 0U; k != time_at_dest_.size(); ++k) {
       time_at_dest_[k] =
@@ -1406,7 +1405,7 @@ private:
 
   bool is_intermodal_dest() const { return !dist_to_end_.empty(); }
 
-  // Relaxed, time_at_dest_ runs ahead by the slack: compare against best_, or
+  // With the arrival slack, time_at_dest_ runs ahead: compare against best_, or
   // a worse arrival would overwrite the round's best.
   bool improves_intermodal_target(unsigned const k, delta_t const t) const {
     return is_better_loose(t, time_at_dest_[k]) &&
@@ -1417,14 +1416,15 @@ private:
     if constexpr (SearchMode == search_mode::kOneToAll) {
       return;
     }
-    auto const travel = static_cast<double>(dir(t - relax_origin_));
-    auto const relaxed =
-        !relax_on_ || travel <= 0.0
+    auto const travel = static_cast<double>(dir(t - slack_origin_));
+    auto const slacked =
+        !slacked_dest_pruning_ || travel <= 0.0
             ? t
-            : clamp(static_cast<int>(relax_origin_) +
-                    dir(static_cast<int>(std::llround(relax_arr(travel)))));
+            : clamp(
+                  static_cast<int>(slack_origin_) +
+                  dir(static_cast<int>(std::llround(slacked_travel(travel)))));
     for (auto i = k; i != time_at_dest_.size(); ++i) {
-      time_at_dest_[i] = get_best(time_at_dest_[i], relaxed);
+      time_at_dest_[i] = get_best(time_at_dest_[i], slacked);
     }
   }
 
@@ -1440,8 +1440,9 @@ private:
   std::span<std::array<delta_t, Vias + 1>> best_;
   flat_matrix_view<std::array<delta_t, Vias + 1>> round_times_;
   unsigned start_round_{0U};
-  delta_t relax_origin_{0};  // see set_dest_relax()
-  bool relax_on_{false};
+  // see enable_slacked_dest_pruning(), from execute()'s start time
+  delta_t slack_origin_{0};
+  bool slacked_dest_pruning_{false};
   destinations& dest_;
   bitvec const& is_dest_{dest_.is_dest_};
   std::array<bitvec, kMaxVias> const& is_via_{dest_.is_via_};
