@@ -5,6 +5,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
@@ -60,7 +61,7 @@ struct mc_algo {
 // GPU: the mc bags live in the raptor round times (gpu_mc_impl), each side
 // leaves them all-invalid before the other runs
 template <typename AlgoState>
-constexpr auto const kSharedBags = false;
+struct shared_bags : std::false_type {};
 
 #if defined(NIGIRI_CUDA)
 template <direction SearchDir, bool Rt, bool WithBounds>
@@ -74,7 +75,7 @@ struct mc_algo<SearchDir, Criteria, gpu::gpu_raptor_state> {
 };
 
 template <>
-constexpr auto const kSharedBags<gpu::gpu_raptor_state> = true;
+struct shared_bags<gpu::gpu_raptor_state> : std::true_type {};
 #endif
 
 std::array<unixtime_t, kMaxTransfers + 2U> all_rounds(unixtime_t const t) {
@@ -251,13 +252,13 @@ routing_result bmrap(timetable const& tt,
   auto mc_ping = mc_ping_t{tt, rtt, r_state, q, false};  // ping filled it
   auto mc_pong = mc_pong_t{tt, rtt, r_state, qf, false};  // pong filled it
   auto const release_raptor = [&]() {
-    if constexpr (kSharedBags<AlgoState>) {
+    if constexpr (shared_bags<AlgoState>::value) {
       pong.reset_arrivals();
       pong.next_start_time();  // tmp_, best_
     }
   };
   auto const release_mc = [&]() {
-    if constexpr (kSharedBags<AlgoState>) {
+    if constexpr (shared_bags<AlgoState>::value) {
       mc_ping.reset_arrivals();
     }
   };
