@@ -558,7 +558,7 @@ struct raptor_impl {
     if constexpr (WithBounds) {
       // can only skip writing in pong
       // ping (and bounds producers) have to write it for valid bounds
-      if (!keep && !bounds_producer_) {
+      if (!keep && !produce_bounds_) {
         return;
       }
     }
@@ -1000,7 +1000,7 @@ struct raptor_impl {
   __device__ void update_time_at_dest(unsigned const k, delta_t const t) {
     auto const travel = static_cast<double>(dir(t - start_time_));
     auto const slacked =
-        !slacked_dest_pruning_
+        !prune_with_slack_
             ? t
             : clamp(static_cast<int>(start_time_) +
                     dir(static_cast<int>(::llround(slacked_travel(travel)))));
@@ -1013,7 +1013,7 @@ struct raptor_impl {
   std::uint8_t start_round_{0U};
   // target pruning with the arrival slack, see update_time_at_dest()
   delta_t start_time_{0};
-  bool slacked_dest_pruning_{false};
+  bool prune_with_slack_{false};
   std::uint32_t* any_marked_;
   std::uint32_t* done_;
   device_timetable tt_;
@@ -1054,7 +1054,7 @@ struct raptor_impl {
 
   // ping bounds
   bounds_view bounds_{};
-  bool bounds_producer_{false};
+  bool produce_bounds_{false};
 };
 
 }  // namespace nigiri::routing::gpu

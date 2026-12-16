@@ -371,7 +371,7 @@ restricted_diff compare_restricted(result_set const& bm,
                  : routing::outside_restriction<direction::kBackward>(
                        anchors, routing::triple_of(j));
     };
-    auto const set = [&](pareto_set<journey> const& res, bool const filter) {
+    auto const set = [&](pareto_set<journey> const& res, bool const is_ref) {
       auto v = std::vector<journey const*>{};
       for (auto const& j : res) {
         auto const is_decidable =
@@ -387,7 +387,7 @@ restricted_diff compare_restricted(result_set const& bm,
         // restricted Pareto set: Pareto-optimal over c in the whole set (one
         // per tie), then restricted
         if (is_decidable &&
-            !(filter && (outside(j) || utl::any_of(res, [&](journey const& o) {
+            !(is_ref && (outside(j) || utl::any_of(res, [&](journey const& o) {
                            return o.dominates(j, c) &&
                                   (!j.dominates(o, c) || &o < &j);
                          })))) {
@@ -465,7 +465,7 @@ std::uint64_t compare_results(
     std::vector<nigiri::query_generation::start_dest_query> const& queries,
     direction const search_dir,
     unsigned const min_connection_count,
-    bool const in_common_interval = false) {
+    bool const is_in_common_interval = false) {
   auto mismatches = std::uint64_t{0U};
 
   auto const crits = ref.mc_criteria_.is_subset_of(cmp.mc_criteria_)
@@ -511,7 +511,7 @@ std::uint64_t compare_results(
     auto const& r = ref.res_[i];
     auto const& c = cmp.res_[i];
     auto start_window = max_start_window(queries[i].q_);
-    if (in_common_interval) {
+    if (is_in_common_interval) {
       start_window = start_window.intersect(ref.intervals_[i])
                          .intersect(cmp.intervals_[i]);
     }
@@ -1325,7 +1325,7 @@ int main(int argc, char* argv[]) {
               // motis' page cursors: LATER [to, to + w), EARLIER [from - w,
               // from), each extending away from the page it came from
               auto const page = [&](result_set const& c, decltype(qs) const& qv,
-                                    bool const later) {
+                                    bool const is_later) {
                 auto out = qv;
                 for (auto i = 0U; i != out.size(); ++i) {
                   auto& q = out[i].q_;
@@ -1334,21 +1334,21 @@ int main(int argc, char* argv[]) {
                           ? std::get<interval<unixtime_t>>(q.start_time_)
                           : c.intervals_[i];
                   q.start_time_ =
-                      later
+                      is_later
                           ? interval{itv.to_, itv.to_ + gs.interval_size_}
                           : interval{itv.from_ - gs.interval_size_, itv.from_};
-                  q.extend_interval_earlier_ = !later;
-                  q.extend_interval_later_ = later;
+                  q.extend_interval_earlier_ = !is_later;
+                  q.extend_interval_later_ = is_later;
                 }
                 return out;
               };
-              auto const later = qs.front().q_.extend_interval_later_;
-              auto const forth_qs = page(cell, qs, later);
+              auto const is_later = qs.front().q_.extend_interval_later_;
+              auto const forth_qs = page(cell, qs, is_later);
               auto const forth =
-                  run_engine(engine, forth_qs, later ? "-next" : "-prev");
-              auto const back_qs = page(forth, forth_qs, !later);
-              auto const back = run_engine(engine, back_qs,
-                                           later ? "-next-prev" : "-prev-next");
+                  run_engine(engine, forth_qs, is_later ? "-next" : "-prev");
+              auto const back_qs = page(forth, forth_qs, !is_later);
+              auto const back = run_engine(
+                  engine, back_qs, is_later ? "-next-prev" : "-prev-next");
               auto const mismatches = compare_results(
                   tt, cell, back, qs, dir, gs.min_connection_count_, true);
               auto const invalid = validate_legs(tt, rtt_ptr, forth, forth_qs) +

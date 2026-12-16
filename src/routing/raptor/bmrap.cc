@@ -157,7 +157,7 @@ bounds_view compute_bounds(timetable const& tt,
   auto r = typename bicriteria_algo<kPruneDir, Rt, AlgoState, true>::type{
       tt, rtt, state, qf, false};
   r.bounds_ = reach->shifted(reach->max_k_);
-  r.set_bounds_producer(true);
+  r.produce_bounds();
 
   auto starts = std::vector<start>{};
   auto results = pareto_set<journey>{};
@@ -336,7 +336,7 @@ routing_result bmrap(timetable const& tt,
       sw = stopwatch{};
       auto ping_results = pareto_set<journey>{};
       ping.reset_arrivals();
-      ping.enable_slacked_dest_pruning();
+      ping.prune_with_slack();
       add_starts_fwd(ping, start_time);
       ping.execute(start_time, q.max_transfers_,
                    all_rounds(worst_at_dest<SearchDir>(q, start_time)),
@@ -629,7 +629,7 @@ routing_result bmrap(timetable const& tt,
 
   utl::sort(s_state.results_, result_order);
 
-  stats.aligned_ = is_aligned;
+  stats.is_aligned_ = is_aligned;
   stats.anchors_ = all_anchors.size();
   stats.ping_ = ping.get_stats();
   stats.pong_ = pong.get_stats();

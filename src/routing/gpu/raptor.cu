@@ -348,7 +348,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   auto r = raptor_impl<SearchDir, WithBounds>{
       .start_round_ = start_round_,
       .start_time_ = unix_to_delta(base(), start_time),
-      .slacked_dest_pruning_ = slacked_dest_pruning_,
+      .prune_with_slack_ = prune_with_slack_,
       .any_marked_ = ptr(s.any_marked_),
       .done_ = ptr(s.done_),
       .tt_ = s.tt_,
@@ -385,7 +385,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
 
   if constexpr (WithBounds) {
     r.bounds_ = bounds_;
-    r.bounds_producer_ = bounds_producer_;
+    r.produce_bounds_ = produce_bounds_;
   }
 
   // staggered runs (as raptor::execute()): round k in slot k + start_round_

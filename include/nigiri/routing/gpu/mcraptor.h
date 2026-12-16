@@ -99,7 +99,7 @@ private:
   std::vector<mc_start_label> start_labels_;  // reused, see execute()
 
   std::uint32_t n_guide_targets_{0U};
-  bool guided_{false};  // set_guide() got targets, see take_guide()
+  bool is_guided_{false};  // set_guide() got targets, see take_guide()
 };
 
 }  // namespace nigiri::routing::gpu

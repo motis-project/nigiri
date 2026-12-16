@@ -189,7 +189,7 @@ struct raptor {
 
   // this search's round times become bounds (fill_bounds()) while it reads
   // others (bmrap's slacked pong): write pruned times too, as the ping does
-  void set_bounds_producer(bool const p) { bounds_producer_ = p; }
+  void produce_bounds() { produce_bounds_ = true; }
 
   // BM-RAPTOR stage 2 (paper, Sec. 4.3): the reverse runs share one search
   // space; a run allowed n of m trips writes round k at slot k + (m - n).
@@ -198,7 +198,7 @@ struct raptor {
   // BM-RAPTOR stage 1: target pruning with the arrival slack (as
   // slacked_arr(), from execute()'s start time), so the round times are a
   // valid tau_arr^->(v, i)
-  void enable_slacked_dest_pruning() { slacked_dest_pruning_ = true; }
+  void prune_with_slack() { prune_with_slack_ = true; }
 
   void reset_arrivals() {
     utl::fill(time_at_dest_, kInvalid);
@@ -555,7 +555,7 @@ private:
           auto const relax = [&](int const transfer_time) {
             auto const fp_target_time =
                 clamp(tmp_time + transfer_time + dir(stay.count()));
-            if ((bounds_.data_ == nullptr || bounds_producer_) &&
+            if ((bounds_.data_ == nullptr || produce_bounds_) &&
                 is_better(fp_target_time, best_[i][target_v])) {
               round_times_[k][i][target_v] =
                   get_best(fp_target_time, round_times_[k][i][target_v]);
@@ -658,7 +658,7 @@ private:
                           dir(adjusted_transfer_time(transfer_time_settings_,
                                                      fp.duration().count()) +
                               stay.count()));
-                if ((bounds_.data_ == nullptr || bounds_producer_) &&
+                if ((bounds_.data_ == nullptr || produce_bounds_) &&
                     is_better(fp_target_time, best_[target][target_v])) {
                   round_times_[k][target][target_v] = get_best(
                       fp_target_time, round_times_[k][target][target_v]);
@@ -778,7 +778,7 @@ private:
                       via_stay(v, start_v) + via_stay(start_v, target_v);
                   auto const fp_target_time =
                       clamp(tmp_time + dir(duration.count() + stay.count()));
-                  if ((bounds_.data_ == nullptr || bounds_producer_) &&
+                  if ((bounds_.data_ == nullptr || produce_bounds_) &&
                       is_better(fp_target_time, best_[target][target_v])) {
                     round_times_[k][target][target_v] = get_best(
                         fp_target_time, round_times_[k][target][target_v]);
@@ -1394,7 +1394,7 @@ private:
     }
     auto const travel = static_cast<double>(dir(t - start_time_));
     auto const slacked =
-        !slacked_dest_pruning_
+        !prune_with_slack_
             ? t
             : clamp(
                   static_cast<int>(start_time_) +
@@ -1418,7 +1418,7 @@ private:
   unsigned start_round_{0U};
   // execute()'s start time: the arrival slack is measured from it
   delta_t start_time_{0};
-  bool slacked_dest_pruning_{false};
+  bool prune_with_slack_{false};
   destinations& dest_;
   bitvec const& is_dest_{dest_.is_dest_};
   std::array<bitvec, kMaxVias> const& is_via_{dest_.is_via_};
@@ -1429,7 +1429,7 @@ private:
   std::array<delta_t, kMaxTransfers + 2> time_at_dest_;
   day_idx_t base_;
   raptor_stats stats_;
-  bool bounds_producer_{false};
+  bool produce_bounds_{false};
   profile_idx_t prf_idx_{0U};
   clasz_mask_t allowed_claszes_;
   filter_mask_t required_filters_;

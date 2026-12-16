@@ -91,7 +91,7 @@ struct gpu_raptor {
   bounds_view fill_bounds(std::size_t n_rows, unsigned slot = 0U);
 
   // as raptor::set_bounds_producer()
-  void set_bounds_producer(bool const p) { bounds_producer_ = p; }
+  void produce_bounds() { produce_bounds_ = true; }
 
   void add_start(location_idx_t, unixtime_t, via_offset_t = 0U);
 
@@ -110,7 +110,7 @@ struct gpu_raptor {
   }
   // target pruning with the arrival slack, so the round times form a valid
   // tau_arr^->(v, i) matrix (as raptor::enable_slacked_dest_pruning())
-  void enable_slacked_dest_pruning() { slacked_dest_pruning_ = true; }
+  void prune_with_slack() { prune_with_slack_ = true; }
 
   bounds_view bounds_{};
 
@@ -132,13 +132,13 @@ private:
   transfer_time_settings transfer_time_settings_;
 
   profile_idx_t prf_idx_;
-  bool bounds_producer_{false};
+  bool produce_bounds_{false};
 
   std::vector<std::pair<location_idx_t, unixtime_t>> starts_;
 
   // BM-RAPTOR (see the setters above)
   std::uint8_t start_round_{0U};
-  bool slacked_dest_pruning_{false};
+  bool prune_with_slack_{false};
 };
 
 }  // namespace nigiri::routing::gpu

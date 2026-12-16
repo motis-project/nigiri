@@ -640,7 +640,7 @@ void gpu_mcraptor<SearchDir, Criteria>::take_guide() {
   auto& g = s.guide_[kDirIdx];
   async_byte_fill(g.n_, 0, s.r_.stream_);
   async_byte_fill(g.overflow_, 0, s.r_.stream_);
-  if (guided_) {  // behind the copy guiding this search
+  if (is_guided_) {  // behind the copy guiding this search
     CUDA_CHECK(cudaMemcpyAsync(
         thrust::raw_pointer_cast(g.count_.data()),
         thrust::raw_pointer_cast(s.guide_[kDirIdx ^ 1U].count_.data()),
@@ -659,7 +659,7 @@ template <direction SearchDir, typename Criteria>
 void gpu_mcraptor<SearchDir, Criteria>::set_guide(
     std::vector<journey const*> const& targets) {
   auto& s = *state_.impl_->mc_;
-  guided_ = !targets.empty();  // even when unguided below: see take_guide()
+  is_guided_ = !targets.empty();  // even when unguided below: see take_guide()
   // beyond the target buffer: unguided, which is complete, only slower
   n_guide_targets_ = targets.size() <= kMcGuideTargetCap
                          ? static_cast<std::uint32_t>(targets.size())
