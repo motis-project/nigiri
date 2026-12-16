@@ -84,7 +84,7 @@ void mc_reconstruct_offsets(timetable const& tt,
                             direction const search_dir,
                             query const& q,
                             journey& j) {
-  add_offset_legs(tt, rtt, search_dir, q, j);
+  add_offset_legs(tt, rtt, search_dir, q, j, true);
 
   auto journey_q = q;
   if (search_dir == direction::kBackward) {

@@ -56,19 +56,33 @@ std::optional<footpath_duration> get_footpath_duration(
   return footpath_duration{d, d, *raw};
 }
 
-std::optional<journey::leg> get_offset_leg(timetable const& tt,
-                                           event_type const ev,
-                                           unixtime_t const t,
-                                           location_idx_t const l,
-                                           special_station const special,
-                                           std::vector<offset> const& offsets,
-                                           td_offsets_t const& td_offsets) {
+std::optional<journey::leg> get_offset_leg(
+    timetable const& tt,
+    event_type const ev,
+    unixtime_t const t,
+    location_idx_t const l,
+    special_station const special,
+    std::vector<offset> const& offsets,
+    td_offsets_t const& td_offsets,
+    std::optional<unixtime_t> const least_walk_within) {
   auto const dir =
       ev == event_type::kDep ? direction::kBackward : direction::kForward;
 
   auto best = std::optional<std::pair<offset, duration_t>>{};
   auto const update = [&](offset const& o, duration_t const d) {
-    if (!best.has_value() || d < best->second) {
+    if (!least_walk_within.has_value()) {
+      if (!best.has_value() || d < best->second) {
+        best = std::pair{o, d};
+      }
+      return;
+    }
+    if (ev == event_type::kDep ? t - d < *least_walk_within
+                               : t + d > *least_walk_within) {
+      return;
+    }
+    if (!best.has_value() ||
+        std::pair{o.duration(), d} <
+            std::pair{best->first.duration(), best->second}) {
       best = std::pair{o, d};
     }
   };
@@ -84,10 +98,13 @@ std::optional<journey::leg> get_offset_leg(timetable const& tt,
       }
     }
     if (auto const it = td_offsets.find(target); it != end(td_offsets)) {
-      if (auto const td = get_td_duration(dir, it->second, t); td.has_value()) {
-        update(offset{target, td->second.duration(), td->second.mode()},
-               td->first);
-      }
+      auto const option = [&](duration_t const d, td_offset const& x) {
+        update(offset{target, x.duration(), x.mode()}, d);
+        return least_walk_within.has_value();
+      };
+      dir == direction::kForward
+          ? for_each_td_duration<direction::kForward>(it->second, t, option)
+          : for_each_td_duration<direction::kBackward>(it->second, t, option);
     }
   }
 

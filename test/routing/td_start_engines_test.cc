@@ -149,13 +149,16 @@ TEST(routing, td_start_engines_narrow_validity) {
 // constant ingress would land past every feasible departure
 TEST(routing, td_start_engines_slower_later) {
   auto const f = fixture{};
-  expect_all_engines_agree(
-      f, f.query({{.valid_from_ = unixtime_t{0h},
-                   .duration_ = 5min,
-                   .transport_mode_payload_ = 5},
-                  {.valid_from_ = sys_days{2024_y / June / 19} + 6h,
-                   .duration_ = 60min,
-                   .transport_mode_payload_ = 5}},
-                 {sys_days{2024_y / June / 19} + 5h,
-                  sys_days{2024_y / June / 19} + 9h}));
+  auto q = f.query(
+      {{.valid_from_ = unixtime_t{0h},
+        .duration_ = 5min,
+        .transport_mode_payload_ = 5},
+       {.valid_from_ = sys_days{2024_y / June / 19} + 6h,
+        .duration_ = 60min,
+        .transport_mode_payload_ = 5}},
+      {sys_days{2024_y / June / 19} + 5h, sys_days{2024_y / June / 19} + 9h});
+  expect_all_engines_agree(f, q);
+
+  q.start_time_ = unixtime_t{sys_days{2024_y / June / 19} + 5h};
+  test::raptor_search(f.tt_, nullptr, q, direction::kForward, false);
 }

@@ -84,12 +84,14 @@ std::optional<footpath_duration> get_footpath_duration(
     location_idx_t from,
     location_idx_t to);
 
-std::optional<journey::leg> get_offset_leg(timetable const&,
-                                           event_type,
-                                           unixtime_t,
-                                           location_idx_t,
-                                           special_station,
-                                           std::vector<offset> const&,
-                                           td_offsets_t const&);
+std::optional<journey::leg> get_offset_leg(
+    timetable const&,
+    event_type,
+    unixtime_t,
+    location_idx_t,
+    special_station,
+    std::vector<offset> const&,
+    td_offsets_t const&,
+    std::optional<unixtime_t> least_walk_within = std::nullopt);
 
 }  // namespace nigiri::routing

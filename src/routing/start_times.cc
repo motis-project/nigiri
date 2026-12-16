@@ -35,6 +35,24 @@ std::optional<duration_t> get_duration(direction const search_dir,
       });
 }
 
+template <typename Fn>
+void for_each_duration(direction const search_dir,
+                       unixtime_t const t,
+                       location_offset_t const o,
+                       Fn&& fn) {
+  if (auto const td = std::get_if<std::span<td_offset const>>(&o)) {
+    auto const option = [&](duration_t const d, td_offset const&) {
+      fn(d);
+      return true;
+    };
+    search_dir == direction::kForward
+        ? for_each_td_duration<direction::kBackward>(*td, t, option)
+        : for_each_td_duration<direction::kForward>(*td, t, option);
+  } else {
+    fn(std::get<duration_t>(o));
+  }
+}
+
 template <typename... Args>
 void trace_start(char const* fmt_str, Args... args) {
   if constexpr (kTracing) {
@@ -86,36 +104,34 @@ void add_start_times_at_stop(direction const search_dir,
       if (traffic_days.test(to_idx(day - day_offset)) &&
           iv_at_stop.contains(tt.to_unixtime(day, stop_time_mam))) {
         auto const ev_time = tt.to_unixtime(day, stop_time_mam);
-        auto const d = get_duration(search_dir, ev_time, offset);
-        if (!d.has_value()) {
-          trace_start("        {} => infeasible\n", ev_time);
-          continue;
-        }
-        trace_start("        {} => duration={}\n", ev_time, *d);
-        auto const time_at_start =
-            search_dir == direction::kForward ? ev_time - *d : ev_time + *d;
-        if (!iv_at_start.contains(time_at_start)) {
-          trace_start("      iv_at_start={} doesn't contain time_at_start={}\n",
-                      iv_at_start, time_at_start);
-          continue;
-        }
-        if (!starts.empty() && starts.back().stop_ == location_idx &&
-            starts.back().time_at_start_ == time_at_start &&
-            starts.back().v_ == v &&
-            is_better_or_eq(starts.back().time_at_stop_, ev_time)) {
-          trace_start("      time_at_start={} -> no improvement\n", iv_at_start,
-                      time_at_start);
-          continue;
-        }
-        auto const& s =
-            starts.emplace_back(start{.time_at_start_ = time_at_start,
-                                      .time_at_stop_ = ev_time,
-                                      .stop_ = location_idx,
-                                      .v_ = v});
-        trace_start(
-            "        => ADD START: time_at_start={}, time_at_stop={}, "
-            "stop={}\n",
-            s.time_at_start_, s.time_at_stop_, loc{tt, starts.back().stop_});
+        for_each_duration(search_dir, ev_time, offset, [&](duration_t const d) {
+          trace_start("        {} => duration={}\n", ev_time, d);
+          auto const time_at_start =
+              search_dir == direction::kForward ? ev_time - d : ev_time + d;
+          if (!iv_at_start.contains(time_at_start)) {
+            trace_start(
+                "      iv_at_start={} doesn't contain time_at_start={}\n",
+                iv_at_start, time_at_start);
+            return;
+          }
+          if (!starts.empty() && starts.back().stop_ == location_idx &&
+              starts.back().time_at_start_ == time_at_start &&
+              starts.back().v_ == v &&
+              is_better_or_eq(starts.back().time_at_stop_, ev_time)) {
+            trace_start("      time_at_start={} -> no improvement\n",
+                        iv_at_start, time_at_start);
+            return;
+          }
+          auto const& s =
+              starts.emplace_back(start{.time_at_start_ = time_at_start,
+                                        .time_at_stop_ = ev_time,
+                                        .stop_ = location_idx,
+                                        .v_ = v});
+          trace_start(
+              "        => ADD START: time_at_start={}, time_at_stop={}, "
+              "stop={}\n",
+              s.time_at_start_, s.time_at_stop_, loc{tt, starts.back().stop_});
+        });
       } else {
         trace_start(
             "        skip: day={}, day_offset={}, date={}, active={}, "
@@ -209,28 +225,24 @@ void add_starts_in_interval(direction const search_dir,
             rt_t, static_cast<stop_idx_t>(i),
             (search_dir == direction::kForward ? event_type::kDep
                                                : event_type::kArr));
-        auto const d = get_duration(search_dir, ev_time, location_offset);
-        if (!d.has_value()) {
-          trace_start("        {} => infeasible\n", ev_time);
-          continue;
-        }
-        auto const time_at_start =
-            search_dir == direction::kForward ? ev_time - *d : ev_time + *d;
-
-        if (!iv.contains(time_at_start)) {
-          continue;
-        }
-
-        auto const& inserted =
-            starts.emplace_back(start{.time_at_start_ = time_at_start,
-                                      .time_at_stop_ = ev_time,
-                                      .stop_ = l,
-                                      .v_ = v});
-        trace_start(
-            "        => ADD RT START: time_at_start={}, time_at_stop={}, "
-            "stop={}\n",
-            inserted.time_at_start_, inserted.time_at_stop_,
-            loc{tt, starts.back().stop_});
+        for_each_duration(
+            search_dir, ev_time, location_offset, [&](duration_t const d) {
+              auto const time_at_start =
+                  search_dir == direction::kForward ? ev_time - d : ev_time + d;
+              if (!iv.contains(time_at_start)) {
+                return;
+              }
+              auto const& inserted =
+                  starts.emplace_back(start{.time_at_start_ = time_at_start,
+                                            .time_at_stop_ = ev_time,
+                                            .stop_ = l,
+                                            .v_ = v});
+              trace_start(
+                  "        => ADD RT START: time_at_start={}, time_at_stop={}, "
+                  "stop={}\n",
+                  inserted.time_at_start_, inserted.time_at_stop_,
+                  loc{tt, starts.back().stop_});
+            });
       }
     }
   }

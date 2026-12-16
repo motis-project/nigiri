@@ -16,7 +16,8 @@ void add_offset_legs(timetable const& tt,
                      rt_timetable const* rtt,
                      direction const search_dir,
                      query const& q,
-                     journey& j) {
+                     journey& j,
+                     bool const least_walk) {
   utl::verify(!j.legs_.empty(), "reconstruct: journey without transit legs");
 
   auto const is_fwd = search_dir == direction::kForward;
@@ -36,7 +37,9 @@ void add_offset_legs(timetable const& tt,
         is_front ? transit_leg.dep_time_ : transit_leg.arr_time_, stop,
         is_start ? special_station::kStart : special_station::kEnd,
         is_start ? q.start_ : q.destination_,
-        is_start ? q.td_start_ : q.td_dest_);
+        is_start ? q.td_start_ : q.td_dest_,
+        least_walk ? std::optional{is_start ? j.start_time_ : j.dest_time_}
+                   : std::nullopt);
     utl::verify(leg.has_value(), "reconstruct: no mumo offset");
 
     auto const special_time = is_front ? leg->dep_time_ : leg->arr_time_;

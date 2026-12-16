@@ -798,6 +798,21 @@ TEST(td_offset_engines, waiting_keeps_a_shorter_walk_alive) {
       s, {"10:00 10:30 t0 c10 f0 s0", "10:00 11:15 t0 c5 f0 s0"});
 }
 
+TEST(td_offset_engines, later_egress_window_walks_less) {
+  auto const s = scenario{
+      .from_ = {{stop_loc("O0"), 0min, 0U}},
+      .td_to_ = {{stop_loc("O1"),
+                  {td(unixtime_t{0h}, 10min), td(at(10, 21), kTdFootpathBan),
+                   td(at(10, 25), 6min)}}},
+      .deps_ = {at(9, 30), at(10, 30)},
+      .arrs_ = {at(10, 15), at(11, 30)},
+      .intermodal_ = true,
+  };
+  expect_engines(s, {"10:00 10:30 t0 c0 f0 s0"});
+  expect_rows<non_transit_criteria>(
+      s, {"10:00 10:30 t0 c10 f0 s0", "10:00 10:31 t0 c5 f0 s0"});
+}
+
 // The egress gets slower at 11:20. A backward search only sees the arrivals in
 // its window: 12:30, by the 10:30 trip and its 60 minute walk.
 TEST(td_offset_engines, backward_window_selects_by_arrival) {
