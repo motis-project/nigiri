@@ -1394,17 +1394,19 @@ struct mcraptor_impl {
         continue;
       }
 
-      auto const n = static_cast<unsigned>(tt_.route_location_seq_[r].size());
+      auto const n_stops =
+          static_cast<unsigned>(tt_.route_location_seq_[r].size());
       auto const route_stop_offset = tt_.route_stop_offset(r);
 
       auto const killed_at = [&](unsigned const p) {
         return section_mask != 0U &&
-               section_killed(r, section_mask, section_into(n, p),
+               section_killed(r, section_mask, section_into(n_stops, p),
                               tt_.route_flags_->per_section_);
       };
 
       auto const board_at = [&](unsigned const p, auto& bag) {
-        auto const stop_idx = static_cast<stop_idx_t>(kFwd ? p : n - 1U - p);
+        auto const stop_idx =
+            static_cast<stop_idx_t>(kFwd ? p : n_stops - 1U - p);
         auto const route_stop = route_stop_offset + stop_idx;
         if (auto const ref = board_.ref_[route_stop];
             !ref.is_stored() || ref.size_ > bag.kCapacity) {
@@ -1415,19 +1417,19 @@ struct mcraptor_impl {
       };
 
       auto const alight_at = [&](unsigned const p, auto const& bag) {
-        return alight_all<WithFilters>(k, r, n, p, bag);
+        return alight_all<WithFilters>(k, r, n_stops, p, bag);
       };
 
       if constexpr (kLarge) {
-        marked |= scan_pairwise<Size>(n, kHuge ? threadIdx.x : lane,
+        marked |= scan_pairwise<Size>(n_stops, kHuge ? threadIdx.x : lane,
                                       section_mask != 0U, board_at, alight_at,
                                       killed_at);
-      } else if (!scan_prefix<1U>(n, lane, marked, board_at, alight_at,
+      } else if (!scan_prefix<1U>(n_stops, lane, marked, board_at, alight_at,
                                   killed_at) &&
-                 !scan_prefix<kSmallRouteBagSize>(n, lane, marked, board_at,
-                                                  alight_at, killed_at) &&
+                 !scan_prefix<kSmallRouteBagSize>(
+                     n_stops, lane, marked, board_at, alight_at, killed_at) &&
                  lane == 0U) {
-        defer_pairwise(i, n);
+        defer_pairwise(i, n_stops);
       }
       sync();
     }
@@ -1469,30 +1471,30 @@ struct mcraptor_impl {
     if ((section_mask & kNotAllowed) != 0U) {
       return false;
     }
-    auto const n =
+    auto const n_stops =
         static_cast<unsigned>(rtt_.rt_transport_location_seq_[rt_t].size());
     auto const killed_at = [&](unsigned const p) {
       return section_mask != 0U &&
-             section_killed(rt_t, section_mask, section_into(n, p),
+             section_killed(rt_t, section_mask, section_into(n_stops, p),
                             rtt_.rt_transport_flags_->per_section_);
     };
     auto const board_at = [&](unsigned const p, auto& bag) {
-      return rt_board<WithFilters>(k, rt_t, n, p, bag);
+      return rt_board<WithFilters>(k, rt_t, n_stops, p, bag);
     };
     auto const alight_at = [&](unsigned const p, auto const& bag) {
-      return rt_alight_all<WithFilters>(k, rt_t, n, p, bag);
+      return rt_alight_all<WithFilters>(k, rt_t, n_stops, p, bag);
     };
 
     auto marked = false;
     if constexpr (Size != route_size::kSmall) {
-      marked = scan_pairwise<Size>(n, thread, section_mask != 0U, board_at,
-                                   alight_at, killed_at);
-    } else if (!scan_prefix<1U>(n, thread, marked, board_at, alight_at,
+      marked = scan_pairwise<Size>(n_stops, thread, section_mask != 0U,
+                                   board_at, alight_at, killed_at);
+    } else if (!scan_prefix<1U>(n_stops, thread, marked, board_at, alight_at,
                                 killed_at) &&
-               !scan_prefix<kSmallRouteBagSize>(n, thread, marked, board_at,
-                                                alight_at, killed_at) &&
+               !scan_prefix<kSmallRouteBagSize>(
+                   n_stops, thread, marked, board_at, alight_at, killed_at) &&
                thread == 0U) {
-      defer_pairwise(to_idx(rt_t) | kRtRunTag, n);
+      defer_pairwise(to_idx(rt_t) | kRtRunTag, n_stops);
     }
     return marked;
   }
