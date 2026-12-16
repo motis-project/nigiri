@@ -73,7 +73,6 @@ struct gpu_mc_impl {
 
     touched_.resize(n_bitvec_words(n_locations));
 
-    large_routes_.resize(r_.tt_.n_routes_);
     large_route_count_.resize(1U);
     huge_route_count_.resize(1U);
 
@@ -329,6 +328,8 @@ gpu_mcraptor<SearchDir, Criteria>::gpu_mcraptor(timetable const& tt,
               "gpu mcraptor: state without mc buffers (gpu_mcraptor_limits)");
   auto& s = *state_.impl_->mc_;
   s.r_.resize_rt(rtt == nullptr ? 0U : rtt->n_rt_transports());
+  s.large_routes_.resize(s.r_.tt_.n_routes_ +
+                         (rtt == nullptr ? 0U : rtt->n_rt_transports()));
   reset_arrivals();
   if (fill_dest) {
     s.r_.query_[kDirIdx].set(tt, rtt, q, SearchDir, kUseLowerBounds,
@@ -521,6 +522,10 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
       launch(mc_loop_routes_kernel<SearchDir, Criteria, WithFilters,
                                    route_size::kSmall>,
              s.r_.stream_, r, k);
+      if (with_rt_scan) {
+        launch(mc_update_rt_transports_kernel<SearchDir, Criteria, WithFilters>,
+               s.r_.stream_, r, k);
+      }
       launch(mc_loop_routes_kernel<SearchDir, Criteria, WithFilters,
                                    route_size::kLarge>,
              s.r_.stream_, r, k);
@@ -528,10 +533,6 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
           mc_loop_routes_kernel<SearchDir, Criteria, WithFilters,
                                 route_size::kHuge>,
           s.r_.stream_, r, k);
-      if (with_rt_scan) {
-        launch(mc_update_rt_transports_kernel<SearchDir, Criteria, WithFilters>,
-               s.r_.stream_, r, k);
-      }
     };
     if (required_filters_ != 0U) {
       scans.template operator()<true>();

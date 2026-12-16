@@ -168,6 +168,7 @@ static_assert(sizeof(pairwise_boarding) == 16U);
 inline constexpr auto kPairwiseBufferSize = 2048U;
 inline constexpr auto kLargeRouteWarps = 4U;
 inline constexpr auto kHugeRouteStops = 128U;
+inline constexpr auto kRtRunTag = 1U << 31U;
 inline constexpr auto kLargeRouteChunksMax = 64U;
 enum class route_size {
   kSmall,  // prefix scan
@@ -1334,11 +1335,30 @@ struct mcraptor_impl {
     return marked;
   }
 
+  // too many boardings for the small bags -> pairwise scan
+  __device__ void defer_pairwise(std::uint32_t const entry,
+                                 unsigned const n_stops) {
+    if (n_stops >= kHugeRouteStops) {
+      // from the end: for kHuge
+      large_routes_[large_routes_.size() - 1U -
+                    atomicAdd(huge_route_count_, 1U)] = entry;
+    } else {
+      large_routes_[atomicAdd(large_route_count_, 1U)] = entry;
+    }
+  }
+
   template <bool WithFilters, route_size Size>
   __device__ void loop_routes(unsigned const k) {
     constexpr auto kLarge = Size != route_size::kSmall;
     constexpr auto kHuge = Size == route_size::kHuge;
     auto const lane = get_lane_id();
+    auto const sync = [] {
+      if constexpr (kHuge) {
+        __syncthreads();  // the block's buffer serves the next route
+      } else {
+        __syncwarp();
+      }
+    };
     auto marked = false;
     auto const n_routes = kHuge    ? *huge_route_count_
                           : kLarge ? *large_route_count_
@@ -1349,6 +1369,15 @@ struct mcraptor_impl {
       auto const i = kHuge    ? large_routes_[large_routes_.size() - 1U - idx]
                      : kLarge ? large_routes_[idx]
                               : route_list_[idx];
+      if constexpr (kLarge) {
+        if ((i & kRtRunTag) != 0U) {
+          marked |=
+              scan_rt<WithFilters, Size>(k, rt_transport_idx_t{i & ~kRtRunTag},
+                                         kHuge ? threadIdx.x : lane);
+          sync();
+          continue;
+        }
+      }
 
       auto const r = route_idx_t{i};
       if (allowed_claszes_ != all_clasz_allowed() &&
@@ -1398,21 +1427,9 @@ struct mcraptor_impl {
                  !scan_prefix<kSmallRouteBagSize>(n, lane, marked, board_at,
                                                   alight_at, killed_at) &&
                  lane == 0U) {
-        // too many boardings for the small bags -> pairwise scan
-        if (n >= kHugeRouteStops) {
-          // from the end: for kHuge
-          large_routes_[large_routes_.size() - 1U -
-                        atomicAdd(huge_route_count_, 1U)] = i;
-        } else {
-          large_routes_[atomicAdd(large_route_count_, 1U)] = i;
-        }
+        defer_pairwise(i, n);
       }
-
-      if constexpr (kHuge) {
-        __syncthreads();  // the block's buffer serves the next route
-      } else {
-        __syncwarp();
-      }
+      sync();
     }
 
     if (__any_sync(kAllLanes, marked) && lane == 0U && !*any_marked_) {
@@ -1427,52 +1444,57 @@ struct mcraptor_impl {
   __device__ void update_rt_transports(unsigned const k) {
     auto const lane = get_lane_id();
     auto marked = false;
-    for_each_marked_word(
-        rt_transport_mark_.blocks_,
-        [&](unsigned const w, std::uint32_t const bits) {
-          for_each_set_bit(bits, [&](unsigned const b) {
-            auto const i = w * kWarpSize + b;
-
-            auto const rt_t = rt_transport_idx_t{i};
-            if (allowed_claszes_ != all_clasz_allowed() &&
-                !is_allowed(allowed_claszes_, rtt_.rt_transport_clasz_[rt_t])) {
-              return;
-            }
-            auto const section_mask =
-                WithFilters ? get_section_mask(to_idx(rt_t), required_filters_,
-                                               rtt_.rt_transport_flags_->flags_)
-                            : filter_mask_t{0U};
-            if ((section_mask & kNotAllowed) != 0U) {
-              return;
-            }
-            auto const n = static_cast<unsigned>(
-                rtt_.rt_transport_location_seq_[rt_t].size());
-            auto const killed_at = [&](unsigned const p) {
-              return section_mask != 0U &&
-                     section_killed(rt_t, section_mask, section_into(n, p),
-                                    rtt_.rt_transport_flags_->per_section_);
-            };
-            auto const board_at = [&](unsigned const p, auto& bag) {
-              return rt_board<WithFilters>(k, rt_t, n, p, bag);
-            };
-            auto const alight_at = [&](unsigned const p, auto const& bag) {
-              return rt_alight_all<WithFilters>(k, rt_t, n, p, bag);
-            };
-
-            // no large kernel: the pairwise scan right away (rt runs are few)
-            if (!scan_prefix<1U>(n, lane, marked, board_at, alight_at,
-                                 killed_at) &&
-                !scan_prefix<kSmallRouteBagSize>(n, lane, marked, board_at,
-                                                 alight_at, killed_at)) {
-              marked |= scan_pairwise<route_size::kLarge>(
-                  n, lane, section_mask != 0U, board_at, alight_at, killed_at);
-            }
-            __syncwarp();
-          });
-        });
+    for_each_set_bit(rt_transport_mark_, [&](unsigned const i) {
+      marked |= scan_rt<WithFilters, route_size::kSmall>(
+          k, rt_transport_idx_t{i}, lane);
+      __syncwarp();
+    });
     if (__any_sync(kAllLanes, marked) && lane == 0U && !*any_marked_) {
       atomicOr(any_marked_, 1U);
     }
+  }
+
+  template <bool WithFilters, route_size Size>
+  __device__ bool scan_rt(unsigned const k,
+                          rt_transport_idx_t const rt_t,
+                          unsigned const thread) {
+    if (allowed_claszes_ != all_clasz_allowed() &&
+        !is_allowed(allowed_claszes_, rtt_.rt_transport_clasz_[rt_t])) {
+      return false;
+    }
+    auto const section_mask =
+        WithFilters ? get_section_mask(to_idx(rt_t), required_filters_,
+                                       rtt_.rt_transport_flags_->flags_)
+                    : filter_mask_t{0U};
+    if ((section_mask & kNotAllowed) != 0U) {
+      return false;
+    }
+    auto const n =
+        static_cast<unsigned>(rtt_.rt_transport_location_seq_[rt_t].size());
+    auto const killed_at = [&](unsigned const p) {
+      return section_mask != 0U &&
+             section_killed(rt_t, section_mask, section_into(n, p),
+                            rtt_.rt_transport_flags_->per_section_);
+    };
+    auto const board_at = [&](unsigned const p, auto& bag) {
+      return rt_board<WithFilters>(k, rt_t, n, p, bag);
+    };
+    auto const alight_at = [&](unsigned const p, auto const& bag) {
+      return rt_alight_all<WithFilters>(k, rt_t, n, p, bag);
+    };
+
+    auto marked = false;
+    if constexpr (Size != route_size::kSmall) {
+      marked = scan_pairwise<Size>(n, thread, section_mask != 0U, board_at,
+                                   alight_at, killed_at);
+    } else if (!scan_prefix<1U>(n, thread, marked, board_at, alight_at,
+                                killed_at) &&
+               !scan_prefix<kSmallRouteBagSize>(n, thread, marked, board_at,
+                                                alight_at, killed_at) &&
+               thread == 0U) {
+      defer_pairwise(to_idx(rt_t) | kRtRunTag, n);
+    }
+    return marked;
   }
 
   // adds each round-(k-1) label at p that catches the run to the bag

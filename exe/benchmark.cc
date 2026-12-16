@@ -7,7 +7,6 @@
 #include <iostream>
 #include <map>
 #include <numeric>
-#include <random>
 #include <thread>
 #include <tuple>
 #include <variant>
@@ -22,6 +21,7 @@
 
 #include "utl/erase_if.h"
 #include "utl/helpers/algorithm.h"
+#include "utl/read_file.h"
 #include "utl/verify.h"
 #include "utl/visit.h"
 
@@ -134,77 +134,67 @@ struct result_set {
   std::vector<double> latencies_;
 };
 
-// --rt_updates n: a GTFS-RT feed (one per source) for n random runs: every 7th
-// cancelled, the others delayed by 0-30 min from a random stop on, every 5th of
-// those also skipping a later stop
-rt_timetable make_rtt(timetable const& tt,
-                      std::uint32_t const n_updates,
-                      std::uint32_t const seed) {
-  auto const days = tt.internal_interval_days();
-  auto const n_days = static_cast<unsigned>((days.to_ - days.from_).count());
-  auto rtt = rt::create_rt_timetable(tt, days.from_ + date::days{n_days / 2U});
-  auto rng = std::mt19937{seed};
-  auto const random = [&](unsigned const from, unsigned const to) {
-    return std::uniform_int_distribution<unsigned>{from, to - 1U}(rng);
-  };
-
-  auto feeds = std::map<source_idx_t, transit_realtime::FeedMessage>{};
-  for (auto i = 0U, tries = 0U; i != n_updates && tries != 100U * n_updates;
-       ++tries) {
-    auto const trip = trip_idx_t{random(0U, tt.n_trips())};
-    auto const d = day_idx_t{random(0U, n_days)};
-    if (tt.trip_transport_ranges_[trip].empty()) {
+std::pair<rt_timetable, unixtime_t> load_rt_dump(
+    timetable const& tt, std::filesystem::path const& dump) {
+  auto src_of = hash_map<std::string, source_idx_t>{};
+  auto seen = std::vector<bool>(tt.n_sources());
+  for (auto i = 0U; i != tt.n_trips(); ++i) {
+    auto const t = trip_idx_t{i};
+    auto const src = tt.trip_id_src_[t];
+    if (seen[to_idx(src)]) {
       continue;
     }
-    auto const [t, stops] = tt.trip_transport_ranges_[trip].front();
-    if (stops.size() < 3 || !tt.is_transport_active(t, d) ||
-        !rtt.is_in_rt_interval(tt, transport{t, d})) {
-      continue;
+    seen[to_idx(src)] = true;
+    auto tag =
+        std::filesystem::path{
+            std::string{
+                tt.source_file_names_[tt.trip_debug_[t].source_file_idx_]
+                    .view()}}
+            .parent_path()
+            .filename()
+            .generic_string();
+    tag = tag.substr(0U, tag.find(".gtfs.zip"));
+    if (auto const u = tag.find('_'); u != std::string::npos) {
+      tag[u] = '-';
     }
-
-    auto* const e = feeds[tt.trip_id_src_[trip]].add_entity();
-    e->set_id(std::to_string(i));
-    auto* const td = e->mutable_trip_update()->mutable_trip();
-    td->set_trip_id(std::string{tt.trip_id_strings_[trip].view()});
-    td->set_start_date(date::format(
-        "%Y%m%d", days.from_ + date::days{to_idx(d)} -
-                      tt.transport_first_dep_offset_[t].to_offset().first));
-    if (i++ % 7U == 0U) {
-      td->set_schedule_relationship(
-          transit_realtime::TripDescriptor_ScheduleRelationship_CANCELED);
-      continue;
-    }
-    auto const stop_id = [&](unsigned const s) {
-      auto const l = stop{tt.route_location_seq_[tt.transport_route_[t]][s]}
-                         .location_idx();
-      return std::string{tt.locations_.ids_[l].view()};
-    };
-    auto const from = random(stops.from_, stops.to_ - 1U);
-    auto const delay = static_cast<std::int32_t>(random(0U, 31U)) * 60;
-    auto* const delayed = e->mutable_trip_update()->add_stop_time_update();
-    delayed->set_stop_id(stop_id(from));
-    delayed->mutable_arrival()->set_delay(delay);
-    delayed->mutable_departure()->set_delay(delay);
-    if (i % 5U == 0U && from + 2U < stops.to_) {
-      auto* const skipped = e->mutable_trip_update()->add_stop_time_update();
-      skipped->set_stop_id(stop_id(random(from + 1U, stops.to_ - 1U)));
-      skipped->set_schedule_relationship(
-          transit_realtime::
-              TripUpdate_StopTimeUpdate_ScheduleRelationship_SKIPPED);
-    }
+    src_of.emplace(tag, src);
   }
 
-  for (auto& [src, feed] : feeds) {
-    auto* const h = feed.mutable_header();
-    h->set_gtfs_realtime_version("2.0");
-    h->set_incrementality(
-        transit_realtime::FeedHeader_Incrementality_FULL_DATASET);
-    h->set_timestamp(static_cast<std::uint64_t>(
-        date::sys_seconds{rtt.base_day_}.time_since_epoch().count()));
-    std::cout << "rt updates, source " << to_idx(src) << ":\n"
-              << rt::gtfsrt_update_msg(tt, rtt, src, "benchmark", feed);
+  auto feeds = std::vector<
+      std::tuple<source_idx_t, std::string, transit_realtime::FeedMessage>>{};
+  auto now = std::uint64_t{0U};
+  auto const itv = tt.external_interval();
+  for (auto const& e : std::filesystem::directory_iterator{dump}) {
+    auto const name = e.path().filename().generic_string();
+    auto const tag = name.substr(0U, name.find("-http"));
+    auto const src = src_of.find(tag);
+    auto const body = utl::read_file(e.path().generic_string().c_str());
+    auto msg = transit_realtime::FeedMessage{};
+    if (src != end(src_of) && body.has_value() && msg.ParseFromString(*body)) {
+      auto const ts = msg.header().timestamp();
+      auto const t = date::sys_seconds{
+          std::chrono::seconds{static_cast<std::int64_t>(ts)}};
+      if (t >= itv.from_ && t < itv.to_) {
+        now = std::max(now, ts);
+      }
+      feeds.emplace_back(src->second, name, std::move(msg));
+    }
   }
-  return rtt;
+  utl::verify(now != 0U,
+              "--rt_dump {}: no feed of a loaded source timestamped within "
+              "the timetable",
+              dump.generic_string());
+
+  auto const now_t = std::chrono::time_point_cast<i32_minutes>(
+      date::sys_seconds{std::chrono::seconds{now}});
+  auto rtt = rt::create_rt_timetable(tt, date::floor<date::days>(now_t));
+  for (auto const& [src, name, msg] : feeds) {
+    std::cout << "rt dump " << name << ":\n"
+              << rt::gtfsrt_update_msg(tt, rtt, src, name, msg) << "\n";
+  }
+  std::cout << fmt::format("rt dump: {} feeds, now {}, {} rt transports\n",
+                           feeds.size(), now_t, rtt.n_rt_transports());
+  return {std::move(rtt), now_t};
 }
 
 // Problems with a journey's legs (empty: valid): rides of allowed classes and
@@ -288,7 +278,9 @@ std::vector<std::string> leg_problems(timetable const& tt,
                  tt.locations_.ids_[l.from_].view(), transfer(l.from_));
           }
           prev_ride_end = {l.to_, l.arr_time_};
-          auto const cl = tt.route_clasz_[tt.transport_route_[fr.t_.t_idx_]];
+          auto const cl =
+              fr.is_rt() ? rtt->rt_transport_section_clasz_[fr.rt_][0]
+                         : tt.route_clasz_[tt.transport_route_[fr.t_.t_idx_]];
           if (!is_allowed(q.allowed_claszes_, cl)) {
             fail("ride {}: class {} not allowed", i, static_cast<unsigned>(cl));
           }
@@ -857,7 +849,7 @@ int main(int argc, char* argv[]) {
   auto qa_path = std::filesystem::path{};
   auto stats_path = std::filesystem::path{};
   auto paging = false;
-  auto n_rt_updates = std::uint32_t{0U};
+  auto rt_dump = std::filesystem::path{};
   auto intermodal_max_duration = std::uint16_t{0U};
   auto algos = std::vector<std::string>{"range", "pong"};
   auto modes = std::vector<std::string>{"s2s", "c2c"};
@@ -988,10 +980,10 @@ int main(int argc, char* argv[]) {
       ("warmup", bpo::value(&warmup)->default_value(warmup),
        "run each state once before measuring (perf only: skip it for "
        "correctness checks)")  //
-      ("rt_updates", bpo::value(&n_rt_updates)->default_value(n_rt_updates),
-       "search with a real-time timetable: a synthetic GTFS-RT feed for this "
-       "many random runs (seeded), delayed, with skipped stops or "
-       "cancelled")  //
+      ("rt_dump", bpo::value(&rt_dump),
+       "search with a real-time timetable from motis' dump_rt/ directory "
+       "(the feeds of the loaded sources); every query starts at the newest "
+       "feed's time (\"now\" queries)")  //
       ("paging", bpo::value(&paging)->default_value(paging),
        "per cell (last engine only), also follow motis' page cursors from each "
        "query's reported interval: forth in its extension direction, then back "
@@ -1150,10 +1142,11 @@ int main(int argc, char* argv[]) {
   }
 
   auto rtt = std::optional<rt_timetable>{};
-  if (n_rt_updates != 0U) {
-    rtt.emplace(make_rtt(
-        tt, n_rt_updates,
-        seed < 0 ? std::random_device{}() : static_cast<std::uint32_t>(seed)));
+  auto rt_now = std::optional<unixtime_t>{};
+  if (!rt_dump.empty()) {
+    auto [r, now] = load_rt_dump(tt, rt_dump);
+    rtt.emplace(std::move(r));
+    rt_now = now;
   }
   auto const* const rtt_ptr = rtt.has_value() ? &*rtt : nullptr;
 
@@ -1199,10 +1192,20 @@ int main(int argc, char* argv[]) {
     rs.start_match_mode_ = get_mode(mode[0]);
     rs.dest_match_mode_ = get_mode(mode[2]);
 
-    auto const fwd_qs = generate_queries(n_queries, tt, rs, seed);
+    auto fwd_qs = generate_queries(n_queries, tt, rs, seed);
     if (fwd_qs.empty()) {
       std::cerr << "no queries generated for mode " << mode << "\n";
       return 1;
+    }
+    if (rt_now.has_value()) {
+      for (auto& sdq : fwd_qs) {
+        if (auto* const i =
+                std::get_if<interval<unixtime_t>>(&sdq.q_.start_time_)) {
+          *i = {*rt_now, *rt_now + i->size()};
+        } else {
+          sdq.q_.start_time_ = *rt_now;
+        }
+      }
     }
 
     // ... WITH ALL SELECTED DIRS: fwd|bwd

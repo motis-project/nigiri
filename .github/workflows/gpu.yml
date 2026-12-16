@@ -44,9 +44,10 @@ jobs:
 
       - name: Import Germany
         run: |
-          ./build/cuda/nigiri-import -r --ignore -i "$HOME/ci-data/ger" \
+          mkdir -p de && ln -sf "$HOME"/ci-data/eu/de_*.gtfs.zip de/
+          ./build/cuda/nigiri-import -r --ignore -i de \
             -o tt.bin \
-            -s 2026-07-01 -n 14 \
+            -s 2026-07-23 -n 14 \
             --link_stop_distance 100 \
             --merge_dupes_intra_source true \
             --merge_dupes_inter_source true \
@@ -66,14 +67,7 @@ jobs:
               bmrapp+nt+ms \
               bmrapp+am+ms \
               bmrapp+nt+am+ms \
-              mcraptor \
-              mcraptor+nt \
-              mcraptor+am \
-              mcraptor+ms \
-              mcraptor+nt+am \
-              mcraptor+nt+ms \
-              mcraptor+am+ms \
-              mcraptor+nt+am+ms \
+              mcraptor+nt+am+ms@gpu \
             --modes s2s c2c \
             --dirs fwd bwd \
             --interval_size 0 \
@@ -91,7 +85,7 @@ jobs:
             --dirs fwd bwd \
             --gpu_states 2 \
             --paging true \
-            --rt_updates 1000000 \
+            --rt_dump "$HOME"/ci-data/eu/dump_rt \
             --warmup false \
             -n 25
 
@@ -107,8 +101,6 @@ jobs:
             --warmup false \
             -n 10
 
-      # every bmrapp set against McRAPTOR with all criteria, on the GPU only
-      # (CPU McRAPTOR takes minutes per query; CPU == GPU: opposed step)
       - name: Validate Germany (all criteria sets, CPU + GPU)
         run: |
           ./build/cuda/nigiri-benchmark -p tt.bin \

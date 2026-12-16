@@ -376,44 +376,37 @@ struct raptor_impl {
     // one warp per marked rt transport: lanes cooperate over the stop
     // sequence (coalesced stop-time loads; boarding chain = warp prefix-max)
     auto const lane = get_lane_id();
-    for_each_marked_word(
-        rt_transport_mark_.blocks_,
-        [&](unsigned const w, std::uint32_t const bits) {
-          for_each_set_bit(bits, [&](unsigned const b) {
-            auto const i = w * kWarpSize + b;
+    for_each_set_bit(rt_transport_mark_, [&](unsigned const i) {
+      if constexpr (WithClaszFilter) {
+        if (!is_allowed(allowed_claszes_,
+                        rtt_.rt_transport_clasz_[rt_transport_idx_t{i}])) {
+          return;
+        }
+      }
 
-            if constexpr (WithClaszFilter) {
-              if (!is_allowed(
-                      allowed_claszes_,
-                      rtt_.rt_transport_clasz_[rt_transport_idx_t{i}])) {
-                return;
-              }
-            }
-
-            if constexpr (WithFilters) {
-              auto const section_mask = get_section_mask(
-                  i, required_filters_, rtt_.rt_transport_flags_->flags_);
-              if ((section_mask & kNotAllowed) != 0U) {
-                return;
-              }
-              auto const marked =
-                  section_mask != 0U
-                      ? update_rt_transport_warp<true, true>(
-                            k, rt_transport_idx_t{i}, lane, section_mask)
-                      : update_rt_transport_warp<true, false>(
-                            k, rt_transport_idx_t{i}, lane, 0U);
-              if (marked && lane == 0U && !*any_marked_) {
-                atomicOr(any_marked_, 1U);
-              }
-            } else {
-              if (update_rt_transport_warp<false, false>(
-                      k, rt_transport_idx_t{i}, lane, 0U) &&
-                  lane == 0U && !*any_marked_) {
-                atomicOr(any_marked_, 1U);
-              }
-            }
-          });
-        });
+      if constexpr (WithFilters) {
+        auto const section_mask = get_section_mask(
+            i, required_filters_, rtt_.rt_transport_flags_->flags_);
+        if ((section_mask & kNotAllowed) != 0U) {
+          return;
+        }
+        auto const marked =
+            section_mask != 0U
+                ? update_rt_transport_warp<true, true>(k, rt_transport_idx_t{i},
+                                                       lane, section_mask)
+                : update_rt_transport_warp<true, false>(
+                      k, rt_transport_idx_t{i}, lane, 0U);
+        if (marked && lane == 0U && !*any_marked_) {
+          atomicOr(any_marked_, 1U);
+        }
+      } else {
+        if (update_rt_transport_warp<false, false>(k, rt_transport_idx_t{i},
+                                                   lane, 0U) &&
+            lane == 0U && !*any_marked_) {
+          atomicOr(any_marked_, 1U);
+        }
+      }
+    });
   }
 
   template <bool WithFilters, bool WithSectionFilter>
