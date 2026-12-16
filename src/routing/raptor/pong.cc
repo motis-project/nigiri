@@ -279,7 +279,7 @@ routing_result pong(timetable const& tt,
       }
 
       if constexpr (kPruneWithPingBounds) {
-        pong.set_bounds(ping_bounds, ping_j.transfers_ + 1U);
+        pong.bounds_ = ping_bounds.shifted<Vias>(ping_j.transfers_ + 1U);
       }
       run_pong(pong, ping_j);
     }

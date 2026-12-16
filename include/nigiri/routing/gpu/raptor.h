@@ -90,13 +90,6 @@ struct gpu_raptor {
   // states only); the view's data is device memory
   bounds_view fill_bounds(std::size_t n_rows, unsigned slot = 0U);
 
-  // as raptor::set_bounds(): `b` from fill_bounds() of this state
-  void set_bounds(bounds_view const& b, unsigned const last_round)
-    requires(WithBounds)
-  {
-    bounds_ = b.data_;
-    bounds_last_k_ = last_round;
-  }
   // as raptor::set_bounds_producer()
   void set_bounds_producer(bool const p) { bounds_producer_ = p; }
 
@@ -119,6 +112,8 @@ struct gpu_raptor {
   // tau_arr^->(v, i) matrix (as raptor::enable_slacked_dest_pruning())
   void enable_slacked_dest_pruning() { slacked_dest_pruning_ = true; }
 
+  bounds_view bounds_{};
+
 private:
   date::sys_days base() const {
     return tt_.internal_interval_days().from_ + to_idx(base_) * date::days{1};
@@ -137,8 +132,6 @@ private:
   transfer_time_settings transfer_time_settings_;
 
   profile_idx_t prf_idx_;
-  delta_t const* bounds_{nullptr};
-  unsigned bounds_last_k_{0U};
   bool bounds_producer_{false};
 
   std::vector<std::pair<location_idx_t, unixtime_t>> starts_;

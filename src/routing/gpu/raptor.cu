@@ -385,7 +385,6 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
 
   if constexpr (WithBounds) {
     r.bounds_ = bounds_;
-    r.bounds_last_k_ = bounds_last_k_;
     r.bounds_producer_ = bounds_producer_;
   }
 

@@ -15,14 +15,10 @@
 #include "nigiri/routing/limits.h"
 #include "nigiri/routing/pareto_set.h"
 #include "nigiri/routing/raptor/bmrap_slack.h"
+#include "nigiri/routing/raptor/bounds_view.h"
 #include "nigiri/types.h"
 
 namespace nigiri::routing {
-
-template <direction Dir>
-constexpr bool is_better(auto const a, auto const b) {
-  return Dir == direction::kForward ? a < b : a > b;
-}
 
 struct triple {
   bool operator==(triple const&) const = default;

@@ -156,7 +156,7 @@ bounds_view compute_bounds(timetable const& tt,
   qf.dest_match_mode_ = location_match_mode::kExact;
   auto r = typename bicriteria_algo<kPruneDir, Rt, AlgoState, true>::type{
       tt, rtt, state, qf, false};
-  r.set_bounds(*reach, reach->max_k_);
+  r.bounds_ = reach->shifted(reach->max_k_);
   r.set_bounds_producer(true);
 
   auto starts = std::vector<start>{};
@@ -369,7 +369,7 @@ routing_result bmrap(timetable const& tt,
             ping_results,
             [&](unixtime_t const arr, std::span<journey const> const group,
                 std::uint8_t const max_transfers) {
-              pong.set_bounds(fwd_bounds, max_transfers + 1U);
+              pong.bounds_ = fwd_bounds.shifted(max_transfers + 1U);
               add_starts_bwd(pong, arr);
               pong.execute(arr, max_transfers, all_rounds(start_time), tight);
               for (auto const& j : group) {
@@ -418,7 +418,8 @@ routing_result bmrap(timetable const& tt,
                                              max_k, r_state,
                                              stats.slacked_pong_, &fwd_bounds);
       sw.lap(stats.slacked_pong_time_);
-      mc_ping.set_bounds(bounds, bounds.max_k_);  // staggered: all end there
+      mc_ping.bounds_ =
+          bounds.shifted(bounds.max_k_);  // staggered: all end there
       release_raptor();
     }
     ++stats.steps_;
@@ -486,8 +487,7 @@ routing_result bmrap(timetable const& tt,
           }
           // one search per group: the bags outlive next_start_time()
           mc_pong.reset_arrivals();
-          mc_pong.set_bounds(fwd_bounds, std::min(group_transfers + 1U,
-                                                  unsigned{fwd_bounds.max_k_}));
+          mc_pong.bounds_ = fwd_bounds.shifted(group_transfers + 1U);
           add_starts_bwd(mc_pong, arr);
           mc_pong.set_guide(targets);
           mc_pong.execute(arr, group_transfers, all_rounds(start_time - kDir),

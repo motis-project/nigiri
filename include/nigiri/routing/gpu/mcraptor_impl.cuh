@@ -635,23 +635,6 @@ struct mcraptor_impl {
     prev_station_mark_.swap_reset(station_mark_);
   }
 
-  // BM-RAPTOR bound pruning on post-transfer times, see
-  // basic_mcraptor::bound_prunes()
-  __device__ __forceinline__ bool bound_prunes(unsigned const k,
-                                               location_idx_t const l,
-                                               delta_t const t) {
-    if (bounds_.empty()) {
-      return false;
-    }
-    if (k > bounds_last_k_) {
-      return true;
-    }
-    return !is_better_or_eq(
-        t, bounds_[static_cast<std::size_t>(bounds_last_k_ - k) *
-                       bounds_n_locations_ +
-                   to_idx(l)]);
-  }
-
   // ---- route scan -----------------------------------------------------------
 
   __device__ __forceinline__ location_idx_t
@@ -700,7 +683,7 @@ struct mcraptor_impl {
     auto const criteria = Criteria::after_ride(carried, cl, ctx_);
     auto const post_arr = clamp(by_transport + transfer_time(l));
     if (dest_dominates(k, ride_key + l_lb, criteria) ||
-        bound_prunes(k, l, post_arr) ||
+        !bounds_.within<SearchDir>(k, to_idx(l), post_arr) ||
         !guide_feasible(l, k, by_transport, criteria)) {
       return false;  // dominated by the dest bag, or bounds / guide prune it
     }
@@ -1634,7 +1617,7 @@ struct mcraptor_impl {
                               ? te_criteria
                               : Criteria::after_walk(te_criteria, walk);
     if (dest_dominates(k, fp_key + target_lb, criteria) ||
-        bound_prunes(k, target, fp_arr) ||
+        !bounds_.within<SearchDir>(k, to_idx(target), fp_arr) ||
         !guide_feasible(target, k, fp_arr, criteria)) {
       return;
     }
@@ -1974,10 +1957,8 @@ struct mcraptor_impl {
   delta_t start_time_;
 
   cuda::std::span<mc_start_label const> starts_;
-  // --- BM-RAPTOR (see bounds_view.h) ---
-  cuda::std::span<delta_t const> bounds_{};
-  std::uint32_t bounds_n_locations_{0U};
-  unsigned bounds_last_k_{0U};  // row last_k - k in round k
+
+  bounds_view bounds_{};  // bmrap
 
   device_query_view q_;
 

@@ -311,7 +311,7 @@ bool basic_mcraptor<SearchDir, Criteria>::alight(unsigned const k,
   auto const post_arr = clamp(by_transport + transfer_time(l_idx));
   if (!is_better(by_transport, worst_at_dest_) || lb == kUnreachable ||
       !is_better(by_transport + dir(lb), worst_at_dest_) ||
-      bound_prunes(k, l_idx, post_arr)) {
+      !bounds_.within<SearchDir>(k, l_idx, post_arr)) {
     ++stats_.route_update_prevented_by_lower_bound_;
     return false;
   }
@@ -562,7 +562,7 @@ void basic_mcraptor<SearchDir, Criteria>::update_footpaths(unsigned const k) {
               !is_better(crit.arr_ + dir(lb), worst_at_dest_) ||
               dest_dominates(k, crit, lb) ||
               !guide_feasible(target, k, crit.arr_, crit.criteria_) ||
-              bound_prunes(k, target, crit.arr_)) {
+              !bounds_.within<SearchDir>(k, target, crit.arr_)) {
             ++stats_.fp_update_prevented_by_lower_bound_;
             return;
           }

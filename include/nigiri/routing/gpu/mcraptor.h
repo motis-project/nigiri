@@ -74,9 +74,7 @@ struct gpu_mcraptor {
   void take_guide();
   void set_guide(std::vector<journey const*> const& targets);
 
-  // bounds from gpu_raptor::fill_bounds() of this state (device memory), see
-  // basic_mcraptor::set_bounds()
-  void set_bounds(bounds_view const&, unsigned last_round);
+  bounds_view bounds_{};
 
 private:
   date::sys_days base() const {
@@ -100,8 +98,6 @@ private:
   std::vector<std::pair<location_idx_t, unixtime_t>> starts_;
   std::vector<mc_start_label> start_labels_;  // reused, see execute()
 
-  bounds_view bounds_{};
-  unsigned bounds_last_k_{0U};
   std::uint32_t n_guide_targets_{0U};
   bool guided_{false};  // set_guide() got targets, see take_guide()
 };

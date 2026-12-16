@@ -156,14 +156,6 @@ struct basic_mcraptor {
       std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
       pareto_set<journey>& results);
 
-  // BM-RAPTOR bounds on this search's base day (see bounds_view): row
-  // last_round - k in round k, everything past last_round; empty: plain
-  // McRAPTOR
-  void set_bounds(bounds_view const& b, unsigned const last_round) {
-    bounds_ = b;
-    bounds_last_k_ = last_round;
-  }
-
   // Guided searches (bmrap.cc), as on the GPU: take_guide() copies
   // this search's labels, a search of the other direction with set_guide()
   // keeps only the labels that join one of them into one of the targets
@@ -172,6 +164,8 @@ struct basic_mcraptor {
   void set_guide(std::vector<journey const*> const& targets);
 
   void reconstruct(query const&, journey&);
+
+  bounds_view bounds_{};
 
 private:
   static bool is_better(auto a, auto b) { return kFwd ? a < b : a > b; }
@@ -274,24 +268,10 @@ private:
                       delta_t t,
                       criteria_bits_t criteria) const;
 
-  // t worse than tau_dep^<-(l, trips left)? t and the matrix are post-
-  // transfer (see raptor::fill_bounds()): a transport arrival plus l's
-  // transfer, a footpath arrival as is.
-  bool bound_prunes(unsigned const k,
-                    std::uint32_t const l,
-                    delta_t const t) const {
-    if (bounds_.empty()) {
-      return false;
-    }
-    if (k > bounds_last_k_) {
-      return true;
-    }
-    return !is_better_or_eq(t, bounds_.at(bounds_last_k_ - k, l));
-  }
-
   // bounded, bound_prunes() is the tighter cutoff
   std::uint16_t effective_lb(std::uint32_t const l_idx) const {
-    return !bounds_.empty() || lb_.empty() ? std::uint16_t{0U} : lb_[l_idx];
+    return bounds_.data_ != nullptr || lb_.empty() ? std::uint16_t{0U}
+                                                   : lb_[l_idx];
   }
 
   struct dest_entry {
@@ -350,8 +330,6 @@ private:
   mc_start start_;
   std::vector<std::uint16_t> const& lb_{dest_.lb_};
   delta_t worst_at_dest_;
-  bounds_view bounds_{};
-  unsigned bounds_last_k_{0U};
   std::vector<mc_guide_target> guide_targets_;  // see set_guide()
   std::vector<dest_entry> dest_bag_;
   delta_t cur_dep_{};

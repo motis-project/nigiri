@@ -3,30 +3,36 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "cista/cuda_check.h"
+
 #include "nigiri/common/delta_t.h"
+#include "nigiri/types.h"
 
 namespace nigiri::routing {
 
-// Pruning bounds of a finished bicriteria search (raptor::fill_bounds()), as
-// in BM-RAPTOR (Delling, Dibbelt, Pajor: "Fast and Exact Public Transit
-// Routing with Restricted Pareto Sets", ALENEX'19): at(i, v) is the paper's
-// tau_arr^->(v, i) (the ping) or tau_dep^<-(v, i) (the anchor runs), the
-// worst time (the readers' search direction and convention, delta_t on the
-// producer's base day) at stop v that still connects with i trips left.
-// A view on the producing raptor state's bounds slot (host or device memory,
-// valid until the slot is filled again); at() on the host, without vias.
-// max_k_: the producer's last row. A reader in round k uses row last_k - k
-// (set_bounds(view, last_k)): its own budget for a single search's matrix (row
-// i = at most i trips), max_k_ for the anchor runs' (their rounds staggered:
-// all end in slot max_k_).
+template <direction Dir>
+constexpr bool is_better(auto const a, auto const b) {
+  return Dir == direction::kForward ? a < b : a > b;
+}
+
 struct bounds_view {
-  bool empty() const { return data_ == nullptr; }
-  std::size_t size() const {
-    return static_cast<std::size_t>(max_k_ + 1U) * n_locations_;
+  template <std::size_t Vias = 0U>
+  bounds_view shifted(unsigned const last_k) const {
+    auto r = *this;
+    r.data_ += std::size_t{last_k} * n_locations_ * (Vias + 1U);
+    return r;
   }
 
-  delta_t at(unsigned const rounds_left, std::uint32_t const l) const {
-    return data_[static_cast<std::size_t>(rounds_left) * n_locations_ + l];
+  template <direction SearchDir, std::size_t Vias = 0U>
+  CISTA_CUDA_COMPAT bool within(std::size_t const k,
+                                std::size_t const l,
+                                delta_t const t,
+                                std::size_t const v = Vias) const {
+    return data_ == nullptr ||
+           !is_better<SearchDir>(
+               (data_ -
+                k * n_locations_ * (Vias + 1U))[l * (Vias + 1U) + Vias - v],
+               t);
   }
 
   delta_t const* data_{nullptr};

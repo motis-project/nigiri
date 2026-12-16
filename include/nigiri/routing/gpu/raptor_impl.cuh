@@ -66,23 +66,6 @@ struct raptor_impl {
     return is_better_or_eq(a, b);
   }
 
-  __device__ bool within_bounds(unsigned const k,
-                                location_idx_t const l,
-                                delta_t const t) {
-    if constexpr (!WithBounds) {
-      return true;
-    } else {
-      if (bounds_last_k_ == 0U) {
-        return true;
-      }
-      if (k > bounds_last_k_) {
-        return false;
-      }
-      auto const* const row = bounds_ + (bounds_last_k_ - k) * tt_.n_locations_;
-      return is_better_or_eq(t, row[to_idx(l)]);
-    }
-  }
-
   __device__ void init_arrivals(
       cuda::std::array<delta_t, kMaxTransfers + 2U> const worst_time_at_dest) {
     auto const global_t_id = get_global_thread_id();
@@ -512,7 +495,8 @@ struct raptor_impl {
               rtt_.time_at_stop(base_, rt_t, stop_idx,
                                 kFwd ? event_type::kArr : event_type::kDep);
           if (is_better_loose(by_transport, time_at_dest_.get(k)) &&
-              within_bounds(k, l, by_transport)) {
+              (!WithBounds ||
+               bounds_.within<SearchDir>(k, to_idx(l), by_transport))) {
             auto const board_stop = static_cast<stop_idx_t>(
                 kFwd ? static_cast<unsigned>(board)
                      : n - 1U - static_cast<unsigned>(board));
@@ -569,7 +553,8 @@ struct raptor_impl {
       return;
     }
     auto const keep = is_better_loose(fp_target_time, t_at_dest) &&
-                      within_bounds(k, target_l, fp_target_time);
+                      (!WithBounds || bounds_.within<SearchDir>(
+                                          k, to_idx(target_l), fp_target_time));
     if constexpr (WithBounds) {
       // can only skip writing in pong
       // ping (and bounds producers) have to write it for valid bounds
@@ -883,7 +868,8 @@ struct raptor_impl {
               tt_.time_at_stop(base_, r, t, stop_idx,
                                kFwd ? event_type::kArr : event_type::kDep);
           if (is_better_loose(by_transport, time_at_dest_.get(k)) &&
-              within_bounds(k, l, by_transport)) {
+              (!WithBounds ||
+               bounds_.within<SearchDir>(k, to_idx(l), by_transport))) {
             auto const board_stop = static_cast<stop_idx_t>(
                 kFwd ? et_board_i : n - 1U - et_board_i);
             if (tmp_.update_min(l, 0U, by_transport,
@@ -1067,8 +1053,7 @@ struct raptor_impl {
   std::uint32_t* route_list_count_;
 
   // ping bounds
-  delta_t const* bounds_{nullptr};
-  std::uint32_t bounds_last_k_{0U};
+  bounds_view bounds_{};
   bool bounds_producer_{false};
 };
 

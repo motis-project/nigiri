@@ -91,7 +91,6 @@ struct raptor {
                   ? state_.no_dest_
                   : state_.dest_[kFwd ? 0U : 1U]},
         base_{base_day(tt, q)},
-        bounds_{std::as_const(state_).template get_bounds<Vias>(0U)},
         prf_idx_{q.prf_idx_},
         allowed_claszes_{q.allowed_claszes_},
         required_filters_{required_filters(q)},
@@ -186,18 +185,6 @@ struct raptor {
     return {.data_ = s.bounds_storage_[slot].data(),
             .n_locations_ = static_cast<std::uint32_t>(n),
             .max_k_ = static_cast<std::uint8_t>(n_rows - 1U)};
-  }
-
-  // prune with `b` (fill_bounds() of a search with the same vias): row
-  // last_round - k in round k, everything past last_round
-  void set_bounds(bounds_view const& b, unsigned const last_round) {
-    assert(last_round <= b.max_k_ + 1U);
-    bounds_ = {
-        {reinterpret_cast<std::array<delta_t, Vias + 1U> const*>(b.data_),
-         b.size()},
-        b.max_k_ + 1U,
-        b.n_locations_};
-    bounds_last_k_ = last_round;
   }
 
   // this search's round times become bounds (fill_bounds()) while it reads
@@ -382,6 +369,8 @@ struct raptor {
     return unix_to_delta(base(), t);
   }
 
+  bounds_view bounds_{};
+
 private:
   date::sys_days base() const {
     return tt_.internal_interval_days().from_ + as_int(base_) * date::days{1};
@@ -420,22 +409,6 @@ private:
   // Measured to have ~ the same performance as strict pruning.
   bool is_better_loose(auto const a, auto const b) const {
     return is_better_or_eq(a, b);
-  }
-
-  bool within_bounds(unsigned const k,
-                     std::size_t const l,
-                     delta_t const t,
-                     std::size_t const v) const {
-    if (bounds_last_k_ == 0U) {
-      return true;
-    }
-
-    if (k > bounds_last_k_) {
-      return false;
-    }
-    assert(v <= Vias);
-
-    return is_better_or_eq(t, bounds_[bounds_last_k_ - k][l][Vias - v]);
   }
 
   int via_stays(location_idx_t const l) const {
@@ -582,7 +555,7 @@ private:
           auto const relax = [&](int const transfer_time) {
             auto const fp_target_time =
                 clamp(tmp_time + transfer_time + dir(stay.count()));
-            if ((bounds_last_k_ == 0U || bounds_producer_) &&
+            if ((bounds_.data_ == nullptr || bounds_producer_) &&
                 is_better(fp_target_time, best_[i][target_v])) {
               round_times_[k][i][target_v] =
                   get_best(fp_target_time, round_times_[k][i][target_v]);
@@ -604,7 +577,8 @@ private:
               ++stats_.fp_update_prevented_by_lower_bound_;
               return;
             }
-            if (!within_bounds(k, i, fp_target_time, target_v)) {
+            if (!bounds_.within<SearchDir, Vias>(k, i, fp_target_time,
+                                                 target_v)) {
               return;
             }
 
@@ -684,7 +658,7 @@ private:
                           dir(adjusted_transfer_time(transfer_time_settings_,
                                                      fp.duration().count()) +
                               stay.count()));
-                if ((bounds_last_k_ == 0U || bounds_producer_) &&
+                if ((bounds_.data_ == nullptr || bounds_producer_) &&
                     is_better(fp_target_time, best_[target][target_v])) {
                   round_times_[k][target][target_v] = get_best(
                       fp_target_time, round_times_[k][target][target_v]);
@@ -710,7 +684,8 @@ private:
                         to_unix(time_at_dest_[k]));
                     continue;
                   }
-                  if (!within_bounds(k, target, fp_target_time, target_v)) {
+                  if (!bounds_.within<SearchDir, Vias>(
+                          k, target, fp_target_time, target_v)) {
                     continue;
                   }
 
@@ -803,7 +778,7 @@ private:
                       via_stay(v, start_v) + via_stay(start_v, target_v);
                   auto const fp_target_time =
                       clamp(tmp_time + dir(duration.count() + stay.count()));
-                  if ((bounds_last_k_ == 0U || bounds_producer_) &&
+                  if ((bounds_.data_ == nullptr || bounds_producer_) &&
                       is_better(fp_target_time, best_[target][target_v])) {
                     round_times_[k][target][target_v] = get_best(
                         fp_target_time, round_times_[k][target][target_v]);
@@ -829,7 +804,8 @@ private:
                           to_unix(time_at_dest_[k]));
                       continue;
                     }
-                    if (!within_bounds(k, target, fp_target_time, target_v)) {
+                    if (!bounds_.within<SearchDir, Vias>(
+                            k, target, fp_target_time, target_v)) {
                       continue;
                     }
 
@@ -1046,7 +1022,7 @@ private:
                 lb_reachable(l_idx) &&
                 is_better_loose(by_transport + dir(get_lb(l_idx)),
                                 time_at_dest_[k]) &&
-                within_bounds(k, l_idx, by_transport, v)) {
+                bounds_.within<SearchDir, Vias>(k, l_idx, by_transport, v)) {
               trace_upd(
                   "┊ │k={}    RT | name={}, dbg={}, "
                   "time_by_transport={}, "
@@ -1196,7 +1172,7 @@ private:
               lb_reachable(l_idx) &&
               is_better_loose(by_transport + dir(get_lb(l_idx)),
                               time_at_dest_[k]) &&
-              within_bounds(k, l_idx, by_transport, cs)) {
+              bounds_.within<SearchDir, Vias>(k, l_idx, by_transport, cs)) {
             trace_upd(
                 "┊ │k={} cs={}    name={}, dbg={}, "
                 "time_by_transport={}, "
@@ -1453,8 +1429,6 @@ private:
   std::array<delta_t, kMaxTransfers + 2> time_at_dest_;
   day_idx_t base_;
   raptor_stats stats_;
-  flat_matrix_view<std::array<delta_t, Vias + 1U> const> bounds_;
-  unsigned bounds_last_k_{0U};
   bool bounds_producer_{false};
   profile_idx_t prf_idx_{0U};
   clasz_mask_t allowed_claszes_;
