@@ -1096,7 +1096,6 @@ TEST(bmrap, realization_takes_earliest_connections) {
     EXPECT_EQ(day + 8h + 35min, rides[1].arr_time_)
         << "M -> X is not the earliest connection (10:35 local)"
         << (fwd ? "" : " (arriveBy)");
-    EXPECT_EQ(fwd, r.algo_stats_.at("bmrapp_realized") > 0U);
   }
 }
 
@@ -1215,8 +1214,6 @@ TEST(bmrap, anchors_are_realized_unlike_pong) {
   EXPECT_EQ(std::pair(loc("B"), unixtime_t{day + 8h + 40min}),
             transfer(*r.journeys_))
       << "BMRAPP: the earliest arrival at E, via B";
-  EXPECT_EQ(r.journeys_->size(), r.algo_stats_.at("bmrapp_realized"));
-  EXPECT_EQ(0U, r.algo_stats_.at("bmrapp_unrealized"));
 }
 
 // Ties for the guided realization: equal journeys through different stops
@@ -1352,13 +1349,6 @@ TEST(bmrap, guided_realization_survives_ties) {
         for (auto const& x : *r.journeys_) {
           expect_connected(x);
         }
-        // arriveBy keeps the forward mc pong's legs: nothing to realize
-        if (dir == direction::kForward) {
-          EXPECT_GT(r.algo_stats_.at("bmrapp_realized"), 0U) << tag;
-        } else {
-          EXPECT_EQ(0U, r.algo_stats_.at("bmrapp_realized")) << tag;
-        }
-        EXPECT_EQ(0U, r.algo_stats_.at("bmrapp_unrealized")) << tag;
       };
       auto as = routing::raptor_state{};
       check(as, "cpu");
@@ -1684,8 +1674,6 @@ void expect_tts_consistent(fixture const& f,
                            std::string const& tag) {
   auto const r = bmrapp<Criteria>(f, q, dir);
   ASSERT_FALSE(r.js_.empty()) << tag;
-  // the guided forward rerun finds each mc pong journey's earliest legs
-  EXPECT_EQ(0U, r.stats_.at("bmrapp_unrealized")) << tag;
 
   // the restricted set over the window the search settled
   auto settled = q;
@@ -1705,7 +1693,6 @@ void expect_tts_consistent(fixture const& f,
 #if defined(NIGIRI_CUDA)
   auto const g = bmrapp_gpu<Criteria>(f, q, dir);
   EXPECT_EQ(r.js_, g.js_) << tag << ", gpu";
-  EXPECT_EQ(0U, g.stats_.at("bmrapp_unrealized")) << tag << ", gpu";
   EXPECT_EQ(plain, run_gpu_raptor(f, settled, dir)) << tag << ", gpu raptor";
 #endif
 }
