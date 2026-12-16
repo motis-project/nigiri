@@ -305,7 +305,6 @@ routing_result bmrap(timetable const& tt,
 
   auto realized = std::vector<journey>{};
   auto anchors = std::vector<triple>{};
-  auto max_trips = std::uint8_t{0U};
   auto max_k = std::uint8_t{0U};
   auto anchors_valid_until = std::optional<unixtime_t>{};
 
@@ -386,7 +385,7 @@ routing_result bmrap(timetable const& tt,
       sw.lap(stats.pong_time_);
 
       anchors.clear();
-      max_trips = 0U;
+      auto max_trips = std::uint8_t{0U};
       for (auto const& j : tight) {
         anchors.push_back({j.dest_time_, j.start_time_, j.trips()});
         max_trips = std::max(max_trips, j.trips());
