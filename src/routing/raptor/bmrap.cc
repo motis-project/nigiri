@@ -227,7 +227,6 @@ routing_result bmrap(timetable const& tt,
   auto const end_time =
       kFwd ? scan_interval.to_ : scan_interval.from_ - duration_t{1};
 
-  auto realized = std::vector<journey>{};
   auto anchors = std::vector<triple>{};
   auto max_k = std::uint8_t{0U};
   auto anchors_valid_until = std::optional<unixtime_t>{};
@@ -420,6 +419,7 @@ routing_result bmrap(timetable const& tt,
     };
 
     auto step_results = pareto_set<journey>{};
+    auto realized = std::vector<journey>{};
     for_each_arrival_group<SearchDir>(
         mc_results, [&](unixtime_t const arr, std::span<journey const> group,
                         std::uint8_t const group_transfers) {
@@ -451,9 +451,6 @@ routing_result bmrap(timetable const& tt,
                             j.mc_criteria() == t.mc_criteria();
                    });
           });
-          // before the realization reuses the state
-          reconstruct(mc_pong, qf, step_results, "mc pong");
-
           if constexpr (kFwd) {
             mc_pong.take_guide();
             sw.lap(stats.mc_pong_time_);
@@ -470,7 +467,7 @@ routing_result bmrap(timetable const& tt,
             // that can still complete to a target.
             auto deps = std::vector<unixtime_t>{};
             for (auto const& j : step_results) {
-              if (j.start_time_ == arr && !j.error_ &&
+              if (j.start_time_ == arr &&
                   utl::find(deps, j.dest_time_) == end(deps)) {
                 deps.push_back(j.dest_time_);
               }
@@ -479,7 +476,7 @@ routing_result bmrap(timetable const& tt,
               auto ping_targets = std::vector<journey const*>{};
               auto max_transfers = std::uint8_t{0U};
               for (auto const& j : step_results) {
-                if (j.start_time_ == arr && !j.error_ && j.dest_time_ == d) {
+                if (j.start_time_ == arr && j.dest_time_ == d) {
                   ping_targets.push_back(&j);
                   max_transfers = std::max(max_transfers, j.transfers_);
                 }
@@ -491,18 +488,26 @@ routing_result bmrap(timetable const& tt,
               reconstruct(mc_ping, q, fwd, "realize");
               for (auto& f : fwd) {
                 if (!f.error_ && f.is_reconstructed_) {
-                  realized.emplace_back(f);
+                  realized.emplace_back(std::move(f));
                 }
               }
             }
             sw.lap(stats.realize_time_);
+          } else {
+            reconstruct(mc_pong, qf, step_results, "mc pong");
           }
         });
     sw.lap(stats.mc_pong_time_);
-    for (auto j : step_results) {  // into the query's convention
-      if (!j.error_) {
-        std::swap(j.start_time_, j.dest_time_);
-        s_state.results_.add(std::move(j));
+    if constexpr (kFwd) {
+      for (auto& f : realized) {
+        s_state.results_.add(std::move(f));
+      }
+    } else {
+      for (auto j : step_results) {  // into the query's convention
+        if (!j.error_) {
+          std::swap(j.start_time_, j.dest_time_);
+          s_state.results_.add(std::move(j));
+        }
       }
     }
 
@@ -544,7 +549,7 @@ routing_result bmrap(timetable const& tt,
   // legs reconstructed on qf (unlike the realized ones spliced in below and
   // the on-trip ones, on q)
   for (auto& j : s_state.results_) {
-    if (!is_ontrip && !j.legs_.empty()) {
+    if (!kFwd && !is_ontrip && !j.legs_.empty()) {
       j.legs_.front().from_ = flip_special_station(j.legs_.front().from_);
       j.legs_.back().to_ = flip_special_station(j.legs_.back().to_);
     }
@@ -555,20 +560,6 @@ routing_result bmrap(timetable const& tt,
     stats.restricted_away_ += drop ? 1U : 0U;
     return drop;
   });
-
-  if constexpr (kFwd) {
-    for (auto& x : s_state.results_) {
-      auto const it = utl::find_if(realized, [&](journey const& f) {
-        return f.criteria() == x.criteria();
-      });
-      if (it != end(realized)) {
-        x.legs_ = it->legs_;
-        ++stats.realized_;
-      } else {
-        ++stats.unrealized_;
-      }
-    }
-  }
 
   utl::sort(s_state.results_, result_order);
 
