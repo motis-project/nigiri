@@ -33,6 +33,8 @@ namespace nigiri::routing {
 
 using clk = std::chrono::steady_clock;
 using namespace gpu;
+namespace sv = std::views;
+namespace sr = std::ranges;
 
 struct stopwatch {
   void lap(clk::duration& acc) {
@@ -49,13 +51,12 @@ std::array<unixtime_t, kMaxTransfers + 2U> all_rounds(unixtime_t const t) {
   return a;
 }
 
-// sorts js by dest time: one group per dest time
 template <direction SearchDir>
 auto group_by_arrival(pareto_set<journey>& js) {
   utl::sort(js, [](journey const& a, journey const& b) {
     return is_better<SearchDir>(a.dest_time_, b.dest_time_);
   });
-  return js | std::views::chunk_by([](journey const& a, journey const& b) {
+  return js | sv::chunk_by([](journey const& a, journey const& b) {
            return a.dest_time_ == b.dest_time_;
          });
 }
@@ -122,15 +123,10 @@ routing_result bmrap(timetable const& tt,
   }
 
   auto ping = ping_t{tt, rtt, r_state, q};
+  ping.prune_with_slack();
   auto pong = pong_t{tt, rtt, r_state, qf, false};
   auto mc_ping = mc_ping_t{tt, rtt, r_state, q, false};
   auto mc_pong = mc_pong_t{tt, rtt, r_state, qf, false};
-  auto const release_raptor = [&]() {
-    if constexpr (kGpu) {
-      pong.reset_arrivals();
-      pong.next_start_time();
-    }
-  };
   auto const release_mc = [&]() {
     if constexpr (kGpu) {
       mc_ping.reset_arrivals();
@@ -179,9 +175,8 @@ routing_result bmrap(timetable const& tt,
   auto step_anchors_valid_until = std::optional<unixtime_t>{};
   auto step_anchors = std::vector<triple>{};
   auto const get_step_anchors_max_k = [&]() {
-    return slacked_k(
-        std::ranges::max_element(step_anchors, {}, &triple::trips_)->trips_,
-        query_max_k);
+    return slacked_k(sr::max_element(step_anchors, {}, &triple::trips_)->trips_,
+                     query_max_k);
   };
 
   auto const n_results = [&](bool const include_too_slow) {
@@ -213,7 +208,6 @@ routing_result bmrap(timetable const& tt,
         auto sw = stopwatch{};
 
         ping.reset_arrivals();
-        ping.prune_with_slack();
         ping.next_start_time();
         ping.add_starts(starts_fwd(start_time));
         auto const worst_at_dest =
@@ -249,8 +243,7 @@ routing_result bmrap(timetable const& tt,
           for (auto const group : group_by_arrival<SearchDir>(ping_results)) {
             auto const dest_time = group.front().dest_time_;
             auto const max_transfers =
-                std::ranges::max_element(group, {}, &journey::transfers_)
-                    ->transfers_;
+                sr::max_element(group, {}, &journey::transfers_)->transfers_;
             pong.set_bounds(fwd_bounds, max_transfers + 1U);
             pong.next_start_time();
             pong.add_starts(starts_bwd(dest_time));
@@ -286,15 +279,9 @@ routing_result bmrap(timetable const& tt,
           }
         }
 
-        step_anchors_valid_until =
-            utl::min_element(step_anchors, [&](triple const& a,
-                                               triple const& b) {
-              return is_better(a.dep_, b.dep_);
-            })->dep_;
-        auto const covered = start_time + kDir * (kMinLookAhead.count() - 1);
-        if (is_better(covered, *step_anchors_valid_until)) {
-          step_anchors_valid_until = covered;
-        }
+        step_anchors_valid_until = std::min(
+            sr::min(step_anchors | sv::transform(&triple::dep_), is_better),
+            start_time + kDir * (kMinLookAhead.count() - 1), is_better);
       }
 
       // ---- 3. SLACKED PONG ----
@@ -318,7 +305,10 @@ routing_result bmrap(timetable const& tt,
         mc_ping.set_bounds(bounds, bounds.max_k_);
         sw.lap(stats.slacked_pong_time_);
       }
-      release_raptor();
+      if constexpr (kGpu) {
+        pong.reset_arrivals();
+        pong.next_start_time();
+      }
     }
     ++stats.steps_;
 
@@ -326,12 +316,8 @@ routing_result bmrap(timetable const& tt,
     auto mc_results = pareto_set<journey>{};
     {
       auto sw = stopwatch{};
-      auto mc_worst = start_time;
-      for (auto const& a : step_anchors) {
-        if (auto const d = slacked_arr(a); is_better(mc_worst, d)) {
-          mc_worst = d;
-        }
-      }
+      auto const mc_worst =
+          sr::max(step_anchors | sv::transform(slacked_arr), is_better);
       mc_ping.reset_arrivals();
       mc_ping.next_start_time();
       mc_ping.add_starts(starts_fwd(start_time));
@@ -377,8 +363,7 @@ routing_result bmrap(timetable const& tt,
       for (auto const group : group_by_arrival<SearchDir>(mc_results)) {
         auto const arr = group.front().dest_time_;
         auto const group_transfers =
-            std::ranges::max_element(group, {}, &journey::transfers_)
-                ->transfers_;
+            sr::max_element(group, {}, &journey::transfers_)->transfers_;
         if (utl::all_of(group, is_already_found)) {
           ++stats.mc_pong_skipped_;
           for (auto const& r : s_state.results_) {
@@ -411,23 +396,17 @@ routing_result bmrap(timetable const& tt,
           sw.lap(stats.mc_pong_time_);
 
           // ---- 6. REALIZE ----
-          auto deps = std::vector<unixtime_t>{};
+          auto targets_by_dep =
+              std::map<unixtime_t, std::vector<journey const*>>{};
           for (auto const& j : step_results) {
-            if (j.start_time_ == arr &&
-                utl::find(deps, j.dest_time_) == end(deps)) {
-              deps.push_back(j.dest_time_);
+            if (j.start_time_ == arr) {
+              targets_by_dep[j.dest_time_].push_back(&j);
             }
           }
 
-          for (auto const d : deps) {
-            auto ping_targets = std::vector<journey const*>{};
-            auto max_transfers = std::uint8_t{0U};
-            for (auto const& j : step_results) {
-              if (j.start_time_ == arr && j.dest_time_ == d) {
-                ping_targets.push_back(&j);
-                max_transfers = std::max(max_transfers, j.transfers_);
-              }
-            }
+          for (auto const& [d, ping_targets] : targets_by_dep) {
+            auto const max_transfers =
+                sr::max(ping_targets | sv::transform(&journey::transfers_));
             auto fwd = pareto_set<journey>{};
             mc_ping.set_guide(ping_targets);
             mc_ping.reset_arrivals();
@@ -468,11 +447,9 @@ routing_result bmrap(timetable const& tt,
         update_loosest_dep(j.dest_time_);
       }
 
-      auto const limit = start_time + kDir * kMinLookAhead.count();
-      auto next = loosest_dep.value_or(start_time) + kDir;
-      if (is_better(limit, next)) {
-        next = limit;
-      }
+      auto const next =
+          std::min(loosest_dep.value_or(start_time) + kDir,
+                   start_time + kDir * kMinLookAhead.count(), is_better);
       utl::verify(is_better(start_time, next),
                   "no bmrapp progress: start_time={}, next={}", start_time,
                   next);
@@ -489,10 +466,14 @@ routing_result bmrap(timetable const& tt,
           : scan_interval;
 
   utl::erase_if(s_state.results_, [&](journey const& j) {
-    return !j.is_reconstructed_ || j.error_ ||
-           !scanned.contains(j.start_time_) ||
-           j.travel_time() >= fastest_direct ||
-           j.travel_time() > q.max_travel_time_;
+    if (!j.is_reconstructed_ || j.error_ || !scanned.contains(j.start_time_) ||
+        j.travel_time() >= fastest_direct ||
+        j.travel_time() > q.max_travel_time_) {
+      return true;
+    }
+    auto const drop = outside_restriction<SearchDir>(all_anchors, triple_of(j));
+    stats.restricted_away_ += drop ? 1U : 0U;
+    return drop;
   });
 
   if (!kFwd && !is_ontrip) {
@@ -503,12 +484,6 @@ routing_result bmrap(timetable const& tt,
       }
     }
   }
-
-  utl::erase_if(s_state.results_, [&](journey const& j) {
-    auto const drop = outside_restriction<SearchDir>(all_anchors, triple_of(j));
-    stats.restricted_away_ += drop ? 1U : 0U;
-    return drop;
-  });
 
   utl::sort(s_state.results_, result_order);
 
@@ -555,29 +530,22 @@ routing_result bmrap_search(timetable const& tt,
       timetable const&, rt_timetable const*, search_state&, S&, query, \
       direction, std::optional<std::chrono::seconds>);
 
-NIGIRI_BMRAPP_INSTANTIATE(mc_criteria<>, raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(non_transit_criteria, raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(avoided_modes_criteria, raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(mode_switches_criteria, raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(non_transit_avoided_modes_criteria, raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(non_transit_mode_switches_criteria, raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(avoided_modes_mode_switches_criteria, raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(non_transit_avoided_modes_mode_switches_criteria,
-                          raptor_state)
+#define NIGIRI_BMRAPP_INSTANTIATE_ALL(S)                             \
+  NIGIRI_BMRAPP_INSTANTIATE(mc_criteria<>, S)                        \
+  NIGIRI_BMRAPP_INSTANTIATE(non_transit_criteria, S)                 \
+  NIGIRI_BMRAPP_INSTANTIATE(avoided_modes_criteria, S)               \
+  NIGIRI_BMRAPP_INSTANTIATE(mode_switches_criteria, S)               \
+  NIGIRI_BMRAPP_INSTANTIATE(non_transit_avoided_modes_criteria, S)   \
+  NIGIRI_BMRAPP_INSTANTIATE(non_transit_mode_switches_criteria, S)   \
+  NIGIRI_BMRAPP_INSTANTIATE(avoided_modes_mode_switches_criteria, S) \
+  NIGIRI_BMRAPP_INSTANTIATE(non_transit_avoided_modes_mode_switches_criteria, S)
 
+NIGIRI_BMRAPP_INSTANTIATE_ALL(raptor_state)
 #if defined(NIGIRI_CUDA)
-NIGIRI_BMRAPP_INSTANTIATE(mc_criteria<>, gpu_raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(non_transit_criteria, gpu_raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(avoided_modes_criteria, gpu_raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(mode_switches_criteria, gpu_raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(non_transit_avoided_modes_criteria, gpu_raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(non_transit_mode_switches_criteria, gpu_raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(avoided_modes_mode_switches_criteria,
-                          gpu_raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(non_transit_avoided_modes_mode_switches_criteria,
-                          gpu_raptor_state)
+NIGIRI_BMRAPP_INSTANTIATE_ALL(gpu_raptor_state)
 #endif
 
+#undef NIGIRI_BMRAPP_INSTANTIATE_ALL
 #undef NIGIRI_BMRAPP_INSTANTIATE
 
 }  // namespace nigiri::routing
