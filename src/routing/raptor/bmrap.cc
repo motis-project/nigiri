@@ -313,7 +313,7 @@ routing_result bmrap(timetable const& tt,
     ++stats.steps_;
 
     // ---- 4. MC PING ----
-    auto mc_results = pareto_set<journey>{};
+    auto mc_ping_results = pareto_set<journey>{};
     {
       auto sw = stopwatch{};
       auto const mc_worst =
@@ -323,10 +323,10 @@ routing_result bmrap(timetable const& tt,
       mc_ping.add_starts(starts_fwd(start_time));
       mc_ping.execute(start_time,
                       static_cast<std::uint8_t>(get_step_anchors_max_k() - 1U),
-                      all_rounds(mc_worst + kDir), mc_results);
+                      all_rounds(mc_worst + kDir), mc_ping_results);
       if (is_ontrip) {
-        reconstruct(mc_ping, q, mc_results, "on-trip");
-        for (auto& j : mc_results) {
+        reconstruct(mc_ping, q, mc_ping_results, "on-trip");
+        for (auto& j : mc_ping_results) {
           s_state.results_.add(std::move(j));
         }
       } else {
@@ -360,7 +360,7 @@ routing_result bmrap(timetable const& tt,
         });
       };
 
-      for (auto const group : group_by_arrival<SearchDir>(mc_results)) {
+      for (auto const group : group_by_arrival<SearchDir>(mc_ping_results)) {
         auto const arr = group.front().dest_time_;
         auto const group_transfers =
             sr::max_element(group, {}, &journey::transfers_)->transfers_;
