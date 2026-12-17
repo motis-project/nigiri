@@ -9,7 +9,7 @@
 [ctx]
   url=git@github.com:motis-project/ctx.git
   branch=master
-  commit=383be828f877a6bc4194aa3911d76f55dc821695
+  commit=bdb7b5db7c08a45c5dff079d1bf4eac58c13cc73
 [date]
   url=git@github.com:motis-project/date.git
   branch=master
