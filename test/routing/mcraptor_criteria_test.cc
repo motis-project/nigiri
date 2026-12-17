@@ -681,7 +681,7 @@ TEST(mcraptor_criteria, destination_offset_counts_as_walking) {
       s, {"10:00 10:30 t0 c10 f0 s0", "10:00 11:00 t0 c0 f0 s0"});
 }
 
-// ---- time-dependent offsets -------------------------------------------------
+// ---- time-dependent offsets ----
 
 // T1 -> T9 runs at 10:00, 10:30 and 11:00, one hour each. The walk takes 60
 // minutes from 09:50 on: 09:49 still gets the 10:00, and the 10:30 is out of

@@ -31,7 +31,7 @@ CISTA_CUDA_COMPAT bool guide_feasible(
     unsigned const k,
     delta_t const t,
     criteria_bits_t const criteria,
-    int const transfer_time /* nagative for kBwd */) {
+    int const transfer_time /* negative for kBwd */) {
   for (auto const& x : guide_labels) {
     if (is_better<SearchDir>(x.t_ + transfer_time, t)) {
       continue;  // not catchable

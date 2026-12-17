@@ -114,7 +114,7 @@ bool mcraptor<SearchDir, Criteria>::bag_insert(
   for (auto i = std::size_t{0U}; i != bag.size(); ++i) {
     if (bag[i].round_ >= round && (round != 0U || bag[i].round_ == 0U) &&
         (separate ? bag[i].by_route_ == by_route
-                  : by_route || !bag[i].by_route_) &&
+                  : !bag[i].by_route_ || by_route) &&
         dominates(crit, bag[i].crit_)) {
       ++removed;
       continue;

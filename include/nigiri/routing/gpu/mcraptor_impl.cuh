@@ -28,7 +28,7 @@
 
 namespace nigiri::routing::gpu {
 
-// ---- result --------------------------------------------------------
+// ---- result ----
 
 // Result of the GPU device-side reconstruction: breadcrumb chain
 inline constexpr auto kMaxRides = kMaxTransfers + 1U;
@@ -42,7 +42,7 @@ struct gpu_mc_journey {
   mc_breadcrumb chain_[kMaxRides];
 };
 
-// ----  label ----------------------------------------------------------
+// ---- label ----
 
 using mc_label_t = std::uint64_t;  // raw storage for atomic access
 
@@ -104,7 +104,7 @@ static_assert(kArenaMax < mc_label::kDemoted);
 // dest bag (pruning frontier) entries; full: weaker pruning only
 inline constexpr auto kDestBagSize = 64U;
 
-// ----  et tasks / boardings -------------------------------------------
+// ---- et tasks / boardings ----
 
 // et tasks (boardable stops of marked routes) with stored boardings
 // Note: when full, the remaining tasks become lookups (in pairwise route scan)
@@ -152,7 +152,7 @@ struct board_pool {
   d_vecmap_view<board_idx_t, stored_criteria_t> criteria_;
 };
 
-// ----  pairwise scan ---------------------------------------------------
+// ---- pairwise scan ----
 
 struct pairwise_boarding {
   packed_trip_t trip_;
@@ -177,11 +177,10 @@ enum class route_size {
   kHuge  // pairwise scan: blocks of kLargeRouteWarps warps per route
 };
 
-// ----  guided searches (mc_guide_entry) --------------------------------
+// ---- guided searches ----
 
 inline constexpr auto kGuideLabels = 1U << 24U;  // 16M: 96 MB
 
-// one copy (gpu_mc_impl::guide_copy)
 struct guide_view {
   cuda::std::span<guide_entry> labels_;
   std::uint32_t* begin_;  // n_locations
@@ -191,7 +190,7 @@ struct guide_view {
   std::uint32_t* overflow_;
 };
 
-// ----  canary -----------------------------------------------------------
+// ---- canary ----
 
 // none: no pool block (0xFF-filled links), slot, td egress group or lookup
 inline constexpr auto kNoIdx = ~0U;
@@ -207,7 +206,7 @@ inline constexpr auto kCounterBreadcrumbs = 1U;  // used this start time
 inline constexpr auto kCounterBagPool = 2U;  // pool blocks used
 inline constexpr auto kNCounters = 3U;
 
-// ----  McRAPTOR -----------------------------------------------------------
+// ---- McRAPTOR ----
 
 template <direction SearchDir, typename Criteria>
 struct mcraptor_impl {
@@ -224,7 +223,7 @@ struct mcraptor_impl {
     return (kFwd ? 1 : -1) * a;
   }
 
-  // ---- criteria (mc_criteria.h) ---------------------------------------------
+  // ---- criteria (mc_criteria.h) ----
   __device__ __forceinline__ static bool dominates(
       std::uint32_t const a_key,
       criteria_bits_t const a_criteria,
@@ -247,6 +246,7 @@ struct mcraptor_impl {
            (separate ? v.by_route_ == by_route : !by_route || v.by_route_) &&
            dominates(v.arr_key_, v.criteria_, arr_key, criteria);
   }
+
   // a candidate evicts label v (by-transfer ones only by-transfer labels)
   __device__ __forceinline__ static bool evicts(mc_label_t const raw,
                                                 std::uint32_t const arr_key,
@@ -257,7 +257,7 @@ struct mcraptor_impl {
     auto const v = mc_label::of(raw);
     return raw != mc_label::kEmptySlot && v.round_ >= round &&
            (round != 0U || v.round_ == 0U) &&
-           (separate ? v.by_route_ == by_route : by_route || !v.by_route_) &&
+           (separate ? v.by_route_ == by_route : !v.by_route_ || by_route) &&
            dominates(arr_key, criteria, v.arr_key_, v.criteria_);
   }
 
@@ -269,7 +269,7 @@ struct mcraptor_impl {
     return device_times<SearchDir, 1U>::from_key(static_cast<std::uint16_t>(k));
   }
 
-  // ---- bags ----------------------------------------------------------------
+  // ---- bags ----
 
   // Cursor over a bag's slots: inline, then the block chain. Lock-free reads
   // are safe: a free block links to kNoIdx, so the cursor never leaves the
@@ -523,7 +523,7 @@ struct mcraptor_impl {
     });
   }
 
-  // ---- destination frontier (pruning only, persists across start times) ---
+  // ---- destination frontier (pruning only, persists across start times) ----
 
   // destination frontier: no next switch, so without the mode group margin
   __device__ __forceinline__ static bool finished_dominates(
@@ -603,7 +603,7 @@ struct mcraptor_impl {
     });
   }
 
-  // ---- rounds ---------------------------------------------------------------
+  // ---- rounds ----
 
   __device__ void init_arrivals() {
     auto const gid = get_global_thread_id();
@@ -680,7 +680,7 @@ struct mcraptor_impl {
     prev_station_mark_.swap_reset(station_mark_);
   }
 
-  // ---- route scan -----------------------------------------------------------
+  // ---- route scan ----
 
   __device__ __forceinline__ location_idx_t
   base_of(location_idx_t const l) const {
@@ -1467,7 +1467,7 @@ struct mcraptor_impl {
     }
   }
 
-  // ---- rt scan --------------------------------------------------------------
+  // ---- rt scan ----
 
   // a warp per marked rt transport
   template <bool WithFilters>
@@ -1610,7 +1610,7 @@ struct mcraptor_impl {
     return any;
   }
 
-  // ---- footpaths ------------------------------------------------------------
+  // ---- footpaths ----
 
   __device__ __forceinline__ mc_breadcrumb
   walk_breadcrumb(std::uint32_t const te_breadcrumb, delta_t const arr) const {
@@ -1848,7 +1848,7 @@ struct mcraptor_impl {
     }
   }
 
-  // ---- guided searches ----------------------------------
+  // ---- guided searches ----
 
   __device__ bool guide_feasible(location_idx_t const l,
                                  unsigned const k,
@@ -1901,7 +1901,7 @@ struct mcraptor_impl {
     });
   }
 
-  // ---- reconstruction: the breadcrumb chain, legs on the host -------------
+  // ---- reconstruction: the breadcrumb chain, legs on the host ----
 
   __device__ void collect_chain(location_idx_t const dest_l,
                                 mc_label const label,
@@ -1924,7 +1924,7 @@ struct mcraptor_impl {
                           : reconstruction_result::kReconstructionFailed;
   }
 
-  // ---- helpers -----------------------------------------------------------
+  // ---- helpers ----
 
   __device__ transport
   get_earliest_transport(route_idx_t const r,
@@ -1941,7 +1941,7 @@ struct mcraptor_impl {
         });
   }
 
-  // ---- members ----------------------------------------------------------
+  // ---- members ----
 
   std::uint32_t* any_marked_;
   std::uint32_t* done_;

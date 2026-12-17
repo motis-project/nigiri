@@ -160,7 +160,7 @@ struct gpu_mc_impl {
   pinned_host_buffer<std::uint32_t> rec_count_pin_;
 };
 
-// ---- kernels ----------------------------------------------------------------
+// ---- kernels ----
 
 template <direction SearchDir, typename Criteria>
 __global__ void mc_init_arrivals_kernel(mcraptor_impl<SearchDir, Criteria> r) {
@@ -288,7 +288,7 @@ __global__ void mc_reconstruct_kernel(location_idx_t const* const dest_list,
   r.collect_chain(dest, label, &out[atomicAdd(out_count, 1U)]);
 }
 
-// ---- algorithm --------------------------------------------------------------
+// ---- algorithm ----
 
 template <direction SearchDir, typename Criteria>
 gpu_mcraptor<SearchDir, Criteria>::gpu_mcraptor(timetable const& tt,
@@ -491,7 +491,7 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
         s.guide_targets_.data(), n_guide_targets_};
   }
 
-  // === ROUTING KERNELS ===
+  // ---- ROUTING KERNELS ----
   async_byte_fill(s.r_.done_, 0, s.r_.stream_);
   launch(mc_init_arrivals_kernel<SearchDir, Criteria>, s.r_.stream_, r);
   for (auto k = 1U; k != end_k; ++k) {
@@ -541,7 +541,7 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
     }
   }
 
-  // === DEVICE RECONSTRUCT ===
+  // ---- DEVICE RECONSTRUCT ----
   auto const& dest = s.r_.query_[kDirIdx].dest_locs_.dev_;
   if (dest.empty()) {
     CUDA_CHECK((cudaStreamSynchronize(s.r_.stream_), cudaPeekAtLastError()));
@@ -590,7 +590,7 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
     CUDA_CHECK((cudaStreamSynchronize(s.r_.stream_), cudaPeekAtLastError()));
   }
 
-  // === HOST JOURNEYS ===
+  // ---- HOST JOURNEYS ----
   auto order = std::vector<std::uint32_t>(n_rec);
   std::iota(begin(order), end(order), 0U);
   std::sort(begin(order), end(order), [&](auto const a, auto const b) {

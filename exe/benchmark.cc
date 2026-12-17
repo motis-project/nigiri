@@ -611,9 +611,10 @@ int main(int argc, char* argv[]) {
        "their intervals")  //
       ("check_backward",
        bpo::value(&check_backward)->default_value(check_backward),
-       "per cell, run a backward McRAPTOR (CPU, the cell's criteria) from the "
-       "arrival of every journey with a ride: it must find one at least as "
-       "good (expensive: one search per distinct arrival)")  //
+       "per cell not found by a backward search (not pong / bmrapp), run a "
+       "backward McRAPTOR (the cell's criteria; GPU if the run has GPU cells, "
+       "else CPU) from the arrival of every journey with a ride: it must find "
+       "one at least as good (one search per distinct arrival)")  //
       ("qa_path,q", bpo::value(&qa_path),
        "path to write the journey criteria to for qa");
   bpo::variables_map vm;
@@ -711,7 +712,7 @@ int main(int argc, char* argv[]) {
   }
   // process program options - end
 
-  // ---- benchmark matrix: algos (x engines) x modes x dirs (x threads/states)
+  // ---- matrix: algos (x engines) x modes x dirs (x threads/states) ----
   for (auto const& d : dirs) {
     if (d != "fwd" && d != "bwd" && d != "fwd-opp" && d != "bwd-opp") {
       std::cerr << "invalid dir \"" << d
@@ -1013,7 +1014,8 @@ int main(int argc, char* argv[]) {
         return c.label_.find("-bmrapp") != std::string::npos;
       };
       auto bwd_cache = std::vector<
-          std::map<std::tuple<bool, bool, bool, routing::start_time_t>,
+          std::map<std::tuple<bool, bool, bool, routing::start_time_t,
+                              duration_t, std::uint8_t>,
                    pareto_set<routing::journey>>>(qs.size());
       for (auto const& c : cells) {
         auto const invalid = validate_legs(tt, rtt_ptr, c, qs);
@@ -1028,38 +1030,51 @@ int main(int argc, char* argv[]) {
                                       failed == 0U ? "PASS" : "FAIL"));
         total += failed;
 
-        if (check_backward) {
+        if (check_backward && !c.pong_) {
           auto missing = std::atomic<std::uint64_t>{0U};
           routing::with_mc_criteria(c.mc_criteria_, [&]<typename Criteria>(
                                                         Criteria) {
-            struct state {
-              routing::search_state ss_;
-              routing::raptor_state rs_;
+            auto const check = [&]<typename State>(unsigned const n_threads,
+                                                   auto const&... ctor_args) {
+              using worker = std::optional<worker_state<State>>;
+              utl::parallel_for_run_threadlocal<worker>(
+                  c.res_.size(),
+                  [&](worker& w, std::size_t const i) {
+                    if (!w.has_value()) {
+                      w.emplace(ctor_args...);
+                    }
+                    auto const search = [&](routing::query const& bq) {
+                      auto const& m = c.mc_criteria_;
+                      return utl::get_or_create(
+                          bwd_cache[i],
+                          std::tuple{m.non_transit_, m.avoided_modes_,
+                                     m.mode_switches_, bq.start_time_,
+                                     bq.max_travel_time_, bq.max_transfers_},
+                          [&] {
+                            return *routing::raptor_search<Criteria>(
+                                        tt, rtt_ptr, w->ss_, *w->rs_, bq,
+                                        flip(dir))
+                                        .journeys_;
+                          });
+                    };
+                    auto const x = backward_problems(
+                        tt, rtt_ptr, qs[i].q_, c.res_[i], search, c.label_);
+                    for (auto const& p : x.problems_) {
+                      fmt::println("query #{} {}", i, p);
+                    }
+                    missing += x.mismatches_;
+                  },
+                  utl::noop_progress_update{},
+                  utl::parallel_error_strategy::QUIT_EXEC, n_threads);
             };
-            utl::parallel_for_run_threadlocal<state>(
-                c.res_.size(),
-                [&](state& s, std::size_t const i) {
-                  auto const search = [&](routing::query const& bq) {
-                    auto const& m = c.mc_criteria_;
-                    return utl::get_or_create(
-                        bwd_cache[i],
-                        std::tuple{m.non_transit_, m.avoided_modes_,
-                                   m.mode_switches_, bq.start_time_},
-                        [&] {
-                          return *routing::raptor_search<Criteria>(
-                                      tt, rtt_ptr, s.ss_, s.rs_, bq, flip(dir))
-                                      .journeys_;
-                        });
-                  };
-                  auto const x = backward_problems(tt, rtt_ptr, qs[i].q_,
-                                                   c.res_[i], search, c.label_);
-                  for (auto const& p : x.problems_) {
-                    fmt::println("query #{} {}", i, p);
-                  }
-                  missing += x.mismatches_;
-                },
-                utl::noop_progress_update{},
-                utl::parallel_error_strategy::QUIT_EXEC,
+#if defined(NIGIRI_CUDA)
+            if (gpu_tt.has_value()) {
+              check.template operator()<routing::gpu::gpu_raptor_state>(
+                  std::ranges::max(gpu_states_v), *gpu_tt, mc_limits);
+              return;
+            }
+#endif
+            check.template operator()<routing::raptor_state>(
                 std::ranges::max(threads_v));
           });
           summary.push_back(fmt::format("{:<24} backward: missing={:<4} {}",

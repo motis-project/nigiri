@@ -99,16 +99,10 @@ routing_result pong(timetable const& tt,
   auto const lookahead_end = kFwd ? search_interval.from_ + kMaxLookAhead
                                   : search_interval.to_ - kMaxLookAhead;
 
-  // ====
-  // PING
-  // ----
+  // ---- SETUP ----
   auto const setup_start = std::chrono::steady_clock::now();
-  auto ping = ping_algo_t{tt, rtt, r_state, q};
-
-  // ====
-  // PONG
-  // ----
   auto const qf = q.flip();
+  auto ping = ping_algo_t{tt, rtt, r_state, q};
   auto pong = pong_algo_t{tt, rtt, r_state, qf, false};
   auto const setup_time = std::chrono::steady_clock::now() - setup_start;
 
@@ -151,9 +145,7 @@ routing_result pong(timetable const& tt,
               2 * q.min_connection_count_) &&
          tt.external_interval().contains(start_time) &&
          is_better(start_time, lookahead_end) && !is_timeout_reached()) {
-    // ----
-    // PING
-    // ----
+    // ---- 1. PING ----
     trace_pong("START_TIME={}", start_time);
 
     starts.clear();
@@ -191,9 +183,7 @@ routing_result pong(timetable const& tt,
       return a.transfers_ > b.transfers_;
     });
 
-    // ----
-    // PONG
-    // ----
+    // ---- 2. PONG ----
     auto const ping_bounds =
         ping.fill_bounds(ping_results.begin()->transfers_ + std::size_t{1U});
     pong.reset_arrivals();
@@ -259,7 +249,7 @@ routing_result pong(timetable const& tt,
       run_pong(pong, ping_j);
     }
 
-    // NEXT
+    // ---- 3. ADVANCE ----
     auto const first_it =
         utl::min_element(ping_results, [&](journey const& a, journey const& b) {
           return is_better(a.start_time_, b.start_time_);

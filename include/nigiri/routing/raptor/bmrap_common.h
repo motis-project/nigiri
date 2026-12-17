@@ -1,8 +1,5 @@
 #pragma once
 
-// The restricted Pareto set of BM-RAPTOR (bmrap.cc): anchors, their
-// slacked k and deadline, and the restriction they define.
-
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>

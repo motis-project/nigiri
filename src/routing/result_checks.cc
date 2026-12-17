@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <iterator>
+#include <map>
 #include <optional>
+#include <ranges>
 #include <utility>
 
 #include "fmt/format.h"
@@ -500,35 +502,33 @@ check_result backward_problems(
     return {};
   }
   auto d = check_result{};
-  auto far_ends = interval<unixtime_t>{};
+  auto by_far_end = std::map<unixtime_t, std::vector<journey const*>>{};
   for (auto const& j : js) {
     if (has_ride(j)) {
-      far_ends.extend(j.dest_time_);
+      by_far_end[j.dest_time_].push_back(&j);
     }
-  }
-  if (far_ends.empty()) {
-    return d;
   }
   auto bwd_q = q.flip();
-  bwd_q.start_time_ = far_ends;
-  bwd_q.min_connection_count_ = 0U;
-  bwd_q.keep_last_ontrip_ = true;
-  auto const bwd = search_backward(bwd_q);
-  for (auto const& x : js) {
-    if (!has_ride(x)) {
-      continue;
-    }
-    ++d.compared_;
-    if (utl::none_of(bwd, [&](journey const& b) {
-          return b.departure_time() >= x.departure_time() &&
-                 b.arrival_time() <= x.arrival_time() &&
-                 b.transfers_ <= x.transfers_ &&
-                 b.non_transit_minutes_ <= x.non_transit_minutes_ &&
-                 b.uses_avoided_mode_ <= x.uses_avoided_mode_ &&
-                 b.mode_switches_ <= x.mode_switches_;
-        })) {
-      d.problems_.push_back(
-          fmt::format("{}: not found backward: {}", label, x));
+  for (auto const& [t, xs] : by_far_end) {
+    bwd_q.start_time_ = t;
+    bwd_q.max_travel_time_ =
+        std::ranges::max(xs | std::views::transform(&journey::travel_time));
+    bwd_q.max_transfers_ =
+        std::ranges::max(xs | std::views::transform(&journey::transfers_));
+    auto const bwd = search_backward(bwd_q);
+    for (auto const* x : xs) {
+      ++d.compared_;
+      if (utl::none_of(bwd, [&](journey const& b) {
+            return b.departure_time() >= x->departure_time() &&
+                   b.arrival_time() <= x->arrival_time() &&
+                   b.transfers_ <= x->transfers_ &&
+                   b.non_transit_minutes_ <= x->non_transit_minutes_ &&
+                   b.uses_avoided_mode_ <= x->uses_avoided_mode_ &&
+                   b.mode_switches_ <= x->mode_switches_;
+          })) {
+        d.problems_.push_back(
+            fmt::format("{}: not found backward: {}", label, *x));
+      }
     }
   }
   d.mismatches_ = d.problems_.size();
