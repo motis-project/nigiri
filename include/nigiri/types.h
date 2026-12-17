@@ -425,6 +425,7 @@ enum class clasz : std::uint8_t {
   kFunicular = 13,
   kAerialLift = 14,
   kOther = 15,
+  kTrolleybus = 16,
   kNumClasses
 };
 
@@ -440,11 +441,11 @@ enum route_flag : std::uint8_t {
 };
 
 constexpr std::string_view to_str(clasz const c) {
-  constexpr auto const clasz_str =
-      std::array{"AIR",    "HIGHSPEED",    "LONG_DISTANCE", "COACH",
-                 "NIGHT",  "RIDE_SHARING", "REGIONAL",      "SUBURBAN",
-                 "SUBWAY", "TRAM",         "BUS",           "SHIP",
-                 "ODM",    "FUNICULAR",    "AERIAL_LIFT",   "OTHER"};
+  constexpr auto const clasz_str = std::array{
+      "AIR",          "HIGHSPEED", "LONG_DISTANCE", "COACH",     "NIGHT",
+      "RIDE_SHARING", "REGIONAL",  "SUBURBAN",      "SUBWAY",    "TRAM",
+      "BUS",          "SHIP",      "ODM",           "FUNICULAR", "AERIAL_LIFT",
+      "OTHER",        "TROLLEYBUS"};
   return clasz_str[static_cast<unsigned>(c)];
 }
 

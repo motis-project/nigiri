@@ -30,7 +30,7 @@ namespace {
 constexpr auto const default_reservation_not_required =
     std::array<bool, kNumClasses>{true, true, true, true, true, true,
                                   true, true, true, true, true, true,
-                                  true, true, true, true};
+                                  true, true, true, true, true};
 
 // Timetable 1:
 // No reservation required in T1, T3, T4, T6, compulsory in T0, T2, T5

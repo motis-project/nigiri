@@ -38,7 +38,7 @@ clasz to_clasz(std::uint16_t const route_type) {
     case 7 /* Funicular. Any rail system designed for steep inclines. */:
       return clasz::kFunicular;
     case 11 /* Trolleybus. Electric buses that draw power from overhead wires using poles. */ :
-      return clasz::kBus;
+      return clasz::kTrolleybus;
     case 12 /* Monorail. Railway in which the track consists of a single rail or a beam. */ :
       return clasz::kOther;
     case 100 /* Railway Service */: return clasz::kRegional;
@@ -92,8 +92,8 @@ clasz to_clasz(std::uint16_t const route_type) {
     case 713 /* School and Public Service Bus */:
     case 714 /* Rail Replacement Bus Service */: return clasz::kBus;
     case 715 /* Demand and Response Bus Service */: return clasz::kODM;
-    case 716 /* All Bus Services */:
-    case 800 /* Trolleybus Service */: return clasz::kBus;
+    case 716 /* All Bus Services */: return clasz::kBus;
+    case 800 /* Trolleybus Service */: return clasz::kTrolleybus;
     case 900 /* Tram Service */:
     case 901 /* City Tram Service */:
     case 902 /* Local Tram Service */:

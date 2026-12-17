@@ -314,6 +314,7 @@ void route::set_clasz(clasz const x) {
     case clasz::kODM: route_type_ = route_type_t{1500}; return;
     case clasz::kFunicular: route_type_ = route_type_t{1400}; return;
     case clasz::kAerialLift: route_type_ = route_type_t{1300}; return;
+    case clasz::kTrolleybus: route_type_ = route_type_t{800}; return;
     case clasz::kOther:
     default: route_type_ = route_type_t{1700}; return;
   }

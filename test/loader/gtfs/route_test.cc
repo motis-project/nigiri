@@ -116,3 +116,11 @@ TEST(gtfs, read_routes_berlin_data) {
       clasz::kShip,
       to_clasz(src_routes.route_id_type_[routes.at("F11")->route_id_idx_]));
 }
+
+TEST(gtfs, trolleybus_route_types) {
+  EXPECT_EQ(clasz::kTrolleybus, to_clasz(11U));
+  EXPECT_EQ(clasz::kTrolleybus, to_clasz(800U));
+  EXPECT_EQ(clasz::kBus, to_clasz(3U));
+  EXPECT_EQ(clasz::kBus, to_clasz(700U));
+  EXPECT_EQ(clasz::kBus, to_clasz(716U));
+}

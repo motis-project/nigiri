@@ -240,3 +240,64 @@ TEST(routing, clasz_filter_test) {
     EXPECT_EQ(expected_rt_1, to_string(tt, results));
   }
 }
+
+TEST(routing, trolleybus_clasz_filter_test) {
+  constexpr auto const trolleybus_files = R"(
+# agency.txt
+agency_id,agency_name,agency_url,agency_timezone
+RS,Rigas satiksme,https://www.rigassatiksme.lv,Europe/Riga
+
+# stops.txt
+stop_id,stop_name,stop_desc,stop_lat,stop_lon,stop_url,location_type,parent_station
+A,A,,56.95,24.11,,
+B,B,,56.91,24.19,,
+
+# routes.txt
+route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
+TROL15,RS,15,,,11
+BUS18,RS,18,,,3
+
+# trips.txt
+route_id,service_id,trip_id,trip_headsign,block_id
+TROL15,S1,TROL_TRIP,,
+BUS18,S1,BUS_TRIP,,
+
+# stop_times.txt
+trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
+TROL_TRIP,10:00:00,10:00:00,A,0,0,0
+TROL_TRIP,10:20:00,10:20:00,B,1,0,0
+BUS_TRIP,10:00:00,10:00:00,A,0,0,0
+BUS_TRIP,10:30:00,10:30:00,B,1,0,0
+
+# calendar_dates.txt
+service_id,date,exception_type
+S1,20240301,1
+)"sv;
+
+  auto const tt = loader::load(loader::mem_dir::read(trolleybus_files),
+                               {2024_y / March / 1, 2024_y / March / 2});
+
+  {  // All classes: faster trolleybus wins.
+    auto const results =
+        raptor_search(tt, nullptr, "A", "B", tt.date_range_,
+                      direction::kForward, routing::all_clasz_allowed());
+    ASSERT_EQ(1U, results.size());
+    EXPECT_NE(std::string::npos, to_string(tt, results).find("TROL_TRIP"));
+  }
+
+  {  // Trolleybus only.
+    auto const results =
+        raptor_search(tt, nullptr, "A", "B", tt.date_range_,
+                      direction::kForward, make_mask(clasz::kTrolleybus));
+    ASSERT_EQ(1U, results.size());
+    EXPECT_NE(std::string::npos, to_string(tt, results).find("TROL_TRIP"));
+  }
+
+  {  // Bus only: excludes trolleybus, selects slower bus.
+    auto const results =
+        raptor_search(tt, nullptr, "A", "B", tt.date_range_,
+                      direction::kForward, make_mask(clasz::kBus));
+    ASSERT_EQ(1U, results.size());
+    EXPECT_NE(std::string::npos, to_string(tt, results).find("BUS_TRIP"));
+  }
+}

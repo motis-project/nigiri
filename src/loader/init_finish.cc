@@ -125,7 +125,11 @@ void assign_importance(timetable& tt) {
                                        /* Tram */ 3,
                                        /* Bus  */ 2,
                                        /* Ship  */ 10,
-                                       /* Other  */ 1};
+                                       /* ODM */ 1,
+                                       /* Funicular */ 0,
+                                       /* AerialLift */ 0,
+                                       /* Other */ 0,
+                                       /* Trolleybus */ 2};
     auto& x = importance[tt.locations_.get_root_idx(l)];
     for (auto const [clasz, t_count] : utl::enumerate(transport_counts)) {
       x += prio[clasz] * static_cast<float>(t_count);

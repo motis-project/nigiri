@@ -127,6 +127,10 @@ clasz get_clasz(std::string_view s) {
     case hash("Str"): [[fallthrough]];
     case hash("T"): return clasz::kTram;
 
+    // trolleybus
+    case hash("Trolleybus"): [[fallthrough]];
+    case hash("Trolleybus Service"): return clasz::kTrolleybus;
+
     // bus
     case hash("Bus"):
     case hash("B"):
@@ -231,6 +235,7 @@ clasz to_clasz(std::string_view s) {
     case cista::hash("ODM"): return clasz::kODM;
     case cista::hash("FUNICULAR"): return clasz::kODM;
     case cista::hash("AERIALLIFT"): return clasz::kAerialLift;
+    case cista::hash("TROLLEYBUS"): return clasz::kTrolleybus;
     case cista::hash("OTHER"): return clasz::kOther;
   }
   throw utl::fail("{} is not a valid clasz", s);
