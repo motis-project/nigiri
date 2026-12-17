@@ -6,17 +6,17 @@
 #include "utl/erase_if.h"
 #include "utl/helpers/algorithm.h"
 
+#include "nigiri/loader/load.h"
 #include "nigiri/common/parse_time.h"
 
 #include "nigiri/loader/gtfs/agency.h"
 #include "nigiri/loader/gtfs/calendar.h"
 #include "nigiri/loader/gtfs/calendar_date.h"
 #include "nigiri/loader/gtfs/files.h"
-#include "nigiri/loader/gtfs/load_timetable.h"
 #include "nigiri/loader/gtfs/local_to_utc.h"
 #include "nigiri/loader/gtfs/noon_offsets.h"
-#include "nigiri/loader/init_finish.h"
 
+#include "nigiri/resolve.h"
 #include "nigiri/routing/raptor/pong.h"
 #include "nigiri/rt/create_rt_timetable.h"
 #include "nigiri/rt/gtfsrt_update.h"
@@ -26,6 +26,7 @@
 
 #include "../raptor_search.h"
 #include "../rt/util.h"
+#include "../transfer_rules_util.h"
 
 using namespace nigiri;
 using namespace date;
@@ -64,6 +65,7 @@ O,O,,28.0,29.0,,
 P,P,,30.0,31.0,,
 Q,Q,,32.0,33.0,,
 R,R,,34.0,35.0,,
+Z,Z,,40.0,41.0,,
 
 # routes.txt
 route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
@@ -78,6 +80,7 @@ R7,DB,7,,,3
 R8,DB,8,,,3
 R9,DB,9,,,3
 R10,DB,10,,,3
+R11,DB,11,,,3
 
 # trips.txt
 route_id,service_id,trip_id,trip_headsign,block_id
@@ -96,6 +99,9 @@ R8,S1,T11,,
 R9,S1,T12,,
 R2,S1,T13,,
 R10,S1,T14,,
+R11,S1,TX,,
+R11,S1,TY,,
+R11,S1,TZ,,
 
 # stop_times.txt
 trip_id,arrival_time,departure_time,stop_id,stop_sequence
@@ -143,21 +149,30 @@ T14,11:02:00,11:05:00,R,2
 T14,12:00:00,12:02:00,L,3
 T14,12:22:00,12:25:00,O,4
 T14,12:40:00,12:40:00,P,5
+TX,10:12:00,10:12:00,B,0
+TX,11:00:00,11:00:00,Z,1
+TY,10:22:00,10:22:00,C,0
+TY,11:00:00,11:00:00,Z,1
+TZ,16:17:00,16:17:00,I1,0
+TZ,17:00:00,17:00:00,Z,1
 
 # calendar_dates.txt
 service_id,date,exception_type
 S1,20190501,1
 
 # transfers.txt
-from_stop_id,to_stop_id,transfer_type,min_transfer_time
-E,A,2,300
-D,H,2,180
-I1,I2,2,240
-I2,I1,2,240
-I,K,2,300
-K,I,2,300
-C,G,2,300
-D,R,2,900
+from_stop_id,to_stop_id,transfer_type,min_transfer_time,from_trip_id,to_trip_id
+E,A,2,300,,
+D,H,2,180,,
+I1,I2,2,240,,
+I2,I1,2,240,,
+I,K,2,540,,
+K,I,2,540,,
+C,G,2,300,,
+D,R,2,900,,
+B,B,3,,T0,TX
+C,C,3,,T3,TY
+I1,I1,3,,T6,TZ
 )"sv;
 
 std::string results_to_str(pareto_set<routing::journey> const& results,
@@ -185,16 +200,8 @@ interval<unixtime_t> iv(std::string_view const from, std::string_view to) {
 
 timetable load_timetable(std::string_view s,
                          interval<date::sys_days> const date_range = {
-                             date::sys_days{2019_y / May / 1},
-                             date::sys_days{2019_y / May / 2}}) {
-  auto tt = timetable{};
-
-  tt.date_range_ = date_range;
-  loader::register_special_stations(tt);
-  loader::gtfs::load_timetable({}, source_idx_t{0}, loader::mem_dir::read(s),
-                               tt);
-  loader::finalize(tt);
-  return tt;
+                             2019_y / May / 1, 2019_y / May / 2}) {
+  return loader::load(loader::mem_dir::read(s), date_range);
 }
 
 pareto_set<routing::journey> search(timetable const& tt,
@@ -210,6 +217,18 @@ pareto_set<routing::journey> search(timetable const& tt,
 }
 
 }  // namespace
+
+// The forbidden transfers T0 -> TX at B, T3 -> TY at C and T6 -> TZ at I1 (TX,
+// TY and TZ only go to Z) put T0, T3 and T6 on virtual locations there: the
+// via tests on test_files_1 run through them.
+TEST(routing, via_test_0_virtual_locations) {
+  auto const tt = load_timetable(test_files_1);
+  for (auto const* trip : {"T0", "T3", "T6"}) {
+    EXPECT_TRUE(tt.locations_.is_virt(
+        resolve(tt, nullptr, trip, "20190501")[1U].get_stop().location_idx()))
+        << trip;
+  }
+}
 
 TEST(routing, via_test_1_A_D_no_via) {
   // A -> D, no via
@@ -306,7 +325,7 @@ leg 2: (B, B) [2019-05-01 08:15] -> (D, D) [2019-05-01 08:30]
 
 TEST(routing, via_test_3_A_D_via_B_3m) {
   // A -> D, via B (3 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   constexpr auto const expected_A_D_via_B_3min =
       R"(
@@ -346,7 +365,7 @@ leg 2: (B, B) [2019-05-01 08:15] -> (D, D) [2019-05-01 08:30]
 
 TEST(routing, via_test_4_A_D_via_B_10m) {
   // A -> D, via B (10 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   constexpr auto const expected_A_D_via_B_10min =
       R"(
@@ -393,7 +412,7 @@ leg 2: (B, B) [2019-05-01 08:30] -> (D, D) [2019-05-01 08:45]
 
 TEST(routing, via_test_5_A_D_via_C_0m) {
   // A -> D, via C (0 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   constexpr auto const expected_A_D_via_C_0min =
       R"(
@@ -429,7 +448,7 @@ leg 0: (A, A) [2019-05-01 08:00] -> (D, D) [2019-05-01 08:40]
 
 TEST(routing, via_test_6_A_D_via_C_10m) {
   // A -> D, via C (10 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   constexpr auto const expected_A_D_via_C_10min =
       R"(
@@ -485,7 +504,7 @@ leg 0: (A, A) [2019-05-01 13:00] -> (J, J) [2019-05-01 13:30]
 
 TEST(routing, via_test_7_A_J_via_I_0m) {
   // A -> J, via I (0 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   for (auto const& [dir, start_time] :
        {std::pair{direction::kForward, iv("2019-05-01 15:00 Europe/Berlin",
@@ -507,7 +526,7 @@ TEST(routing, via_test_7_A_J_via_I_0m) {
 
 TEST(routing, via_test_8_A_J_via_I1_0m) {
   // A -> J, via I1 (0 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   for (auto const& [dir, start_time] :
        {std::pair{direction::kForward, iv("2019-05-01 15:00 Europe/Berlin",
@@ -529,7 +548,7 @@ TEST(routing, via_test_8_A_J_via_I1_0m) {
 
 TEST(routing, via_test_9_A_J_via_I2_0m) {
   // A -> J, via I2 (0 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   for (auto const& [dir, start_time] :
        {std::pair{direction::kForward, iv("2019-05-01 15:00 Europe/Berlin",
@@ -551,7 +570,7 @@ TEST(routing, via_test_9_A_J_via_I2_0m) {
 
 TEST(routing, via_test_10_A_J_via_I_0m) {
   // A -> J, via I (0 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   constexpr auto const expected_A_J_via_I_1600_0min =
       R"(
@@ -596,7 +615,7 @@ leg 2: (I2, I2) [2019-05-01 14:20] -> (J, J) [2019-05-01 14:40]
 
 TEST(routing, via_test_11_A_J_via_I_10m) {
   // A -> J, via I (10 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   constexpr auto const expected_A_J_via_I_1500_10min =
       R"(
@@ -656,7 +675,7 @@ leg 2: (K1, K1) [2019-05-01 13:30] -> (J, J) [2019-05-01 14:00]
 
 TEST(routing, via_test_12_A_J_via_K_0m) {
   // A -> J, via K (0 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   for (auto const& [dir, start_time] :
        {std::pair{direction::kForward, iv("2019-05-01 15:00 Europe/Berlin",
@@ -678,7 +697,7 @@ TEST(routing, via_test_12_A_J_via_K_0m) {
 
 TEST(routing, via_test_13_A_J_via_K_5m) {
   // A -> J, via K (5 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   for (auto const& [dir, start_time] :
        {std::pair{direction::kForward, iv("2019-05-01 15:00 Europe/Berlin",
@@ -700,7 +719,7 @@ TEST(routing, via_test_13_A_J_via_K_5m) {
 
 TEST(routing, via_test_14_A_J_via_I_0m_K_5m) {
   // A -> J, via I (0 min), K (5 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   for (auto const& [dir, start_time] :
        {std::pair{direction::kForward, iv("2019-05-01 15:00 Europe/Berlin",
@@ -746,7 +765,7 @@ leg 2: (M, M) [2019-05-01 10:00] -> (Q, Q) [2019-05-01 11:00]
 
 TEST(routing, via_test_15_H_Q_via_N_0m) {
   // H -> Q, via N (0 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   for (auto const& [dir, start_time] :
        {std::pair{direction::kForward, iv("2019-05-01 11:00 Europe/Berlin",
@@ -768,7 +787,7 @@ TEST(routing, via_test_15_H_Q_via_N_0m) {
 
 TEST(routing, via_test_16_A_D_via_C_5m) {
   // A -> D, via C (5 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   constexpr auto const expected_A_D_via_C_5min =
       R"(
@@ -845,7 +864,7 @@ leg 1: (O, O) [2019-05-01 10:30] -> (Q, Q) [2019-05-01 11:00]
 
 TEST(routing, via_test_17_H_Q_via_N_0m_P_0m) {
   // H -> Q, via N (0 min), P (0 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   test::with_rt_trips(
       tt, sys_days{2019_y / May / 1}, {"T11", "T10"},
@@ -875,7 +894,7 @@ TEST(routing, via_test_17_H_Q_via_N_0m_P_0m) {
 
 TEST(routing, via_test_18_intermodal_HO_Q_via_P_0m) {
   // intermodal start: H / O -> Q, via P (0 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   test::with_rt_trips(
       tt, sys_days{2019_y / May / 1}, {"T11", "T10"},
@@ -900,7 +919,7 @@ TEST(routing, via_test_18_intermodal_HO_Q_via_P_0m) {
 
 TEST(routing, via_test_19_intermodal_HO_Q_via_O_0m_P_0m) {
   // intermodal start: H / O -> Q, via O (0 min), P (0 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   test::with_rt_trips(
       tt, sys_days{2019_y / May / 1}, {"T11", "T10"},
@@ -926,7 +945,7 @@ TEST(routing, via_test_19_intermodal_HO_Q_via_O_0m_P_0m) {
 
 TEST(routing, via_test_20_N_intermodal_P_via_P_0m) {
   // intermodal dest: N -> P, via P (0 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   constexpr auto const expected_intermodal_N_P_via_P_0min =
       R"(
@@ -981,7 +1000,7 @@ leg 1: (P, P) [2019-05-01 09:43] -> (END, END) [2019-05-01 09:53]
 
 TEST(routing, via_test_21_H_Q_via_H_0m_N_0m) {
   // H -> Q, via H (0 min), N (0 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   for (auto const& [dir, start_time] :
        {std::pair{direction::kForward, iv("2019-05-01 11:00 Europe/Berlin",
@@ -1006,7 +1025,7 @@ TEST(routing, via_test_21_H_Q_via_H_0m_N_0m) {
 // this test needs kMaxVias = 3, currently disabled because of kMaxVias = 2
 TEST(routing, via_test_22_H_Q_via_H_0m_N_0m_Q_0m) {
   // H -> Q, via H (0 min), N (0 min), Q (0 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   for (auto const& [dir, start_time] :
        {std::pair{direction::kForward,
@@ -1051,7 +1070,7 @@ leg 0: (M, M) [2019-05-01 09:00] -> (Q, Q) [2019-05-01 10:00]
 TEST(routing, via_test_23_M_Q_via_M_0m_O_0m) {
   // test: first via = start
   // M -> Q, via M (0 min), O (0 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   for (auto const& [dir, start_time] :
        {std::pair{direction::kForward, iv("2019-05-01 11:00 Europe/Berlin",
@@ -1075,7 +1094,7 @@ TEST(routing, via_test_23_M_Q_via_M_0m_O_0m) {
 TEST(routing, via_test_24_M_Q_via_O_0m_Q_0m) {
   // test: last via = destination
   // M -> Q, via O (0 min), Q (0 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   for (auto const& [dir, start_time] :
        {std::pair{direction::kForward, iv("2019-05-01 11:00 Europe/Berlin",
@@ -1120,7 +1139,7 @@ leg 2: (G, G) [2019-05-01 08:45] -> (L, L) [2019-05-01 10:00]
 TEST(routing, via_test_25_A_L_no_via) {
   // test: shortest footpath between T3->T14 (5m D->R instead of 15m C->G)
   // A -> L
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   auto const results =
       search(tt, nullptr,
@@ -1137,7 +1156,7 @@ TEST(routing, via_test_25_A_L_no_via) {
 TEST(routing, via_test_26_A_L_via_C_0m) {
   // test: shortest footpath between T3->T14 (5m D->R instead of 15m C->G)
   // A -> L, via C (0 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   auto const results =
       search(tt, nullptr,
@@ -1154,7 +1173,7 @@ TEST(routing, via_test_26_A_L_via_C_0m) {
 TEST(routing, via_test_27_A_L_via_R_0m) {
   // test: shortest footpath between T3->T14 (5m D->R instead of 15m C->G)
   // A -> L, via R (0 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   auto const results =
       search(tt, nullptr,
@@ -1172,7 +1191,7 @@ TEST(routing, via_test_28_A_L_via_R_2m) {
   // test: keep the transfer with the longer footpath because of the
   // via with stay > 0 min
   // A -> L, via R (2 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   constexpr auto const expected_A_L_via_R_2m =
       R"(
@@ -1209,7 +1228,7 @@ TEST(routing, via_test_29_A_L_via_D_2m) {
   // test: keep the transfer with the longer footpath because of the
   // via with stay > 0 min
   // A -> L, via R (2 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   constexpr auto const expected_A_L_via_D_2m =
       R"(
@@ -1245,7 +1264,7 @@ leg 2: (R, R) [2019-05-01 09:05] -> (L, L) [2019-05-01 10:00]
 TEST(routing, via_test_30_A_intermodal_LP_via_O_0m) {
   // test: keep the longer intermodal offset because of the via O
   // A -> intermodal L/P, via O (0 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   constexpr auto const expected_A_intermodal_LP_via_O_0m =
       R"(
@@ -1310,7 +1329,7 @@ leg 5: (P, P) [2019-05-01 09:43] -> (END, END) [2019-05-01 10:03]
 TEST(routing, via_test_31_M_Q_via_Q_10m) {
   // test: last via = destination, with stay duration (ignored)
   // M -> Q, via Q (10 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   constexpr auto const expected_M_Q_via_O_10min =
       R"(
@@ -1350,7 +1369,7 @@ leg 0: (M, M) [2019-05-01 09:00] -> (Q, Q) [2019-05-01 10:00]
 TEST(routing, via_test_32_M_intermodal_Q_via_Q_10m) {
   // test: last via = destination, with stay duration (before intermodal fp)
   // M -> Q, via Q (10 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   constexpr auto const expected_M_intermodal_Q_via_O_10min =
       R"(
@@ -1397,7 +1416,7 @@ leg 1: (Q, Q) [2019-05-01 10:10] -> (END, END) [2019-05-01 10:25]
 TEST(routing, via_test_33_M_intermodal_Q_via_Q_0m) {
   // test: last via = destination
   // M -> Q, via Q (0 min)
-  auto tt = load_timetable(test_files_1);
+  auto const tt = load_timetable(test_files_1);
 
   constexpr auto const expected_M_intermodal_Q_via_O_0min =
       R"(
@@ -1520,7 +1539,7 @@ leg 6: (D, D) [2019-05-01 08:57] -> (E, E) [2019-05-01 09:00]
 
 )"sv;
 
-  auto tt = load_timetable(kGTFS);
+  auto const tt = load_timetable(kGTFS);
 
   for (auto const& [dir, start_time] : {
            std::pair{direction::kForward, iv("2019-05-01 10:00 Europe/Berlin",
@@ -1620,7 +1639,7 @@ TEST(routing, via_test_35_S_C_via_V_0m_loop) {
   // (boarded at P) and has already crossed V, so its via offset is 1 -- the
   // switch to TE at B is only possible from the slot-0 feeder label there.
   // Reading the boarding label at v + v_offset misses it in every round.
-  auto tt = load_timetable(test_files_via_loop);
+  auto const tt = load_timetable(test_files_via_loop);
 
   for (auto const& [dir, start_time] :
        {std::pair{direction::kForward, iv("2019-05-01 10:00 Europe/Berlin",
@@ -1690,7 +1709,7 @@ leg 0: (S, S) [2019-05-01 08:00] -> (C, C) [2019-05-01 08:20]
 
 TEST(routing, via_test_36_S_C_via_V_0m_no_exit) {
   // S -> C, via V (0 min): V is ridden through on T1.
-  auto tt = load_timetable(test_files_via_no_exit);
+  auto const tt = load_timetable(test_files_via_no_exit);
 
   for (auto const& [dir, start_time] :
        {std::pair{direction::kForward, iv("2019-05-01 10:00 Europe/Berlin",
@@ -1708,6 +1727,40 @@ TEST(routing, via_test_36_S_C_via_V_0m_no_exit) {
 
     EXPECT_EQ(expected_S_C_via_V_no_exit, results_to_str(results, tt));
   }
+}
+
+TEST(routing, via_test_37_A_D_via_V_td_footpath_to_dest) {
+  // A -> D via V: T2 to V, T3 to D (11:00). T1 reaches X at 10:30, and a
+  // time-dependent footpath walks on to D (10:35) - without having been at V,
+  // so it does not end the search.
+  constexpr auto const kProfile = kFootProfile;
+  auto tt = load_timetable(test::feed(
+      {{"A", 0.0, 1.0}, {"X", 0.1, 1.0}, {"V", 0.2, 1.0}, {"D", 0.3, 1.0}},
+      {{"T1", "R1", {{"A", "10:00"}, {"X", "10:30"}}},
+       {"T2", "R2", {{"A", "10:00"}, {"V", "10:20"}}},
+       {"T3", "R3", {{"V", "10:40"}, {"D", "11:00"}}},
+       {"T4", "R4", {{"X", "10:40"}, {"D", "10:50"}}}},
+      ""));
+  tt.locations_.footpaths_out_[kProfile].resize(tt.n_locations());
+  tt.locations_.footpaths_in_[kProfile].resize(tt.n_locations());
+  tt.fwd_search_lb_graph_[kProfile] = tt.fwd_search_lb_graph_[kDefaultProfile];
+  tt.bwd_search_lb_graph_[kProfile] = tt.bwd_search_lb_graph_[kDefaultProfile];
+
+  auto rtt = rt::create_rt_timetable(tt, sys_days{2019_y / May / 1});
+  auto const x = loc_idx(tt, "X");
+  rtt.has_td_footpaths_out_[kProfile].set(x, true);
+  rtt.td_footpaths_out_[kProfile][x].push_back(td_footpath{
+      loc_idx(tt, "D"), unixtime_t{sys_days{2019_y / May / 1}}, 5min});
+
+  auto q = test::exact_query(
+      tt, "A", "D",
+      iv("2019-05-01 10:00 Europe/Berlin", "2019-05-01 10:01 Europe/Berlin"));
+  q.prf_idx_ = kProfile;
+  q.via_stops_ = {{loc_idx(tt, "V"), 0_minutes}};
+  auto const results = search(tt, &rtt, std::move(q), direction::kForward);
+
+  ASSERT_EQ(1U, results.size());
+  EXPECT_EQ(test::at("11:00"), begin(results)->dest_time_);
 }
 
 constexpr auto const test_files_via_walk = R"(
@@ -1776,7 +1829,6 @@ TEST(routing, via_test_39_A_B_via_V1_V2_walks) {
       auto const results = search(
           tt, nullptr,
           routing::query{.start_time_ = times,
-                         .use_start_footpaths_ = true,
                          .start_ = {{loc_idx(tt, "A"), 0_minutes, 0U}},
                          .destination_ = {{loc_idx(tt, "B"), 0_minutes, 0U}},
                          .via_stops_ = vias},
@@ -1808,6 +1860,7 @@ S1,S1,56.0,13.0,,S
 S2,S2,56.1,13.0,,S
 B,B,57.0,13.0,,
 B0,B0,57.0,13.5,,
+Z,Z,60.0,13.0,,
 
 # calendar_dates.txt
 service_id,date,exception_type
@@ -1818,12 +1871,14 @@ route_id,agency_id,route_short_name,route_long_name,route_type
 R1,AG,R1,,3
 R2,AG,R2,,3
 R3,AG,R3,,3
+R4,AG,R4,,3
 
 # trips.txt
 route_id,service_id,trip_id
 R1,S1,T1
 R2,S1,T2
 R3,S1,T3
+R4,S1,TX
 
 # stop_times.txt
 trip_id,arrival_time,departure_time,stop_id,stop_sequence
@@ -1833,11 +1888,15 @@ T2,10:15:00,10:15:00,S1,1
 T2,10:25:00,10:25:00,S2,2
 T3,10:40:00,10:40:00,S2,1
 T3,10:50:00,10:50:00,B,2
+TX,10:00:00,10:00:00,Z,1
+TX,10:12:00,10:12:00,S1,2
 
 # transfers.txt
-from_stop_id,to_stop_id,transfer_type,min_transfer_time
-A0,S1,2,300
-S2,B0,2,300
+from_stop_id,to_stop_id,transfer_type,min_transfer_time,from_trip_id,to_trip_id
+A0,S1,2,300,,
+S2,B0,2,300,,
+S1,S1,2,120,,
+S1,S1,2,300,,T2
 )"sv;
 
 TEST(routing, via_test_40_via_stay_later_at_search_start) {
@@ -1847,8 +1906,13 @@ TEST(routing, via_test_40_via_stay_later_at_search_start) {
   // twice, the stay fits at one visit only: S2 from S1 / A0, S1 to S2 / B0. A
   // search starting at the other visit (directly or by its first walk) has to
   // leave it without the stay and spend it later. Walking between S1 and S2
-  // (2 h) gives further journeys without a transfer.
+  // (2 h) gives further journeys without a transfer. Changes to T2 at S1 take
+  // 5 min (TX arrives 3 min before T2 leaves): T2 leaves from a virtual
+  // location, the stay at the start has to hold there as well.
   auto const tt = load_timetable(test_files_via_stay_later);
+  ASSERT_TRUE(tt.locations_.is_virt(
+      resolve(tt, nullptr, "T2", "20190501")[0U].get_stop().location_idx()))
+      << "precondition";
   for (auto const dir : {direction::kForward, direction::kBackward}) {
     for (auto const& [from, to, dep, arr] : {
              std::tuple{"S1", "B", "10:15", "10:50"},
@@ -1861,7 +1925,6 @@ TEST(routing, via_test_40_via_stay_later_at_search_start) {
           tt, nullptr,
           routing::query{
               .start_time_ = interval{anchor - 5_minutes, anchor + 5_minutes},
-              .use_start_footpaths_ = true,
               .start_ = {{loc_idx(tt, from), 0_minutes, 0U}},
               .destination_ = {{loc_idx(tt, to), 0_minutes, 0U}},
               .via_stops_ = {{loc_idx(tt, "S"), 10_minutes}}},
@@ -1879,8 +1942,8 @@ TEST(routing, via_test_40_via_stay_later_at_search_start) {
 }
 
 // Feeds below run on 2024-06-19 (Etc/UTC).
-constexpr auto const june_2024 = interval<date::sys_days>{
-    date::sys_days{2024_y / June / 18}, date::sys_days{2024_y / June / 20}};
+constexpr auto const june_2024 =
+    interval<date::sys_days>{2024_y / June / 18, 2024_y / June / 20};
 
 // A --T1--> B ~~fp 5min~~> B2 --T2--> D ~~fp 5min~~> D2 --T3--> C with
 // wide transfer windows and a 10 minute via stay at D (the source of
@@ -1947,7 +2010,6 @@ TEST(routing, via_footpath_stay) {
           .start_time_ = interval<unixtime_t>{day + 10h, day + 10h + 15min},
           .start_match_mode_ = routing::location_match_mode::kEquivalent,
           .dest_match_mode_ = routing::location_match_mode::kEquivalent,
-          .use_start_footpaths_ = false,
           .start_ = {{A, 0min, 0U}},
           .destination_ = {{C, 0min, 0U}},
           .via_stops_ = {{D, 10min}}},
@@ -2044,7 +2106,6 @@ TEST(routing, via_stay_at_boarding_stop) {
           .start_time_ = interval<unixtime_t>{day + 10h, day + 10h + 15min},
           .start_match_mode_ = routing::location_match_mode::kEquivalent,
           .dest_match_mode_ = routing::location_match_mode::kEquivalent,
-          .use_start_footpaths_ = false,
           .start_ = {{A, 0min, 0U}},
           .destination_ = {{C, 0min, 0U}},
           .via_stops_ = {{B2, 10min}}},
@@ -2129,7 +2190,6 @@ TEST(routing, DISABLED_via_stay_with_changed_transfer_stop) {
           .start_time_ = interval<unixtime_t>{day + 10h, day + 10h + 15min},
           .start_match_mode_ = routing::location_match_mode::kEquivalent,
           .dest_match_mode_ = routing::location_match_mode::kEquivalent,
-          .use_start_footpaths_ = false,
           .start_ = {{A, 0min, 0U}},
           .destination_ = {{C, 0min, 0U}},
           .via_stops_ = {{D, 10min}}},
@@ -2208,7 +2268,6 @@ TEST(routing, via_stay_at_later_stop_of_the_station) {
                     : interval<unixtime_t>{day + 10h + 45min, day + 11h},
             .start_match_mode_ = routing::location_match_mode::kEquivalent,
             .dest_match_mode_ = routing::location_match_mode::kEquivalent,
-            .use_start_footpaths_ = false,
             .start_ = {{dir == direction::kForward ? A : B, 0min, 0U}},
             .destination_ = {{dir == direction::kForward ? B : A, 0min, 0U}},
             .via_stops_ = {{S, 10min}}},
@@ -2281,7 +2340,6 @@ TEST(routing, via_stay_next_to_start_walk) {
       auto const results = search(
           tt, nullptr,
           routing::query{.start_time_ = interval<unixtime_t>{t, t + 1min},
-                         .use_start_footpaths_ = true,
                          .start_ = {{loc_idx(tt, from), 0min, 0U}},
                          .destination_ = {{loc_idx(tt, to), 0min, 0U}},
                          .via_stops_ = {{loc_idx(tt, "A"), 10min}}},
@@ -2303,7 +2361,6 @@ TEST(routing, pong_via_stay_at_start_before_direct_walk) {
       tt, nullptr,
       routing::query{
           .start_time_ = interval<unixtime_t>{day + 9h + 45min, day + 10h},
-          .use_start_footpaths_ = true,
           .start_ = {{loc_idx(tt, "A"), 0min, 0U}},
           .destination_ = {{loc_idx(tt, "D"), 0min, 0U}},
           .via_stops_ = {{loc_idx(tt, "A"), 10min}}},

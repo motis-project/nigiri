@@ -44,6 +44,7 @@ struct statistics {
   std::uint32_t resolved_stops_{0U};
 
   std::uint32_t runs_without_stops_{0U};
+  std::uint32_t runs_outside_rt_interval_{0U};
 
   std::uint32_t cancelled_runs_{0U};
 
@@ -93,6 +94,7 @@ private:
     std::string full_;
     std::string_view run_;
     std::optional<std::string_view> date_{};
+    std::string_view line_{};
   };
 
   std::optional<run_id> resolve_run_id(pugi::xml_node vdv_run);

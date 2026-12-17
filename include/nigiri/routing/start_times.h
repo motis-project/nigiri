@@ -34,19 +34,21 @@ void get_starts(
     std::vector<via_stop> const& via_stops,
     duration_t const max_start_offset,
     location_match_mode,
-    bool use_start_footpaths,
     std::vector<start>&,
     bool add_ontrip,
     profile_idx_t,
     transfer_time_settings const&);
 
-void collect_destinations(timetable const&,
-                          std::vector<offset> const& destinations,
-                          location_match_mode const,
-                          bitvec& is_destination,
-                          std::vector<std::uint16_t>& dist_to_dest);
+void expand_td_offsets(timetable const&, rt_timetable const*, query&);
+
+std::vector<offset> collect_destinations(
+    timetable const&,
+    rt_timetable const*,
+    std::vector<offset> const& destinations,
+    location_match_mode);
 
 void collect_via_destinations(timetable const&,
+                              rt_timetable const*,
                               location_idx_t via,
                               bitvec& is_destination);
 

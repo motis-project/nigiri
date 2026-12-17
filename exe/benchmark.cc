@@ -3,24 +3,20 @@
 #include <atomic>
 #include <filesystem>
 #include <iostream>
-#include <map>
 #include <numeric>
-#include <regex>
-#include <span>
 #include <thread>
 
 #include "boost/program_options.hpp"
 
+#include "cista/hash.h"
+
 #include "utl/helpers/algorithm.h"
-#include "utl/parallel_for.h"
-#include "utl/parser/cstr.h"
-#include "utl/progress_tracker.h"
-#include "utl/zip.h"
 
 #include "nigiri/logging.h"
 #include "nigiri/qa/qa.h"
 #include "nigiri/query_generator/generator.h"
 #include "nigiri/routing/interval_estimate.h"
+#include "nigiri/routing/raptor/mcraptor.h"
 #include "nigiri/routing/raptor/pong.h"
 #include "nigiri/routing/raptor/raptor.h"
 #include "nigiri/routing/raptor_search.h"
@@ -28,6 +24,7 @@
 #include "nigiri/timetable.h"
 #include "nigiri/types.h"
 
+#include "nigiri/routing/gpu/mcraptor.h"
 #include "nigiri/routing/gpu/raptor.h"
 
 #ifndef _WIN32
@@ -37,49 +34,32 @@
 using namespace nigiri;
 using namespace nigiri::routing;
 
-std::vector<std::string> tokenize(std::string_view const str,
-                                  char const delimiter) {
-  auto tokens = std::vector<std::string>{};
-  utl::for_each_token(
-      utl::cstr{str.data(), str.size()}, delimiter,
-      [&](utl::cstr const t) { tokens.emplace_back(t.str, t.len); });
-  return tokens;
-}
-
+// "lat_min,lon_min,lat_max,lon_max" or "europe"
 std::optional<geo::box> parse_bbox(std::string const& str) {
-  using namespace geo;
-
   if (str == "europe") {
-    return box{latlng{36.0, -11.0}, latlng{72.0, 32.0}};
+    return geo::box{geo::latlng{36.0, -11.0}, geo::latlng{72.0, 32.0}};
   }
-
-  static auto const bbox_regex = std::regex{
-      "^[-+]?[0-9]*\\.?[0-9]+,[-+]?[0-9]*\\.?[0-9]+,[-+]?[0-9]*\\.?[0-9]+,[-+]?"
-      "[0-9]*\\.?[0-9]+$"};
-  if (!std::regex_match(begin(str), end(str), bbox_regex)) {
-    return std::nullopt;
-  }
-  auto const tokens = tokenize(str, ',');
-  return box{latlng{std::stod(tokens[0]), std::stod(tokens[1])},
-             latlng{std::stod(tokens[2]), std::stod(tokens[3])}};
+  auto a = geo::latlng{}, b = geo::latlng{};
+  auto n = 0;
+  return std::sscanf(str.c_str(), "%lf,%lf,%lf,%lf%n", &a.lat_, &a.lng_,
+                     &b.lat_, &b.lng_, &n) == 4 &&
+                 n == static_cast<int>(str.size())
+             ? std::optional{geo::box{a, b}}
+             : std::nullopt;
 }
 
+// "(lat, lon)"
 std::optional<geo::latlng> parse_coord(std::string const& str) {
-  using namespace geo;
-
-  static auto const coord_regex =
-      std::regex{R"(^\([-+]?[0-9]*\.?[0-9]+, [-+]?[0-9]*\.?[0-9]+\))"};
-  if (!std::regex_match(begin(str), end(str), coord_regex)) {
-    return std::nullopt;
-  }
-  auto const str_trimmed = std::string_view{begin(str) + 1, end(str) - 2};
-  auto const tokens = tokenize(str_trimmed, ',');
-  return latlng{std::stod(tokens[0]), std::stod(tokens[1])};
+  auto c = geo::latlng{};
+  auto n = 0;
+  return std::sscanf(str.c_str(), "(%lf, %lf)%n", &c.lat_, &c.lng_, &n) == 2 &&
+                 n == static_cast<int>(str.size())
+             ? std::optional{c}
+             : std::nullopt;
 }
 
-void generate_queries(
-    std::vector<nigiri::query_generation::start_dest_query>& queries,
-    std::uint32_t n_queries,
+std::vector<nigiri::query_generation::start_dest_query> generate_queries(
+    std::uint32_t const n_queries,
     nigiri::timetable const& tt,
     query_generation::generator_settings const& gs,
     std::int64_t const seed) {
@@ -87,6 +67,7 @@ void generate_queries(
                 ? query_generation::generator{tt, gs,
                                               static_cast<std::uint32_t>(seed)}
                 : query_generation::generator{tt, gs};
+  auto queries = std::vector<nigiri::query_generation::start_dest_query>{};
   queries.reserve(n_queries);
   for (auto i = 0U; i != n_queries; ++i) {
     auto const sdq = qg.random_query();
@@ -94,6 +75,7 @@ void generate_queries(
       queries.emplace_back(sdq.value());
     }
   }
+  return queries;
 }
 
 // Range-RAPTOR start time == first trip's departure time
@@ -102,102 +84,132 @@ void generate_queries(
 // -> give Pong some slack
 constexpr auto const kCheckedMaxTravelTime = routing::kMaxTravelTime - 1_days;
 
+// "mcraptor" + any of "+nt", "+am", "+ms" -> its McRAPTOR criteria
+std::optional<routing::mc_crits> parse_mc_crits(std::string_view algo) {
+  auto c = routing::mc_crits{};
+  if (!algo.starts_with("mcraptor")) {
+    return std::nullopt;
+  }
+  for (algo.remove_prefix(std::string_view{"mcraptor"}.size()); !algo.empty();
+       algo.remove_prefix(3U)) {
+    if (algo.size() < 3U || algo[0] != '+') {
+      return std::nullopt;
+    }
+    switch (cista::hash(algo.substr(1U, 2U))) {
+      case cista::hash("nt"): c.non_transit_ = true; break;
+      case cista::hash("am"): c.avoided_modes_ = true; break;
+      case cista::hash("ms"): c.mode_switches_ = true; break;
+      default: return std::nullopt;
+    }
+  }
+  return c;
+}
+
+struct result_set {
+  std::string label_;
+  routing::mc_crits mc_criteria_{};
+  bool pong_{false};
+  std::vector<pareto_set<routing::journey>> res_;
+  std::vector<double> latencies_;
+};
+
 std::uint64_t compare_results(
     timetable const& tt,
-    std::string const& ref_name,
-    std::vector<pareto_set<routing::journey>> const& ref,
-    std::string const& cmp_name,
-    std::vector<pareto_set<routing::journey>> const& cmp,
+    result_set const& ref,
+    result_set const& cmp,
     std::vector<nigiri::query_generation::start_dest_query> const& queries,
     direction const search_dir,
     unsigned const min_connection_count) {
   auto mismatches = std::uint64_t{0U};
 
-  auto const equal = [](journey const& a, journey const& b) {
-    return a.start_time_ == b.start_time_ && a.dest_time_ == b.dest_time_ &&
-           a.transfers_ == b.transfers_;
-  };
+  auto const crits = ref.mc_criteria_.is_subset_of(cmp.mc_criteria_)
+                         ? ref.mc_criteria_
+                         : cmp.mc_criteria_;
+  auto const is_pong_vs_range = ref.pong_ != cmp.pong_;
 
-  auto const key = [](journey const& j) {
-    return fmt::format("dep={} arr={} transfers={}", j.departure_time(),
-                       j.arrival_time(), j.transfers_);
-  };
-
-  auto const max_window = [&](query const& q) {
+  auto const max_start_window = [&](query const& q) {
     return search_dir == direction::kForward
                ? interval_estimator<direction::kForward>{tt, q}.max_interval()
                : interval_estimator<direction::kBackward>{tt, q}.max_interval();
   };
 
-  auto const filtered = [](pareto_set<routing::journey> const& set,
-                           interval<unixtime_t> const& window) {
-    auto v = std::vector<journey const*>{};
-    for (auto const& j : set) {
-      if (j.travel_time() < kCheckedMaxTravelTime /* slack for pong */ &&
-          window.contains(j.start_time_) /* range raptor search limit */) {
-        v.push_back(&j);
-      }
-    }
-    return v;
+  auto const n_reconstructed = [](pareto_set<journey> const& set) {
+    return static_cast<unsigned>(utl::count_if(
+        set, [](journey const& j) { return j.is_reconstructed_; }));
   };
 
-  auto const print_set = [&](std::string const& name, auto const& journeys) {
+  auto const start_interval = [](pareto_set<journey> const& set) {
+    auto r = interval<unixtime_t>{};
+    for (auto const& j : set) {
+      if (j.is_reconstructed_) {
+        r.extend(j.start_time_);
+      }
+    }
+    return r;
+  };
+
+  auto const print_front = [](std::string const& name,
+                              std::vector<journey const*> const& front) {
     fmt::print("  {}: ", name);
-    for (auto const* j : journeys) {
-      fmt::print("[{}] ", key(*j));
+    for (auto const* j : front) {
+      fmt::print(
+          "[dep={} arr={} transfers={} cost={} avoided_modes={} "
+          "mode_switches={}] ",
+          j->departure_time(), j->arrival_time(), j->transfers_,
+          j->non_transit_minutes_, j->uses_avoided_mode_, j->mode_switches_);
     }
     fmt::println("");
   };
 
-  for (auto i = std::size_t{0U}; i != ref.size(); ++i) {
-    auto const window = max_window(queries[i].q_);
-    auto r = filtered(ref[i], window);
-    auto c = filtered(cmp[i], window);
-    if (search_dir == direction::kBackward) {
-      std::reverse(begin(r), end(r));
-      std::reverse(begin(c), end(c));
-    }
+  for (auto i = std::size_t{0U}; i != ref.res_.size(); ++i) {
+    auto const& r = ref.res_[i];
+    auto const& c = cmp.res_[i];
+    auto const start_window = max_start_window(queries[i].q_);
+    auto const common = start_interval(r).intersect(start_interval(c));
+    auto const filtered_pareto_front = [&](pareto_set<journey> const& set) {
+      auto v = std::vector<journey const*>{};
+      for (auto const& j : set) {
+        if (j.is_reconstructed_ &&  // last on-trip, used to dominate interval
+            j.travel_time() < kCheckedMaxTravelTime &&  // slack for pong
+            start_window.contains(j.start_time_) &&  // range search limit
+            (!is_pong_vs_range || common.contains(j.start_time_)) &&
+            utl::none_of(set, [&](journey const& o) {
+              return o.dominates(j, crits) &&
+                     (!j.dominates(o, crits) || &o < &j);
+            })) {
+          v.push_back(&j);
+        }
+      }
+      utl::sort(v, [&](journey const* a, journey const* b) {
+        return a->criteria(crits) < b->criteria(crits);
+      });
+      return v;
+    };
+    auto const r_front = filtered_pareto_front(r);
+    auto const c_front = filtered_pareto_front(c);
+    auto const criteria = [&](journey const* j) { return j->criteria(crits); };
+    auto misses = std::uint64_t{
+        std::ranges::equal(r_front, c_front, {}, criteria, criteria) ? 0U : 1U};
 
-    auto const r_size = r.size();
-    auto const c_size = c.size();
-    auto const n = std::min(r_size, c_size);
-    auto const r_zip = std::span{r.data(), n};
-    auto const c_zip = std::span{c.data(), n};
-
-    // Count under-deliverying results:
-    // >= min_connection_count reached by one but not the other
-    auto const raw_r = ref[i].size();
-    auto const raw_c = cmp[i].size();
-    auto misses = std::uint64_t{0U};
-    if (r_size >= min_connection_count && raw_c < min_connection_count) {
-      misses += min_connection_count - raw_c;
-    }
-    if (c_size >= min_connection_count && raw_r < min_connection_count) {
-      misses += min_connection_count - raw_r;
-    }
-
-    // Count inequalities.
-    for (auto const [a, b] : utl::zip(r_zip, c_zip)) {
-      if (!equal(*a, *b)) {
-        ++misses;
+    auto const n_r = n_reconstructed(r);
+    auto const n_c = n_reconstructed(c);
+    if (is_pong_vs_range) {
+      // >= min_connection_count reached by one but not the other
+      if (r_front.size() >= min_connection_count &&
+          n_c < min_connection_count) {
+        misses += min_connection_count - n_c;
+      }
+      if (c_front.size() >= min_connection_count &&
+          n_r < min_connection_count) {
+        misses += min_connection_count - n_r;
       }
     }
 
     if (misses != 0U) {
       fmt::println("query #{} mismatches={} ({} n={}, {} n={})", i, misses,
-                   ref_name, r_size, cmp_name, c_size);
-      print_set(ref_name, r);
-      print_set(cmp_name, c);
-      for (auto const [a, b] : utl::zip(r_zip, c_zip)) {
-        if (!equal(*a, *b)) {
-          fmt::println("  === MISMATCH: {} [{}] vs {} [{}] ===", ref_name,
-                       key(*a), cmp_name, key(*b));
-          a->print(std::cout, tt);
-          fmt::println("");
-          b->print(std::cout, tt);
-          fmt::println("");
-        }
-      }
+                   ref.label_, n_r, cmp.label_, n_c);
+      print_front(ref.label_, r_front);
+      print_front(cmp.label_, c_front);
     }
 
     mismatches += misses;
@@ -207,17 +219,14 @@ std::uint64_t compare_results(
 }
 
 // one worker thread per state, pulling queries from a shared counter
-template <typename WS, typename SearchFn>
+template <typename WorkerState, typename SearchFn>
 std::vector<double> run_load(
     std::vector<nigiri::query_generation::start_dest_query> const& queries,
     std::string const& tag,
-    std::vector<WS*> const& states,
+    std::vector<WorkerState*> const& states,
     SearchFn search_one) {
-  if (!queries.empty()) {
-    // Warm up (allocate search state).
-    for (auto* s : states) {
-      search_one(*s, queries.front().q_, std::size_t{0U});
-    }
+  for (auto* s : states) {
+    search_one(*s, queries.back().q_, queries.size() - 1U);
   }
 
   auto next = std::atomic<std::size_t>{0};
@@ -254,7 +263,7 @@ std::vector<double> run_load(
 
   auto l = lat;
   std::erase_if(l, [](double const x) { return x < 0.0; });
-  std::sort(begin(l), end(l));
+  utl::sort(l);
   auto const q = [&](double const p) {
     return l.empty() ? 0.0
                      : l[std::min(l.size() - 1,
@@ -269,55 +278,43 @@ std::vector<double> run_load(
   return lat;
 }
 
-struct result_set {
-  std::string label_;
-  std::vector<pareto_set<routing::journey>> res_;
-  std::vector<double> latencies_;
-};
+template <typename AlgoState>
+struct worker_state {
+  template <typename... Args>
+  explicit worker_state(Args&&... args)
+      : rs_{std::make_unique<AlgoState>(std::forward<Args>(args)...)} {}
 
-struct cpu_ws {
   search_state ss_;
-  routing::raptor_state rs_;
+  std::unique_ptr<AlgoState> rs_;
 };
 
-#if defined(NIGIRI_CUDA)
-struct gpu_ws {
-  explicit gpu_ws(routing::gpu::gpu_timetable const& gtt)
-      : rs_{std::make_unique<routing::gpu::gpu_raptor_state>(gtt)} {}
-  search_state ss_;
-  std::unique_ptr<routing::gpu::gpu_raptor_state> rs_;
-};
-#endif
-
-// one (engine, algo) cell: runs the queries once per n_parallel value (each
-// worker borrows a state from a pool allocated once at the maximum count)
-// and keeps the last run's journeys + latencies
-template <typename WS, typename Search, typename... StateArgs>
+template <typename WorkerState,
+          typename Search,
+          typename... WorkerStateCtorArgs>
 result_set run_cell(
     std::vector<nigiri::query_generation::start_dest_query> const& queries,
-    std::string const& label,
+    result_set out,
     std::vector<unsigned> const& n_parallel,
     Search&& search,
-    StateArgs const&... state_args) {
-  auto out = result_set{.label_ = label};
+    WorkerStateCtorArgs const&... ctor_args) {
   out.res_.resize(queries.size());
 
-  auto states = std::vector<std::unique_ptr<WS>>{};
+  auto states = std::vector<std::unique_ptr<WorkerState>>{};
   for (auto i = 0U; i != *std::max_element(begin(n_parallel), end(n_parallel));
        ++i) {
-    states.push_back(std::make_unique<WS>(state_args...));
+    states.push_back(std::make_unique<WorkerState>(ctor_args...));
   }
 
   for (auto const n : n_parallel) {
-    auto pool = std::vector<WS*>{};
+    auto pool = std::vector<WorkerState*>{};
     for (auto i = 0U; i != n; ++i) {
       pool.push_back(states[i].get());
     }
-    out.latencies_ =
-        run_load<WS>(queries, label + "-" + std::to_string(n), pool,
-                     [&](WS& w, routing::query q, std::size_t const i) {
-                       out.res_[i] = search(w, std::move(q));
-                     });
+    out.latencies_ = run_load<WorkerState>(
+        queries, out.label_ + "-" + std::to_string(n), pool,
+        [&](WorkerState& w, routing::query q, std::size_t const i) {
+          out.res_[i] = search(w, std::move(q));
+        });
   }
 
   return out;
@@ -360,6 +357,9 @@ int main(int argc, char* argv[]) {
   auto threads_v =
       std::vector<unsigned>{std::max(std::thread::hardware_concurrency(), 1U)};
   auto gpu_states_v = std::vector<unsigned>{2U};
+#if defined(NIGIRI_CUDA)
+  auto mc_limits = routing::gpu::gpu_mcraptor_limits{};
+#endif
 
   bpo::options_description desc("Allowed options");
   desc.add_options()("help,h", "produce this help message")  //
@@ -367,16 +367,19 @@ int main(int argc, char* argv[]) {
        "path to a binary file containing a serialized nigiri timetable")  //
       ("engines", bpo::value(&engines)->multitoken(),
        "engines to benchmark (default: cpu gpu); every axis is a vector -- "
-       "the run is the full cross product of engines x algos x modes (x "
-       "threads/states within an engine), all against the once-loaded "
+       "the run is the full cross product of engines x algos x modes x dirs "
+       "(x threads/states within an engine), all against the once-loaded "
        "timetable, with one PROFILE throughput/latency line per point; "
-       "whenever BOTH engines ran a (mode, algo) cell, their pareto sets are "
-       "cross-checked per query and the process exits non-zero on any "
-       "divergence")  //
+       "whenever more than one (engine, algo) cell ran within a (mode, dir), "
+       "their pareto sets are pairwise cross-checked per query and the "
+       "process exits non-zero on any divergence")  //
       ("algo,a", bpo::value(&algos)->multitoken(),
-       "algorithms: raptor | pong (default: both); if both ran with the cpu "
-       "engine, the pong cell of each (mode, dir) is checked against raptor "
-       "for agreement on the intersection of the final search intervals")  //
+       "algorithms: range | pong | mcraptor[+nt][+am][+ms] (default: range "
+       "pong), McRAPTOR criteria in addition to time and transfers: nt = "
+       "non-transit minutes, am = avoided modes, ms = mode switches; every ran "
+       "cell (any engine/algo combination) within a (mode, dir) is checked "
+       "pairwise against every other for agreement on the intersection of "
+       "the final search intervals")  //
       ("modes", bpo::value(&modes)->multitoken(),
        "<start>2<dest> query modes with s = station, c = coordinate: "
        "s2s | s2c | c2s | c2c (default: s2s c2c); c = intermodal offsets "
@@ -392,6 +395,22 @@ int main(int argc, char* argv[]) {
        "concurrency)")  //
       ("gpu_states", bpo::value(&gpu_states_v)->multitoken(),
        "concurrent GPU pipeline counts to sweep (default: 2)")  //
+#if defined(NIGIRI_CUDA)
+      ("mc_et_tasks",
+       bpo::value<std::uint32_t>()->notifier(
+           [&](std::uint32_t const x) { mc_limits.et_tasks_ = x; }),
+       "GPU mcraptor state: et task slots per round (default: built in)")  //
+      ("mc_bag_pool_blocks",
+       bpo::value<std::uint32_t>()->notifier(
+           [&](std::uint32_t const x) { mc_limits.bag_pool_blocks_ = x; }),
+       "GPU mcraptor state: bag pool blocks (default: sized from the "
+       "timetable)")  //
+      ("mc_breadcrumbs",
+       bpo::value<std::uint32_t>()->notifier(
+           [&](std::uint32_t const x) { mc_limits.breadcrumbs_ = x; }),
+       "GPU mcraptor state: breadcrumb arena per start time (default: sized "
+       "from the timetable)")  //
+#endif
       ("seed,s", bpo::value<std::int64_t>(&seed)->default_value(seed),
        "query generator RNG seed, -1 for a random seed")  //
       ("num_queries,n", bpo::value(&n_queries)->default_value(n_queries),
@@ -412,9 +431,6 @@ int main(int argc, char* argv[]) {
        bpo::value<std::string>(&intermodal_dest_str)->default_value("walk"),
        "last-mile transport mode for *-coordinate --modes: "
        "walk | bicycle | car")  //
-      ("use_start_footpaths",
-       bpo::value<bool>(&gs.use_start_footpaths_)->default_value(true),
-       "")  //
       ("max_transfers,t",
        bpo::value<std::uint32_t>(&max_transfers)->default_value(kMaxTransfers),
        "maximum number of transfers during routing")  //
@@ -543,7 +559,7 @@ int main(int argc, char* argv[]) {
   }
   // process program options - end
 
-  // ---- benchmark matrix: engines x algos x modes (x threads/states) ----
+  // ---- benchmark matrix: engines x algos x modes x dirs (x threads/states)
   for (auto const& d : dirs) {
     if (d != "fwd" && d != "bwd") {
       std::cerr << "invalid dir \"" << d << "\", expected fwd | bwd\n";
@@ -562,7 +578,31 @@ int main(int argc, char* argv[]) {
       return 1;
     }
   }
-#if !defined(NIGIRI_CUDA)
+
+  for (auto const& a : algos) {
+    if (a != "range" && a != "pong" && !parse_mc_crits(a).has_value()) {
+      std::cerr << "invalid algo \"" << a
+                << "\", expected range | pong | mcraptor[+nt][+am][+ms]\n";
+      return 1;
+    }
+  }
+
+  for (auto const& m : modes) {
+    auto const sc = std::string_view{"sc"};
+    if (m.size() != 3U || m[1] != '2' || !sc.contains(m[0]) ||
+        !sc.contains(m[2])) {
+      std::cerr << "invalid mode \"" << m
+                << "\", expected s2s | s2c | c2s | c2c\n";
+      return 1;
+    }
+  }
+
+#if defined(NIGIRI_CUDA)
+  auto gpu_tt = std::optional<routing::gpu::gpu_timetable>{};
+  if (run_gpu) {
+    gpu_tt.emplace(tt);
+  }
+#else
   if (run_gpu) {
     if (!run_cpu) {
       std::cerr << "--engines gpu requires a NIGIRI_CUDA build\n";
@@ -572,25 +612,13 @@ int main(int argc, char* argv[]) {
     run_gpu = false;
   }
 #endif
-  for (auto const& a : algos) {
-    if (a != "range" && a != "pong") {
-      std::cerr << "invalid algo \"" << a << "\", expected raptor | pong\n";
-      return 1;
-    }
-  }
 
-  // apply one end of a <start>2<dest> mode token to the generator settings
-  // (the first/last-mile transport modes come from --intermodal_start/_dest)
-  auto const apply_mode = [](char const m, location_match_mode& match) {
-    switch (m) {
-      case 's': match = location_match_mode::kEquivalent; return true;
-      case 'c': match = location_match_mode::kIntermodal; return true;
-      default: return false;
-    }
+  auto const get_mode = [](char const m) {
+    return m == 's' ? location_match_mode::kEquivalent
+                    : location_match_mode::kIntermodal;
   };
 
-  // padded markdown: renders as a table AND stays aligned as plain text;
-  // one table for the whole matrix
+  // PRINT TABLE HEADER
   fmt::print("| {:<36} | {:>6} | {:>6} | {:>6} | {:>6} | {:>6} |\n",  //
              "config", "q/s", "avg ms", "median", "q90", "q99");
   fmt::print(
@@ -598,41 +626,24 @@ int main(int argc, char* argv[]) {
       "{0:->5}: |\n",
       "");
 
-  auto mode_queries =
-      std::map<std::string,
-               std::vector<nigiri::query_generation::start_dest_query>>{};
   auto summary = std::vector<std::string>{};
   auto total = std::uint64_t{0U};
   auto qa_cell = std::optional<result_set>{};
   auto qa_n_cpu_cells = 0U;
 
-#if defined(NIGIRI_CUDA)
-  auto gpu_tt = std::optional<routing::gpu::gpu_timetable>{};
-  if (run_gpu) {
-    gpu_tt.emplace(tt);
-  }
-#endif
-
+  // COMBINE ALL SELECTED MODES: s2s|c2c|...
   for (auto const& mode : modes) {
     auto rs = gs;
-    if (mode.size() != 3U || mode[1] != '2' ||
-        !apply_mode(mode[0], rs.start_match_mode_) ||
-        !apply_mode(mode[2], rs.dest_match_mode_)) {
-      std::cerr << "invalid mode \"" << mode
-                << "\", expected s2s | s2c | c2s | c2c\n";
+    rs.start_match_mode_ = get_mode(mode[0]);
+    rs.dest_match_mode_ = get_mode(mode[2]);
+
+    auto const fwd_qs = generate_queries(n_queries, tt, rs, seed);
+    if (fwd_qs.empty()) {
+      std::cerr << "no queries generated for mode " << mode << "\n";
       return 1;
     }
-    if (rs.start_match_mode_ == location_match_mode::kIntermodal) {
-      rs.use_start_footpaths_ = false;  // first mile is in the start offsets
-    }
 
-    auto& fwd_qs = mode_queries[mode];
-    if (fwd_qs.empty()) {
-      generate_queries(fwd_qs, n_queries, tt, rs, seed);
-    }
-
-    // (mode, dir) are the incomparable dimensions -- within one (mode, dir),
-    // every (engine, algo) combination has to agree
+    // ... WITH ALL SELECTED DIRS: fwd|bwd
     for (auto const& dir_str : dirs) {
       auto const dir =
           dir_str == "fwd" ? direction::kForward : direction::kBackward;
@@ -644,26 +655,62 @@ int main(int argc, char* argv[]) {
         }
         sdq.q_.extend_interval_earlier_ = dir == direction::kBackward;
         sdq.q_.extend_interval_later_ = dir == direction::kForward;
+        sdq.q_.keep_last_ontrip_ = true;  // for compare_results
       }
 
       auto cells = std::vector<result_set>{};
       for (auto const& algo : algos) {
         auto const use_pong = algo == "pong";
-        auto const label = mode + "-" + dir_str + "-" + algo;
+        auto const parsed_mc = parse_mc_crits(algo);
+        auto const is_mc = parsed_mc.has_value();
+        auto const mc = parsed_mc.value_or(routing::mc_crits{});
+        auto const label =
+            mode + "-" + dir_str + "-" + (is_mc ? "mcraptor" : algo) +
+            (mc.non_transit_ ? "+nt" : "") + (mc.avoided_modes_ ? "+am" : "") +
+            (mc.mode_switches_ ? "+ms" : "");
+
+        auto const run = [&]<typename AlgoState, typename Criteria = void>(
+                             std::string const& engine,
+                             std::vector<unsigned> const& n_parallel,
+                             auto const&... ctor_args) {
+          return run_cell<worker_state<AlgoState>>(
+              qs,
+              result_set{.label_ = label + "-" + engine,
+                         .mc_criteria_ = mc,
+                         .pong_ = use_pong},
+              n_parallel,
+              [&](worker_state<AlgoState>& w, routing::query q) {
+                if constexpr (std::is_void_v<Criteria>) {
+                  // Criteria = void => plain bi-criteria
+                  auto const r =
+                      use_pong
+                          ? routing::pong_search(tt, nullptr, w.ss_, *w.rs_,
+                                                 std::move(q), dir)
+                          : routing::raptor_search(tt, nullptr, w.ss_, *w.rs_,
+                                                   std::move(q), dir);
+                  return *r.journeys_;
+                } else {
+                  // Criteria != void => McRAPTOR
+                  return *routing::raptor_search<Criteria>(
+                              tt, nullptr, w.ss_, *w.rs_, std::move(q), dir)
+                              .journeys_;
+                }
+              },
+              ctor_args...);
+        };
 
         try {
           if (run_cpu) {
-            cells.push_back(run_cell<cpu_ws>(
-                qs, label + "-cpu", threads_v,
-                [&](cpu_ws& w, routing::query q) {
-                  auto const r =
-                      use_pong
-                          ? routing::pong_search(tt, nullptr, w.ss_, w.rs_,
-                                                 std::move(q), dir)
-                          : routing::raptor_search(tt, nullptr, w.ss_, w.rs_,
-                                                   std::move(q), dir);
-                  return *r.journeys_;
-                }));
+            cells.push_back(
+                is_mc ? routing::with_mc_criteria(
+                            mc,
+                            [&](auto c) {
+                              return run.template
+                              operator()<routing::mcraptor_state, decltype(c)>(
+                                  "cpu", threads_v);
+                            })
+                      : run.template operator()<routing::raptor_state>(
+                            "cpu", threads_v));
             ++qa_n_cpu_cells;
             if (vm.count("qa_path")) {
               qa_cell = cells.back();
@@ -672,18 +719,17 @@ int main(int argc, char* argv[]) {
 
 #if defined(NIGIRI_CUDA)
           if (run_gpu) {
-            cells.push_back(run_cell<gpu_ws>(
-                qs, label + "-gpu", gpu_states_v,
-                [&](gpu_ws& w, routing::query q) {
-                  auto const r =
-                      use_pong
-                          ? routing::pong_search(tt, nullptr, w.ss_, *w.rs_,
-                                                 std::move(q), dir)
-                          : routing::raptor_search(tt, nullptr, w.ss_, *w.rs_,
-                                                   std::move(q), dir);
-                  return *r.journeys_;
-                },
-                *gpu_tt));
+            cells.push_back(
+                is_mc
+                    ? routing::with_mc_criteria(
+                          mc,
+                          [&](auto c) {
+                            return run.template operator()<
+                                routing::gpu::gpu_mcraptor_state, decltype(c)>(
+                                "gpu", gpu_states_v, *gpu_tt, mc_limits);
+                          })
+                    : run.template operator()<routing::gpu::gpu_raptor_state>(
+                          "gpu", gpu_states_v, *gpu_tt));
           }
 #endif
         } catch (std::exception const& e) {
@@ -701,9 +747,13 @@ int main(int argc, char* argv[]) {
       }
       for (auto a = std::size_t{0U}; a < cells.size(); ++a) {
         for (auto b = a + 1U; b < cells.size(); ++b) {
+          auto const& ca = cells[a].mc_criteria_;
+          auto const& cb = cells[b].mc_criteria_;
+          if (!ca.is_subset_of(cb) && !cb.is_subset_of(ca)) {
+            continue;  // criteria not nested: not comparable
+          }
           auto const mismatches = compare_results(
-              tt, cells[a].label_, cells[a].res_, cells[b].label_,
-              cells[b].res_, qs, dir, gs.min_connection_count_);
+              tt, cells[a], cells[b], qs, dir, gs.min_connection_count_);
           summary.push_back(
               fmt::format("{:<24} vs {:<24} n={:<6} mismatches={:<4} {}",
                           cells[a].label_, cells[b].label_, qs.size(),
@@ -730,6 +780,9 @@ int main(int argc, char* argv[]) {
     for (auto i = std::size_t{0U}; i != qa_cell->res_.size(); ++i) {
       auto jc = vector<nigiri::qa::criteria_t>{};
       for (auto const& j : qa_cell->res_[i]) {
+        if (!j.is_reconstructed_) {
+          continue;  // outside the search interval
+        }
         jc.emplace_back(
             static_cast<double>(j.start_time_.time_since_epoch().count()),
             static_cast<double>(j.dest_time_.time_since_epoch().count()),

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <cuda/std/span>
+#include "nigiri/routing/gpu/cccl.cuh"
 
 #include "nigiri/common/delta_t.h"
 #include "nigiri/routing/gpu/breadcrumb.h"

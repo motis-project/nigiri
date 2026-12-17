@@ -43,6 +43,7 @@ struct query_state {
   std::array<unixtime_t, kMaxTransfers + 1U> t_min_;
   std::array<queue_idx_t, kMaxTransfers + 1U> parent_;
 
+  std::vector<std::uint16_t> lb_;
   bitvec_map<segment_idx_t> end_reachable_;
   hash_map<segment_idx_t, duration_t> dist_to_dest_;
 };
@@ -77,26 +78,11 @@ struct query_engine {
   using algo_stats_t = query_stats;
 
   static constexpr bool kUseLowerBounds = UseLowerBounds;
-  static constexpr auto const kUnreachable =
-      std::numeric_limits<std::uint16_t>::max();
 
   query_engine(timetable const&,
                rt_timetable const*,
                query_state&,
-               bitvec const& is_dest,
-               std::array<bitvec, kMaxVias> const&,
-               std::vector<std::uint16_t> const& dist_to_dest,
-               hash_map<location_idx_t, std::vector<td_offset>> const&,
-               std::vector<std::uint16_t> const& lb,
-               std::vector<via_stop> const&,
-               day_idx_t base,
-               clasz_mask_t,
-               bool,
-               bool,
-               bool,
-               bool,
-               transfer_time_settings,
-               profile_idx_t);
+               query const&);
 
   algo_stats_t get_stats() const { return stats_; }
 
@@ -112,10 +98,11 @@ struct query_engine {
 
   void add_start(location_idx_t, unixtime_t, via_offset_t = 0U);
 
-  void execute(unixtime_t const start_time,
-               std::uint8_t const max_transfers,
-               unixtime_t const worst_time_at_dest,
-               pareto_set<journey>& results);
+  void execute(
+      unixtime_t const start_time,
+      std::uint8_t const max_transfers,
+      std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
+      pareto_set<journey>& results);
 
   void reconstruct(query const& q, journey& j) const;
 
@@ -129,9 +116,7 @@ private:
 
   timetable const& tt_;
   query_state& state_;
-  bitvec const& is_dest_;
-  std::vector<std::uint16_t> const& dist_to_dest_;
-  std::vector<std::uint16_t> const& lb_;
+  std::vector<std::uint16_t> const& lb_{state_.lb_};
   day_idx_t base_;
   query_stats stats_;
 };

@@ -2,6 +2,8 @@
 
 #include <cinttypes>
 #include <iosfwd>
+#include <optional>
+#include <tuple>
 #include <variant>
 #include <vector>
 
@@ -17,6 +19,22 @@ struct rt_timetable;
 }  // namespace nigiri
 
 namespace nigiri::routing {
+
+struct mc_crits {
+  static constexpr mc_crits all() { return {true, true, true}; }
+
+  bool operator==(mc_crits const&) const = default;
+
+  bool is_subset_of(mc_crits const o) const {
+    return (!non_transit_ || o.non_transit_) &&
+           (!avoided_modes_ || o.avoided_modes_) &&
+           (!mode_switches_ || o.mode_switches_);
+  }
+
+  bool non_transit_{false};
+  bool avoided_modes_{false};
+  bool mode_switches_{false};
+};
 
 struct journey {
   CISTA_FRIEND_COMPARABLE(journey)
@@ -62,6 +80,11 @@ struct journey {
                unsigned n_indent = 0U,
                bool debug = false) const;
 
+    std::optional<run_enter_exit> get_run() const {
+      auto const* r = std::get_if<run_enter_exit>(&uses_);
+      return r == nullptr ? std::nullopt : std::optional{*r};
+    }
+
     friend bool operator==(leg const& a, leg const& b) {
       return std::tie(a.from_, a.to_, a.dep_time_, a.arr_time_, a.uses_) ==
              std::tie(b.from_, b.to_, b.dep_time_, b.arr_time_, b.uses_);
@@ -77,8 +100,19 @@ struct journey {
     std::variant<run_enter_exit, footpath, offset> uses_;
   };
 
-  bool dominates(journey const& o) const {
-    if (start_time_ <= dest_time_) {
+  bool dominates(journey const& o, mc_crits const c = mc_crits::all()) const {
+    return dominates_without_mc_criteria(o) &&
+           (!c.non_transit_ ||
+            non_transit_minutes_ <= o.non_transit_minutes_) &&
+           (!c.avoided_modes_ || uses_avoided_mode_ <= o.uses_avoided_mode_) &&
+           (!c.mode_switches_ || mode_switches_ <= o.mode_switches_);
+  }
+
+  bool dominates_without_mc_criteria(journey const& o) const {
+    auto const is_fwd = start_time_ != dest_time_
+                            ? start_time_ <= dest_time_
+                            : o.start_time_ <= o.dest_time_;
+    if (is_fwd) {
       return transfers_ <= o.transfers_ && start_time_ >= o.start_time_ &&
              dest_time_ <= o.dest_time_;
     } else {
@@ -101,6 +135,15 @@ struct journey {
     return start_time_ <= dest_time_ ? dest_time_ : start_time_;
   }
 
+  auto criteria(mc_crits const c = mc_crits::all()) const {
+    return std::tuple{departure_time(),
+                      arrival_time(),
+                      transfers_,
+                      c.non_transit_ ? non_transit_minutes_ : std::uint16_t{0U},
+                      c.avoided_modes_ && uses_avoided_mode_,
+                      c.mode_switches_ ? mode_switches_ : std::uint8_t{0U}};
+  }
+
   void print(std::ostream&,
              timetable const&,
              rt_timetable const* = nullptr,
@@ -111,6 +154,10 @@ struct journey {
   unixtime_t dest_time_{};
   location_idx_t dest_{};
   std::uint8_t transfers_{0U};
+  // McRAPTOR criteria, only set by McRAPTOR when it optimizes them
+  std::uint16_t non_transit_minutes_{0U};  // walks, each floored to 5 minutes
+  bool uses_avoided_mode_{false};  // rides a query::avoided_claszes_ class
+  std::uint8_t mode_switches_{0U};  // vehicle-class switches
   bool error_{false};
   bool is_reconstructed_{false};
 };
