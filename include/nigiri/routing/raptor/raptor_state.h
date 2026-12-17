@@ -83,17 +83,11 @@ struct raptor_state {
             n_locations_};
   }
 
-  // slot 1: sized on first use (BM-RAPTOR keeps two bound matrices)
   template <via_offset_t Vias>
   flat_matrix_view<std::array<delta_t, Vias + 1>> get_bounds(
       unsigned const slot) {
-    auto& storage = bounds_storage_[slot];
-    auto const size = static_cast<std::size_t>(n_locations_) * (kMaxVias + 1) *
-                      (kMaxTransfers + 2);
-    if (storage.size() < size) {
-      storage.resize(size);
-    }
-    return {{reinterpret_cast<std::array<delta_t, Vias + 1>*>(storage.data()),
+    return {{reinterpret_cast<std::array<delta_t, Vias + 1>*>(
+                 bounds_storage_[slot].data()),
              n_locations_ * (kMaxTransfers + 2)},
             kMaxTransfers + 2U,
             n_locations_};

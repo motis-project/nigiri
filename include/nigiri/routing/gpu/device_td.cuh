@@ -9,14 +9,13 @@ namespace nigiri::routing::gpu {
 
 using td_dest_group_idx_t = cista::strong<std::uint32_t, struct td_dest_group_>;
 using td_dest_offsets_t = vecvec<td_dest_group_idx_t, td_offset>;
+
 struct d_td_result {
   duration_t duration_{kTdFootpathBan};
   std::uint32_t idx_{0U};  // winning entry index (for its transport mode)
   bool valid_{false};
 };
 
-// for_each_td_duration() (td_footpath.h) on [from, to): fn(duration incl.
-// waiting, entry index) per Pareto option, returns false to stop
 template <direction SearchDir, typename Collection, typename Fn>
 __device__ void d_for_each_td_duration(Collection const& c,
                                        std::uint32_t const from,
@@ -63,7 +62,6 @@ __device__ void d_for_each_td_duration(Collection const& c,
   }
 }
 
-// the fastest of d_for_each_td_duration()
 template <direction SearchDir, typename Collection>
 __device__ d_td_result d_get_td_duration(Collection const& c,
                                          std::uint32_t const from,
@@ -97,7 +95,6 @@ __device__ void d_for_each_td_footpath(Collection const& c,
   }
 }
 
-// d_for_each_td_footpath() with every Pareto option per target (time vs. walk)
 template <direction SearchDir, typename Collection, typename Fn>
 __device__ void d_for_each_td_footpath_option(Collection const& c,
                                               unixtime_t const t,
