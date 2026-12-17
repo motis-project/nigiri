@@ -307,8 +307,12 @@ routing_result bmrap(timetable const& tt,
         max_trips = std::max(max_trips, j.trips());
       }
       if (anchors.empty()) {
-        stats.exit_ = 2U;
-        break;
+        if (is_aligned) {
+          stats.exit_ = 2U;
+          break;
+        }
+        start_time += kDir * kMinLookAhead.count();
+        continue;
       }
       // A later step can re-anchor a journey to a departure an earlier step
       // covered with a better arrival.

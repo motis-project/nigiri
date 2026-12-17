@@ -131,10 +131,10 @@ std::vector<tuple_t> tuples(pareto_set<routing::journey> const& js) {
 }
 
 struct fixture {
-  explicit fixture(std::string_view const gtfs = kGTFS)
-      : tt_{loader::load(
-            mem_dir::read(std::string{gtfs}),
-            {sys_days{2024_y / June / 18}, sys_days{2024_y / June / 20}})} {
+  explicit fixture(std::string_view const gtfs = kGTFS,
+                   sys_days const last_day = sys_days{2024_y / June / 20})
+      : tt_{loader::load(mem_dir::read(std::string{gtfs}),
+                         {sys_days{2024_y / June / 18}, last_day})} {
     o_ = tt_.locations_.location_id_to_idx_.at({"O", source_idx_t{0}});
     d_ = tt_.locations_.location_id_to_idx_.at({"D", source_idx_t{0}});
   }
@@ -642,6 +642,76 @@ TEST(bmrap, aligned_extension_matches_opposed) {
     expect_aligned_matches_opposed<routing::mc_criteria<>>(f, dir);
     expect_aligned_matches_opposed<routing::non_transit_criteria>(f, dir);
   }
+}
+
+constexpr auto const kGapGTFS = R"(
+# agency.txt
+agency_id,agency_name,agency_url,agency_timezone
+DB,DB,https://db.de,Europe/Berlin
+
+# stops.txt
+stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station
+O,O,0.0,1.0,,
+D,D,6.0,7.0,,
+
+# routes.txt
+route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
+R,DB,R,,,3
+
+# calendar_dates.txt
+service_id,date,exception_type
+S,20240621,1
+
+# trips.txt
+route_id,service_id,trip_id,trip_headsign,block_id
+R,S,T1,,
+R,S,T2,,
+
+# stop_times.txt
+trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
+T1,10:00:00,10:00:00,O,1,0,0
+T1,11:00:00,11:00:00,D,2,0,0
+T2,11:00:00,11:00:00,O,1,0,0
+T2,12:00:00,12:00:00,D,2,0,0
+)";
+
+TEST(bmrap, paging_back_over_a_gap_returns_the_page) {
+  auto const f = fixture{kGapGTFS, sys_days{2024_y / June / 23}};
+  auto const day = unixtime_t{sys_days{2024_y / June / 21}};
+  auto const page = [&](direction const dir, interval<unixtime_t> const win,
+                        bool const later) {
+    auto q = f.make_query(dir);
+    q.start_time_ = win;
+    q.extend_interval_earlier_ = !later;
+    q.extend_interval_later_ = later;
+    q.min_connection_count_ = 3U;
+    q.max_travel_time_ = 3h;
+    return bmrapp<routing::mc_criteria<>>(f, q, dir);
+  };
+  auto const before = [](interval<unixtime_t> const& s) {
+    return interval<unixtime_t>{s.from_ - 30min, s.from_};
+  };
+  auto const after = [](interval<unixtime_t> const& s) {
+    return interval<unixtime_t>{s.to_, s.to_ + 30min};
+  };
+
+  auto const fwd =
+      page(direction::kForward, {day + 7h, day + 7h + 30min}, true);
+  ASSERT_EQ(2U, fwd.js_.size());
+  auto const fwd_next = page(direction::kForward, after(fwd.scanned_), true);
+  auto const fwd_back =
+      page(direction::kForward, before(fwd_next.scanned_), false);
+  EXPECT_EQ(fwd.js_,
+            in_window(fwd_back.js_, fwd.scanned_, direction::kForward));
+
+  auto const bwd =
+      page(direction::kBackward, {day + 10h + 30min, day + 11h}, false);
+  ASSERT_EQ(2U, bwd.js_.size());
+  auto const bwd_prev = page(direction::kBackward, before(bwd.scanned_), false);
+  auto const bwd_back =
+      page(direction::kBackward, after(bwd_prev.scanned_), true);
+  EXPECT_EQ(bwd.js_,
+            in_window(bwd_back.js_, bwd.scanned_, direction::kBackward));
 }
 
 // The next departure worth taking can lie far beyond fastest_direct: the scan
