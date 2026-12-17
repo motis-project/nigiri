@@ -34,8 +34,8 @@ enum class search_mode { kOneToOne, kOneToAll };
 
 template <direction SearchDir,
           bool Rt,
-          via_offset_t Vias,
-          search_mode SearchMode>
+          via_offset_t Vias = 0U,
+          search_mode SearchMode = search_mode::kOneToOne>
 struct raptor {
   using algo_state_t = raptor_state;
   using algo_stats_t = raptor_stats;

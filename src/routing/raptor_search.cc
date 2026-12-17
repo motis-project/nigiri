@@ -64,9 +64,9 @@ routing_result raptor_search_with_vias(
     using algo_t = std::conditional_t<
         std::is_void_v<Criteria>,
         std::conditional_t<kGpu, gpu::gpu_raptor<SearchDir, false>,
-                           raptor<SearchDir, Rt, Vias, search_mode::kOneToOne>>,
+                           raptor<SearchDir, Rt, Vias>>,
         std::conditional_t<kGpu, gpu::gpu_mcraptor<SearchDir, Criteria>,
-                           basic_mcraptor<SearchDir, Criteria>>>;
+                           mcraptor<SearchDir, Criteria>>>;
     return search<SearchDir, algo_t>{tt,      rtt,          s_state,
                                      r_state, std::move(q), timeout}
         .execute();

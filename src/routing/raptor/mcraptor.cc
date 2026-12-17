@@ -24,11 +24,11 @@ bool mcraptor_supported(query const& q, rt_timetable const*) {
 }
 
 template <direction SearchDir, typename Criteria>
-basic_mcraptor<SearchDir, Criteria>::basic_mcraptor(timetable const& tt,
-                                                    rt_timetable const* rtt,
-                                                    raptor_state& state,
-                                                    query const& q,
-                                                    bool const fill_dest)
+mcraptor<SearchDir, Criteria>::mcraptor(timetable const& tt,
+                                        rt_timetable const* rtt,
+                                        raptor_state& state,
+                                        query const& q,
+                                        bool const fill_dest)
     : tt_{tt},
       rtt_{rtt},
       state_{state.mc_.resize(n_search_locations(tt, rtt),
@@ -53,12 +53,12 @@ basic_mcraptor<SearchDir, Criteria>::basic_mcraptor(timetable const& tt,
 }
 
 template <direction SearchDir, typename Criteria>
-date::sys_days basic_mcraptor<SearchDir, Criteria>::base() const {
+date::sys_days mcraptor<SearchDir, Criteria>::base() const {
   return tt_.internal_interval_days().from_ + to_idx(base_) * date::days{1};
 }
 
 template <direction SearchDir, typename Criteria>
-void basic_mcraptor<SearchDir, Criteria>::reset_arrivals() {
+void mcraptor<SearchDir, Criteria>::reset_arrivals() {
   worst_at_dest_ = kInvalid;
   dest_bag_.clear();
   state_.bag_.clear();
@@ -67,7 +67,7 @@ void basic_mcraptor<SearchDir, Criteria>::reset_arrivals() {
 }
 
 template <direction SearchDir, typename Criteria>
-void basic_mcraptor<SearchDir, Criteria>::next_start_time() {
+void mcraptor<SearchDir, Criteria>::next_start_time() {
   starts_.clear();
   state_.breadcrumbs_.clear();
   state_.prev_station_mark_.zero_out();
@@ -78,9 +78,9 @@ void basic_mcraptor<SearchDir, Criteria>::next_start_time() {
 
 template <direction SearchDir, typename Criteria>
 template <typename Fn>
-void basic_mcraptor<SearchDir, Criteria>::for_each_label(std::uint32_t const l,
-                                                         unsigned const round,
-                                                         Fn&& fn) const {
+void mcraptor<SearchDir, Criteria>::for_each_label(std::uint32_t const l,
+                                                   unsigned const round,
+                                                   Fn&& fn) const {
   for (auto const& e : state_.bag_.span(l)) {
     if (e.round_ == round && e.dep_ == cur_dep_) {
       fn(e);
@@ -89,7 +89,7 @@ void basic_mcraptor<SearchDir, Criteria>::for_each_label(std::uint32_t const l,
 }
 
 template <direction SearchDir, typename Criteria>
-bool basic_mcraptor<SearchDir, Criteria>::bag_insert(
+bool mcraptor<SearchDir, Criteria>::bag_insert(
     std::uint32_t const l,
     mc_value const& crit,
     std::uint32_t const breadcrumb_idx,
@@ -131,7 +131,7 @@ bool basic_mcraptor<SearchDir, Criteria>::bag_insert(
 }
 
 template <direction SearchDir, typename Criteria>
-delta_t basic_mcraptor<SearchDir, Criteria>::transfer_time(
+delta_t mcraptor<SearchDir, Criteria>::transfer_time(
     std::uint64_t const l) const {
   auto const i = static_cast<std::uint32_t>(l);
   if (!is_intermodal_dest() && is_dest_[to_idx(base_of(i))]) {
@@ -143,11 +143,11 @@ delta_t basic_mcraptor<SearchDir, Criteria>::transfer_time(
 }
 
 template <direction SearchDir, typename Criteria>
-bool basic_mcraptor<SearchDir, Criteria>::merge_round(std::uint32_t const l,
-                                                      mc_value const& crit,
-                                                      mc_breadcrumb const& bc,
-                                                      unsigned const round,
-                                                      bool const by_route) {
+bool mcraptor<SearchDir, Criteria>::merge_round(std::uint32_t const l,
+                                                mc_value const& crit,
+                                                mc_breadcrumb const& bc,
+                                                unsigned const round,
+                                                bool const by_route) {
   auto const idx = static_cast<std::uint32_t>(state_.breadcrumbs_.size());
   if (!bag_insert(l, crit, idx, round, by_route)) {
     return false;
@@ -157,7 +157,7 @@ bool basic_mcraptor<SearchDir, Criteria>::merge_round(std::uint32_t const l,
 }
 
 template <direction SearchDir, typename Criteria>
-void basic_mcraptor<SearchDir, Criteria>::add_starts(
+void mcraptor<SearchDir, Criteria>::add_starts(
     std::span<start const> const starts) {
   for (auto const& s : starts) {
     starts_.emplace_back(s.stop_, s.time_at_stop_);
@@ -166,7 +166,7 @@ void basic_mcraptor<SearchDir, Criteria>::add_starts(
 }
 
 template <direction SearchDir, typename Criteria>
-void basic_mcraptor<SearchDir, Criteria>::execute(
+void mcraptor<SearchDir, Criteria>::execute(
     unixtime_t const start_time,
     std::uint8_t const max_transfers,
     std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
@@ -233,7 +233,7 @@ void basic_mcraptor<SearchDir, Criteria>::execute(
 }
 
 template <direction SearchDir, typename Criteria>
-bool basic_mcraptor<SearchDir, Criteria>::loop_routes(unsigned const k) {
+bool mcraptor<SearchDir, Criteria>::loop_routes(unsigned const k) {
   auto any_marked = false;
   state_.route_mark_.for_each_set_bit([&](auto const r_idx) {
     auto const r = route_idx_t{r_idx};
@@ -251,7 +251,7 @@ bool basic_mcraptor<SearchDir, Criteria>::loop_routes(unsigned const k) {
 
 template <direction SearchDir, typename Criteria>
 template <typename Stops, typename Ridable, typename Alight, typename Board>
-bool basic_mcraptor<SearchDir, Criteria>::scan_stops(
+bool mcraptor<SearchDir, Criteria>::scan_stops(
     unsigned const k,
     Stops const& stop_seq,
     std::span<location_idx_t const> const virts,
@@ -300,14 +300,14 @@ bool basic_mcraptor<SearchDir, Criteria>::scan_stops(
 }
 
 template <direction SearchDir, typename Criteria>
-bool basic_mcraptor<SearchDir, Criteria>::alight(unsigned const k,
-                                                 std::uint32_t const l_idx,
-                                                 stop_idx_t const stop_idx,
-                                                 delta_t const by_transport,
-                                                 route_label const& rl,
-                                                 clasz const ride_clasz,
-                                                 std::uint32_t const transport,
-                                                 day_idx_t const day) {
+bool mcraptor<SearchDir, Criteria>::alight(unsigned const k,
+                                           std::uint32_t const l_idx,
+                                           stop_idx_t const stop_idx,
+                                           delta_t const by_transport,
+                                           route_label const& rl,
+                                           clasz const ride_clasz,
+                                           std::uint32_t const transport,
+                                           day_idx_t const day) {
   auto const lb = effective_lb(l_idx);
   auto const post_arr = clamp(by_transport + transfer_time(l_idx));
   if (!is_better(by_transport, worst_at_dest_) || lb == kUnreachable ||
@@ -348,11 +348,11 @@ bool basic_mcraptor<SearchDir, Criteria>::alight(unsigned const k,
 }
 
 template <direction SearchDir, typename Criteria>
-void basic_mcraptor<SearchDir, Criteria>::board(std::uint32_t const key,
-                                                transport const t,
-                                                stop_idx_t const stop_idx,
-                                                std::uint32_t const parent,
-                                                criteria_bits_t const carried) {
+void mcraptor<SearchDir, Criteria>::board(std::uint32_t const key,
+                                          transport const t,
+                                          stop_idx_t const stop_idx,
+                                          std::uint32_t const parent,
+                                          criteria_bits_t const carried) {
   for (auto& rl : route_bag_) {
     if (rl.trip_order_key_ == key && rl.carried_ == carried) {
       // same trip and criteria: board closest to the exit
@@ -375,7 +375,7 @@ void basic_mcraptor<SearchDir, Criteria>::board(std::uint32_t const key,
 
 // traffic day << 16 | trip offset: orders the trips of a route
 template <direction SearchDir, typename Criteria>
-std::uint32_t basic_mcraptor<SearchDir, Criteria>::trip_order_key(
+std::uint32_t mcraptor<SearchDir, Criteria>::trip_order_key(
     route_idx_t const r, transport const t) const {
   auto const t_offset = static_cast<std::uint32_t>(
       to_idx(t.t_idx_) - to_idx(tt_.route_transport_ranges_[r].from_));
@@ -384,7 +384,7 @@ std::uint32_t basic_mcraptor<SearchDir, Criteria>::trip_order_key(
 }
 
 template <direction SearchDir, typename Criteria>
-bool basic_mcraptor<SearchDir, Criteria>::update_route(
+bool mcraptor<SearchDir, Criteria>::update_route(
     unsigned const k, route_idx_t const r, filter_mask_t const section_mask) {
   return scan_stops(
       k, tt_.route_location_seq_[r], {},
@@ -418,7 +418,7 @@ bool basic_mcraptor<SearchDir, Criteria>::update_route(
 }
 
 template <direction SearchDir, typename Criteria>
-bool basic_mcraptor<SearchDir, Criteria>::loop_rt_transports(unsigned const k) {
+bool mcraptor<SearchDir, Criteria>::loop_rt_transports(unsigned const k) {
   auto any_marked = false;
   state_.rt_transport_mark_.for_each_set_bit([&](auto const rt_t_idx) {
     auto const rt_t = rt_transport_idx_t{rt_t_idx};
@@ -437,7 +437,7 @@ bool basic_mcraptor<SearchDir, Criteria>::loop_rt_transports(unsigned const k) {
 }
 
 template <direction SearchDir, typename Criteria>
-bool basic_mcraptor<SearchDir, Criteria>::update_rt_transport(
+bool mcraptor<SearchDir, Criteria>::update_rt_transport(
     unsigned const k,
     rt_transport_idx_t const rt_t,
     filter_mask_t const section_mask) {
@@ -468,7 +468,7 @@ bool basic_mcraptor<SearchDir, Criteria>::update_rt_transport(
 }
 
 template <direction SearchDir, typename Criteria>
-void basic_mcraptor<SearchDir, Criteria>::update_footpaths(unsigned const k) {
+void mcraptor<SearchDir, Criteria>::update_footpaths(unsigned const k) {
   auto const intermodal = is_intermodal_dest();
   state_.station_mark_.for_each_set_bit([&](std::uint64_t const i) {
     if (state_.bag_.empty(static_cast<std::uint32_t>(i))) {
@@ -646,7 +646,7 @@ void basic_mcraptor<SearchDir, Criteria>::update_footpaths(unsigned const k) {
 }
 
 template <direction SearchDir, typename Criteria>
-transport basic_mcraptor<SearchDir, Criteria>::get_earliest_transport(
+transport mcraptor<SearchDir, Criteria>::get_earliest_transport(
     route_idx_t const r,
     stop_idx_t const stop_idx,
     day_idx_t const day_at_stop,
@@ -713,7 +713,7 @@ transport basic_mcraptor<SearchDir, Criteria>::get_earliest_transport(
 }
 
 template <direction SearchDir, typename Criteria>
-void basic_mcraptor<SearchDir, Criteria>::collect_dest_journeys(
+void mcraptor<SearchDir, Criteria>::collect_dest_journeys(
     unsigned const k,
     unixtime_t const start_time,
     pareto_set<journey>& results) {
@@ -743,14 +743,13 @@ void basic_mcraptor<SearchDir, Criteria>::collect_dest_journeys(
 }
 
 template <direction SearchDir, typename Criteria>
-void basic_mcraptor<SearchDir, Criteria>::reconstruct(query const& q,
-                                                      journey& j) {
+void mcraptor<SearchDir, Criteria>::reconstruct(query const& q, journey& j) {
   mc_reconstruct_offsets(tt_, rtt_, SearchDir, q, j);
   j.is_reconstructed_ = true;
 }
 
 template <direction SearchDir, typename Criteria>
-delta_t basic_mcraptor<SearchDir, Criteria>::time_at_stop(
+delta_t mcraptor<SearchDir, Criteria>::time_at_stop(
     route_idx_t const r,
     transport const t,
     stop_idx_t const stop_idx,
@@ -760,7 +759,7 @@ delta_t basic_mcraptor<SearchDir, Criteria>::time_at_stop(
 }
 
 template <direction SearchDir, typename Criteria>
-delta_t basic_mcraptor<SearchDir, Criteria>::rt_time_at_stop(
+delta_t mcraptor<SearchDir, Criteria>::rt_time_at_stop(
     rt_transport_idx_t const rt_t,
     stop_idx_t const stop_idx,
     event_type const ev_type) const {
@@ -769,31 +768,31 @@ delta_t basic_mcraptor<SearchDir, Criteria>::rt_time_at_stop(
 }
 
 template <direction SearchDir, typename Criteria>
-bool basic_mcraptor<SearchDir, Criteria>::is_transport_active(
+bool mcraptor<SearchDir, Criteria>::is_transport_active(
     transport_idx_t const t, day_idx_t const day) const {
   return rtt_ != nullptr ? rtt_->is_transport_active(t, day)
                          : tt_.is_transport_active(t, day);
 }
 
 template <direction SearchDir, typename Criteria>
-delta_t basic_mcraptor<SearchDir, Criteria>::to_delta(
-    day_idx_t const day, std::int16_t const mam) const {
+delta_t mcraptor<SearchDir, Criteria>::to_delta(day_idx_t const day,
+                                                std::int16_t const mam) const {
   return clamp((to_idx(day) - to_idx(base_)) * 1440 + mam);
 }
 
 template <direction SearchDir, typename Criteria>
-unixtime_t basic_mcraptor<SearchDir, Criteria>::to_unix(delta_t const t) const {
+unixtime_t mcraptor<SearchDir, Criteria>::to_unix(delta_t const t) const {
   return delta_to_unix(base(), t);
 }
 
 template <direction SearchDir, typename Criteria>
 std::pair<day_idx_t, minutes_after_midnight_t>
-basic_mcraptor<SearchDir, Criteria>::split(delta_t const x) const {
+mcraptor<SearchDir, Criteria>::split(delta_t const x) const {
   return split_day_mam(base_, x);
 }
 
 template <direction SearchDir, typename Criteria>
-void basic_mcraptor<SearchDir, Criteria>::take_guide() {
+void mcraptor<SearchDir, Criteria>::take_guide() {
   auto& g = state_.guide_[kDirIdx];
   for (auto const l : g.stops_) {
     g.n_[l] = 0U;
@@ -818,7 +817,7 @@ void basic_mcraptor<SearchDir, Criteria>::take_guide() {
 }
 
 template <direction SearchDir, typename Criteria>
-void basic_mcraptor<SearchDir, Criteria>::set_guide(
+void mcraptor<SearchDir, Criteria>::set_guide(
     std::vector<journey const*> const& targets) {
   guide_targets_.clear();
   for (auto const* j : targets) {
@@ -829,7 +828,7 @@ void basic_mcraptor<SearchDir, Criteria>::set_guide(
 }
 
 template <direction SearchDir, typename Criteria>
-bool basic_mcraptor<SearchDir, Criteria>::guide_feasible(
+bool mcraptor<SearchDir, Criteria>::guide_feasible(
     std::uint32_t const l,
     unsigned const k,
     delta_t const t,
@@ -850,9 +849,9 @@ bool basic_mcraptor<SearchDir, Criteria>::guide_feasible(
           get_transfer_time(tt_, rtt_, location_idx_t{l}).count()));
 }
 
-#define NIGIRI_MC_INSTANTIATE(C)                          \
-  template struct basic_mcraptor<direction::kForward, C>; \
-  template struct basic_mcraptor<direction::kBackward, C>;
+#define NIGIRI_MC_INSTANTIATE(C)                    \
+  template struct mcraptor<direction::kForward, C>; \
+  template struct mcraptor<direction::kBackward, C>;
 
 NIGIRI_MC_INSTANTIATE(mc_criteria<>)
 NIGIRI_MC_INSTANTIATE(non_transit_criteria)

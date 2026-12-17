@@ -47,8 +47,6 @@ interval<unixtime_t> pong_search_interval(direction const search_dir,
       std::min(q.max_travel_time_ + min_look_ahead, kMaxTravelTime));
 }
 
-constexpr auto const kPruneWithPingBounds = true;
-
 std::optional<std::array<journey::leg, 3U>> get_earliest_alternative(
     timetable const& tt,
     rt_timetable const* rtt,
@@ -75,18 +73,17 @@ routing_result pong(timetable const& tt,
                     rt_timetable const* rtt,
                     search_state& s_state,
                     AlgoState& r_state,
-                    query q,
+                    query const q,
                     std::optional<std::chrono::seconds> timeout) {
+  using namespace gpu;
   constexpr auto kFwd = (SearchDir == direction::kForward);
+  constexpr auto const kGpu = std::is_same_v<AlgoState, gpu_raptor_state>;
 
-  using ping_algo_t =
-      std::conditional_t<std::is_same_v<AlgoState, gpu::gpu_raptor_state>,
-                         gpu::gpu_raptor<SearchDir, false>,
-                         raptor<SearchDir, Rt, Vias, search_mode::kOneToOne>>;
-  using pong_algo_t = std::conditional_t<
-      std::is_same_v<AlgoState, gpu::gpu_raptor_state>,
-      gpu::gpu_raptor<flip(SearchDir), kPruneWithPingBounds>,
-      raptor<flip(SearchDir), Rt, Vias, search_mode::kOneToOne>>;
+  using ping_algo_t = std::conditional_t<kGpu, gpu_raptor<SearchDir, false>,
+                                         raptor<SearchDir, Rt, Vias>>;
+  using pong_algo_t =
+      std::conditional_t<kGpu, gpu_raptor<flip(SearchDir), true>,
+                         raptor<flip(SearchDir), Rt, Vias>>;
 
   s_state.results_.clear();
 
@@ -111,9 +108,8 @@ routing_result pong(timetable const& tt,
   // ====
   // PONG
   // ----
-  q.flip_dir();
-  auto pong = pong_algo_t{tt, rtt, r_state, q, !kPruneWithPingBounds};
-  q.flip_dir();
+  auto const qf = q.flip();
+  auto pong = pong_algo_t{tt, rtt, r_state, qf, false};
   auto const setup_time = std::chrono::steady_clock::now() - setup_start;
 
   // ========
@@ -198,18 +194,12 @@ routing_result pong(timetable const& tt,
     // ----
     // PONG
     // ----
-    auto ping_bounds = bounds_view{};
-    if constexpr (kPruneWithPingBounds) {
-      // Has to happen before pong.reset_arrivals() wipes the shared
-      // round_times the ping search just filled.
-      ping_bounds =
-          ping.fill_bounds(ping_results.begin()->transfers_ + std::size_t{1U});
-    }
-    q.flip_dir();
+    auto const ping_bounds =
+        ping.fill_bounds(ping_results.begin()->transfers_ + std::size_t{1U});
     pong.reset_arrivals();
     auto const run_pong = [&](auto& po, journey& ping_j) {
       starts.clear();
-      get_starts(flip(SearchDir), tt, rtt, ping_j.dest_time_, q, starts);
+      get_starts(flip(SearchDir), tt, rtt, ping_j.dest_time_, qf, starts);
       po.next_start_time();
       po.add_starts(starts);
       auto pong_worst_time_at_dest =
@@ -239,7 +229,7 @@ routing_result pong(timetable const& tt,
                  ping_j.start_time_, match->dest_time_);
       if (!match->is_reconstructed_ && !match->error_) {
         try {
-          po.reconstruct(q, *match);
+          po.reconstruct(qf, *match);
         } catch (std::exception const& e) {
           match->error_ = true;
           log(log_lvl::error, "pong", "reconstruct failed: {}", e.what());
@@ -265,12 +255,9 @@ routing_result pong(timetable const& tt,
         continue;
       }
 
-      if constexpr (kPruneWithPingBounds) {
-        pong.set_bounds(ping_bounds, ping_j.transfers_ + 1U);
-      }
+      pong.set_bounds(ping_bounds, ping_j.transfers_ + 1U);
       run_pong(pong, ping_j);
     }
-    q.flip_dir();
 
     // NEXT
     auto const first_it =

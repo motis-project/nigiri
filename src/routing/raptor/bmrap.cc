@@ -17,6 +17,8 @@
 #include "utl/visit.h"
 
 #include "nigiri/routing/get_fastest_direct.h"
+#include "nigiri/routing/gpu/mcraptor.h"
+#include "nigiri/routing/gpu/raptor.h"
 #include "nigiri/routing/raptor/bmrap_common.h"
 #include "nigiri/routing/raptor/bmrap_stats.h"
 #include "nigiri/routing/raptor/mcraptor.h"
@@ -26,16 +28,10 @@
 #include "nigiri/routing/search_location.h"
 #include "nigiri/routing/start_times.h"
 #include "nigiri/special_stations.h"
-#if defined(NIGIRI_CUDA)
-#include "nigiri/routing/gpu/mcraptor.h"
-#include "nigiri/routing/gpu/raptor.h"
-#endif
 
 namespace nigiri::routing {
 
 using clk = std::chrono::steady_clock;
-
-constexpr auto const kVias = via_offset_t{0U};
 
 struct stopwatch {
   void lap(clk::duration& acc) {
@@ -45,39 +41,6 @@ struct stopwatch {
   }
   clk::time_point t_{clk::now()};
 };
-
-template <direction SearchDir,
-          bool Rt,
-          typename AlgoState,
-          bool WithBounds = false>
-struct bicriteria_algo {
-  using type = raptor<SearchDir, Rt, kVias, search_mode::kOneToOne>;
-};
-
-template <direction SearchDir, typename Criteria, typename AlgoState>
-struct mc_algo {
-  using type = basic_mcraptor<SearchDir, Criteria>;
-};
-
-// GPU: the mc bags live in the raptor round times (gpu_mc_impl), each side
-// leaves them all-invalid before the other runs
-template <typename AlgoState>
-struct shared_bags : std::false_type {};
-
-#if defined(NIGIRI_CUDA)
-template <direction SearchDir, bool Rt, bool WithBounds>
-struct bicriteria_algo<SearchDir, Rt, gpu::gpu_raptor_state, WithBounds> {
-  using type = gpu::gpu_raptor<SearchDir, WithBounds>;
-};
-
-template <direction SearchDir, typename Criteria>
-struct mc_algo<SearchDir, Criteria, gpu::gpu_raptor_state> {
-  using type = gpu::gpu_mcraptor<SearchDir, Criteria>;
-};
-
-template <>
-struct shared_bags<gpu::gpu_raptor_state> : std::true_type {};
-#endif
 
 std::array<unixtime_t, kMaxTransfers + 2U> all_rounds(unixtime_t const t) {
   auto a = std::array<unixtime_t, kMaxTransfers + 2U>{};
@@ -103,14 +66,19 @@ routing_result bmrap(timetable const& tt,
                      AlgoState& r_state,
                      query q,
                      std::optional<std::chrono::seconds> const timeout) {
+  using namespace gpu;
   constexpr auto const kFwd = (SearchDir == direction::kForward);
-  static constexpr auto const kDir = duration_t{kFwd ? 1 : -1};
-  using ping_t = typename bicriteria_algo<SearchDir, Rt, AlgoState>::type;
-  using pong_t =
-      typename bicriteria_algo<flip(SearchDir), Rt, AlgoState, true>::type;
-  using mc_ping_t = typename mc_algo<SearchDir, Criteria, AlgoState>::type;
+  constexpr auto const kDir = duration_t{kFwd ? 1 : -1};
+  constexpr auto const kGpu = std::is_same_v<AlgoState, gpu_raptor_state>;
+  using ping_t = std::conditional_t<kGpu, gpu_raptor<SearchDir, false>,
+                                    raptor<SearchDir, Rt>>;
+  using pong_t = std::conditional_t<kGpu, gpu_raptor<flip(SearchDir), true>,
+                                    raptor<flip(SearchDir), Rt>>;
+  using mc_ping_t = std::conditional_t<kGpu, gpu_mcraptor<SearchDir, Criteria>,
+                                       mcraptor<SearchDir, Criteria>>;
   using mc_pong_t =
-      typename mc_algo<flip(SearchDir), Criteria, AlgoState>::type;
+      std::conditional_t<kGpu, gpu_mcraptor<flip(SearchDir), Criteria>,
+                         mcraptor<flip(SearchDir), Criteria>>;
 
   utl::verify(mcraptor_supported(q, rtt),
               "bmrap: query not supported by the mcraptor engine");
@@ -132,13 +100,17 @@ routing_result bmrap(timetable const& tt,
         return interval<unixtime_t>{t, t + duration_t{1}};
       });
   auto const qf = q.flip();
-  auto stats = bmrap_stats{};
-  auto sw = stopwatch{};
+  auto const qs = [&]() {  // the starts, no destinations
+    auto x = qf;
+    x.destination_.clear();
+    x.td_dest_.clear();
+    x.dest_match_mode_ = location_match_mode::kExact;
+    return x;
+  }();
 
-  // The scan only grows the interval on the side it runs towards (aligned).
-  // Opposed (paging the other way), a 2-criteria range search runs up front:
-  // it extends the interval as asked (numItineraries met on 2-criteria
-  // journeys, possibly more come back), the scan then covers that interval.
+  auto stats = bmrap_stats{};
+  auto setup_sw = stopwatch{};
+
   auto const is_aligned = q.is_aligned(SearchDir);
   auto scan_interval = search_interval;
   if (!is_aligned) {
@@ -146,31 +118,26 @@ routing_result bmrap(timetable const& tt,
     auto const ar =
         raptor_search(tt, rtt, range_s_state, r_state, q, SearchDir, timeout);
     scan_interval = ar.interval_;
-    sw.lap(stats.range_time_);
+    setup_sw.lap(stats.range_time_);
   }
 
-  // after the range search: its engine fills the same state slots
   auto ping = ping_t{tt, rtt, r_state, q};
   auto pong = pong_t{tt, rtt, r_state, qf, false};
-  auto mc_ping = mc_ping_t{tt, rtt, r_state, q, false};  // ping filled it
-  auto mc_pong = mc_pong_t{tt, rtt, r_state, qf, false};  // pong filled it
+  auto mc_ping = mc_ping_t{tt, rtt, r_state, q, false};
+  auto mc_pong = mc_pong_t{tt, rtt, r_state, qf, false};
   auto const release_raptor = [&]() {
-    if constexpr (shared_bags<AlgoState>::value) {
+    if constexpr (kGpu) {
       pong.reset_arrivals();
-      pong.next_start_time();  // tmp_, best_
+      pong.next_start_time();
     }
   };
   auto const release_mc = [&]() {
-    if constexpr (shared_bags<AlgoState>::value) {
+    if constexpr (kGpu) {
       mc_ping.reset_arrivals();
     }
   };
   auto const release_mc_on_exit = utl::finally{[&]() { release_mc(); }};
-  sw.lap(stats.setup_time_);
-
-  auto all_anchors = std::vector<triple>{};
-  auto fwd_bounds = bounds_view{};
-  auto const query_max_k = static_cast<std::uint8_t>(q.max_transfers_ + 1U);
+  setup_sw.lap(stats.setup_time_);
 
   auto starts = std::vector<start>{};
   auto const starts_fwd = [&](unixtime_t const t) -> std::vector<start> const& {
@@ -183,14 +150,7 @@ routing_result bmrap(timetable const& tt,
     get_starts(flip(SearchDir), tt, rtt, t, qf, starts);
     return starts;
   };
-  auto const run_mc_ping =
-      [&](unixtime_t const t, std::uint8_t const max_transfers,
-          unixtime_t const worst, pareto_set<journey>& results) {
-        mc_ping.reset_arrivals();
-        mc_ping.next_start_time();
-        mc_ping.add_starts(starts_fwd(t));
-        mc_ping.execute(t, max_transfers, all_rounds(worst), results);
-      };
+
   auto const reconstruct = [&](auto& algo, query const& rq,
                                pareto_set<journey>& journeys,
                                std::string_view const phase) {
@@ -207,14 +167,22 @@ routing_result bmrap(timetable const& tt,
     }
   };
 
-  auto start_time =
-      kFwd ? scan_interval.from_ : scan_interval.to_ - duration_t{1};
+  auto const query_max_k = static_cast<std::uint8_t>(q.max_transfers_ + 1U);
   auto const end_time =
       kFwd ? scan_interval.to_ : scan_interval.from_ - duration_t{1};
 
-  auto anchors = std::vector<triple>{};
-  auto max_k = std::uint8_t{0U};
-  auto anchors_valid_until = std::optional<unixtime_t>{};
+  auto start_time =
+      kFwd ? scan_interval.from_ : scan_interval.to_ - duration_t{1};
+  auto all_anchors = std::vector<triple>{};
+  auto fwd_bounds = bounds_view{};
+
+  auto step_anchors_valid_until = std::optional<unixtime_t>{};
+  auto step_anchors = std::vector<triple>{};
+  auto const get_step_anchors_max_k = [&]() {
+    return slacked_k(
+        std::ranges::max_element(step_anchors, {}, &triple::trips_)->trips_,
+        query_max_k);
+  };
 
   auto const n_results = [&](bool const include_too_slow) {
     return utl::count_if(s_state.results_, [&](journey const& j) {
@@ -233,119 +201,111 @@ routing_result bmrap(timetable const& tt,
          tt.external_interval().contains(start_time) &&
          is_better(start_time, lookahead_end) &&
          !(timeout && (clk::now() - t0) >= *timeout)) {
-    // The anchors (and phases 1-3) only go stale once the step passes the
-    // earliest anchor departure; steps in between skip them.
-    if (!anchors_valid_until.has_value() ||
-        is_better(*anchors_valid_until, start_time)) {
+    // Anchors only go stale once the step passes the earliest anchor departure.
+    if (!step_anchors_valid_until.has_value() ||
+        is_better(*step_anchors_valid_until, start_time)) {
       ++stats.anchor_recomputes_;
       release_mc();
 
       // ---- 1. PING ----
-      sw = stopwatch{};
       auto ping_results = pareto_set<journey>{};
-      ping.reset_arrivals();
-      ping.prune_with_slack();
-      ping.next_start_time();
-      ping.add_starts(starts_fwd(start_time));
-      auto const worst_at_dest =
-          start_time +
-          kDir * std::min(q.max_travel_time_ + kMinLookAhead, kMaxTravelTime)
-                     .count();
-      ping.execute(start_time, q.max_transfers_, all_rounds(worst_at_dest),
-                   ping_results);
-      sw.lap(stats.ping_time_);
+      {
+        auto sw = stopwatch{};
 
-      // before the pong overwrites the round times; sized by the ping's
-      // trips (the pong moves departures, not trip counts)
-      auto ping_trips = std::uint8_t{0U};
-      for (auto const& j : ping_results) {
-        ping_trips = std::max(ping_trips, j.trips());
+        ping.reset_arrivals();
+        ping.prune_with_slack();
+        ping.next_start_time();
+        ping.add_starts(starts_fwd(start_time));
+        auto const worst_at_dest =
+            start_time +
+            kDir * std::min(q.max_travel_time_ + kMinLookAhead, kMaxTravelTime)
+                       .count();
+        ping.execute(start_time, q.max_transfers_, all_rounds(worst_at_dest),
+                     ping_results);
+        sw.lap(stats.ping_time_);
+
+        auto ping_trips = std::uint8_t{0U};
+        for (auto const& j : ping_results) {
+          ping_trips = std::max(ping_trips, j.trips());
+        }
+        fwd_bounds = ping.fill_bounds(slacked_k(ping_trips, query_max_k) + 1U,
+                                      /*slot=*/0U);
+
+        sw.lap(stats.fwd_bounds_time_);
       }
-      fwd_bounds = ping.fill_bounds(slacked_k(ping_trips, query_max_k) + 1U,
-                                    /*slot=*/0U);
-      sw.lap(stats.fwd_bounds_time_);
 
       // ---- 2. PONG ----
-      auto tight = pareto_set<journey>{};
-      if (is_ontrip) {
-        tight = std::move(ping_results);
-        for (auto& j : tight) {
-          std::swap(j.start_time_, j.dest_time_);
-        }
-      } else {
-        pong.reset_arrivals();
-        for (auto const group : group_by_arrival<SearchDir>(ping_results)) {
-          auto const dest_time = group.front().dest_time_;
-          auto const max_transfers =
-              std::ranges::max_element(group, {}, &journey::transfers_)
-                  ->transfers_;
-          pong.set_bounds(fwd_bounds, max_transfers + 1U);
-          pong.next_start_time();
-          pong.add_starts(starts_bwd(dest_time));
-          pong.execute(dest_time, max_transfers, all_rounds(start_time), tight);
-          for (auto const& j : group) {
-            utl::verify(utl::any_of(tight,
-                                    [&](journey const& t) {
-                                      return t.transfers_ == j.transfers_ &&
-                                             t.start_time_ == dest_time;
-                                    }),
-                        "no pong for transfers={}, start_time={} found",
-                        j.transfers_, dest_time);
+      {
+        auto sw = stopwatch{};
+        auto tight = pareto_set<journey>{};
+        if (is_ontrip) {
+          // skip pong for on-trip
+          tight = std::move(ping_results);
+          for (auto& j : tight) {
+            std::swap(j.start_time_, j.dest_time_);
+          }
+        } else {
+          pong.reset_arrivals();
+          for (auto const group : group_by_arrival<SearchDir>(ping_results)) {
+            auto const dest_time = group.front().dest_time_;
+            auto const max_transfers =
+                std::ranges::max_element(group, {}, &journey::transfers_)
+                    ->transfers_;
+            pong.set_bounds(fwd_bounds, max_transfers + 1U);
+            pong.next_start_time();
+            pong.add_starts(starts_bwd(dest_time));
+            pong.execute(dest_time, max_transfers, all_rounds(start_time),
+                         tight);
+            for (auto const& j : group) {
+              utl::verify(utl::any_of(tight,
+                                      [&](journey const& t) {
+                                        return t.transfers_ == j.transfers_ &&
+                                               t.start_time_ == dest_time;
+                                      }),
+                          "no pong for transfers={}, start_time={} found",
+                          j.transfers_, dest_time);
+            }
           }
         }
-      }
-      sw.lap(stats.pong_time_);
+        sw.lap(stats.pong_time_);
 
-      anchors.clear();
-      auto max_trips = std::uint8_t{0U};
-      for (auto const& j : tight) {
-        anchors.push_back({j.dest_time_, j.start_time_, j.trips()});
-        max_trips = std::max(max_trips, j.trips());
-      }
-      if (anchors.empty()) {
-        if (is_aligned) {
-          stats.exit_ = 2U;
-          break;
+        step_anchors = utl::to_vec(tight, [](journey const& j) {
+          return triple{j.dest_time_, j.start_time_, j.trips()};
+        });
+        if (step_anchors.empty()) {
+          if (is_aligned) {
+            stats.exit_ = 2U;
+            break;
+          }
+          start_time += kDir * kMinLookAhead.count();
+          continue;
         }
-        start_time += kDir * kMinLookAhead.count();
-        continue;
-      }
-      // A later step can re-anchor a journey to a departure an earlier step
-      // covered with a better arrival.
-      for (auto const& a : anchors) {
-        if (utl::none_of(all_anchors, [&](triple const& o) {
-              return o.dominates<SearchDir>(a);
-            })) {
-          utl::erase_if(all_anchors, [&](triple const& o) {
-            return a.dominates<SearchDir>(o);
-          });
-          all_anchors.push_back(a);
+        for (auto const& a : step_anchors) {
+          if (utl::find(all_anchors, a) == end(all_anchors)) {
+            all_anchors.push_back(a);
+          }
         }
-      }
 
-      max_k = slacked_k(max_trips, query_max_k);
-      anchors_valid_until =
-          utl::min_element(anchors, [&](triple const& a, triple const& b) {
-            return is_better(a.dep_, b.dep_);
-          })->dep_;
-      // and no further than the step's ping covers (see worst_at_dest())
-      auto const covered = start_time + kDir * (kMinLookAhead.count() - 1);
-      if (is_better(covered, *anchors_valid_until)) {
-        anchors_valid_until = covered;
+        step_anchors_valid_until =
+            utl::min_element(step_anchors, [&](triple const& a,
+                                               triple const& b) {
+              return is_better(a.dep_, b.dep_);
+            })->dep_;
+        auto const covered = start_time + kDir * (kMinLookAhead.count() - 1);
+        if (is_better(covered, *step_anchors_valid_until)) {
+          step_anchors_valid_until = covered;
+        }
       }
 
       // ---- 3. SLACKED PONG ----
-      sw = stopwatch{};
       {
-        auto qs = qf;  // the starts, no destinations
-        qs.destination_.clear();
-        qs.td_dest_.clear();
-        qs.dest_match_mode_ = location_match_mode::kExact;
+        auto sw = stopwatch{};
+        auto const max_k = get_step_anchors_max_k();
         auto r = pong_t{tt, rtt, r_state, qs, false};
         r.set_bounds(fwd_bounds, fwd_bounds.max_k_);
         r.produce_bounds();
         auto results = pareto_set<journey>{};
-        for (auto const& run : get_bound_runs<SearchDir>(anchors, max_k)) {
+        for (auto const& run : get_bound_runs<SearchDir>(step_anchors, max_k)) {
           r.set_start_round(static_cast<unsigned>(max_k - run.max_k_));
           r.next_start_time();
           r.add_starts(starts_bwd(run.slacked_arr_));
@@ -355,160 +315,171 @@ routing_result bmrap(timetable const& tt,
         }
         stats.slacked_pong_ = stats.slacked_pong_ + r.get_stats();
         auto const bounds = r.fill_bounds(max_k + 1U, /*slot=*/1U);
-        mc_ping.set_bounds(bounds, bounds.max_k_);  // staggered: all end there
+        mc_ping.set_bounds(bounds, bounds.max_k_);
+        sw.lap(stats.slacked_pong_time_);
       }
-      sw.lap(stats.slacked_pong_time_);
       release_raptor();
     }
     ++stats.steps_;
 
     // ---- 4. MC PING ----
-    // horizon: the latest anchor deadline (the step can lie days before the
-    // journeys it finds)
-    auto mc_worst = start_time;
-    for (auto const& a : anchors) {
-      if (auto const d = slacked_arr(a); is_better(mc_worst, d)) {
-        mc_worst = d;
-      }
-    }
-    sw = stopwatch{};
     auto mc_results = pareto_set<journey>{};
-    run_mc_ping(start_time, static_cast<std::uint8_t>(max_k - 1U),
-                mc_worst + kDir, mc_results);
-    if (is_ontrip) {
-      reconstruct(mc_ping, q, mc_results, "on-trip");
-      for (auto& j : mc_results) {
-        s_state.results_.add(std::move(j));
+    {
+      auto sw = stopwatch{};
+      auto mc_worst = start_time;
+      for (auto const& a : step_anchors) {
+        if (auto const d = slacked_arr(a); is_better(mc_worst, d)) {
+          mc_worst = d;
+        }
+      }
+      mc_ping.reset_arrivals();
+      mc_ping.next_start_time();
+      mc_ping.add_starts(starts_fwd(start_time));
+      mc_ping.execute(start_time,
+                      static_cast<std::uint8_t>(get_step_anchors_max_k() - 1U),
+                      all_rounds(mc_worst + kDir), mc_results);
+      if (is_ontrip) {
+        reconstruct(mc_ping, q, mc_results, "on-trip");
+        for (auto& j : mc_results) {
+          s_state.results_.add(std::move(j));
+        }
+      } else {
+        mc_ping.take_guide();
       }
       sw.lap(stats.mc_ping_time_);
+    }
+    if (is_ontrip) {
       break;
     }
-    mc_ping.take_guide();
-    sw.lap(stats.mc_ping_time_);
 
     // ---- 5. MC PONG ----
     auto loosest_dep = std::optional<unixtime_t>{};
 
-    auto const consider = [&](unixtime_t const d) {
+    auto const update_loosest_dep = [&](unixtime_t const d) {
       if (!is_better(d, start_time) &&
           (!loosest_dep.has_value() || is_better(d, *loosest_dep))) {
         loosest_dep = d;
       }
     };
 
-    auto const is_already_found = [&](journey const& j) {
-      return utl::any_of(s_state.results_, [&](journey const& found) {
-        return found.dest_time_ == j.dest_time_ &&
-               !is_better(found.start_time_, start_time) &&  // re-anchored
-               found.transfers_ == j.transfers_ &&
-               found.mc_criteria() == j.mc_criteria();
-      });
-    };
-
     auto step_results = pareto_set<journey>{};
-    auto realized = std::vector<journey>{};
-    for (auto const group : group_by_arrival<SearchDir>(mc_results)) {
-      auto const arr = group.front().dest_time_;
-      auto const group_transfers =
-          std::ranges::max_element(group, {}, &journey::transfers_)->transfers_;
-      if (utl::all_of(group, is_already_found)) {
-        ++stats.mc_pong_skipped_;
-        for (auto const& r : s_state.results_) {
-          if (r.dest_time_ == arr && r.transfers_ <= group_transfers) {
-            consider(r.start_time_);
-          }
-        }
-        continue;
-      }
+    {
+      auto sw = stopwatch{};
+      auto const is_already_found = [&](journey const& j) {
+        return utl::any_of(s_state.results_, [&](journey const& found) {
+          return found.dest_time_ == j.dest_time_ &&
+                 !is_better(found.start_time_, start_time) &&  // re-anchored
+                 found.transfers_ == j.transfers_ &&
+                 found.mc_criteria() == j.mc_criteria();
+        });
+      };
 
-      // guided by the mc ping: a re-anchored journey's prefixes depart no
-      // earlier than the step, so the ping has a label at each of its stops
-      auto const targets =
-          utl::to_vec(group, [](journey const& j) { return &j; });
-      // one search per group: the bags outlive next_start_time()
-      mc_pong.reset_arrivals();
-      mc_pong.set_bounds(fwd_bounds, group_transfers + 1U);
-      mc_pong.next_start_time();
-      mc_pong.add_starts(starts_bwd(arr));
-      mc_pong.set_guide(targets);
-      mc_pong.execute(arr, group_transfers, all_rounds(start_time - kDir),
-                      step_results);
-      utl::erase_if(step_results, [&](journey const& j) {
-        return j.start_time_ == arr &&
-               utl::none_of(group, [&](journey const& t) {
-                 return j.transfers_ == t.transfers_ &&
-                        j.mc_criteria() == t.mc_criteria();
-               });
-      });
-      if constexpr (kFwd) {
-        mc_pong.take_guide();
-        sw.lap(stats.mc_pong_time_);
-
-        // ---- 6. REALIZE ----
-        auto deps = std::vector<unixtime_t>{};
-        for (auto const& j : step_results) {
-          if (j.start_time_ == arr &&
-              utl::find(deps, j.dest_time_) == end(deps)) {
-            deps.push_back(j.dest_time_);
+      for (auto const group : group_by_arrival<SearchDir>(mc_results)) {
+        auto const arr = group.front().dest_time_;
+        auto const group_transfers =
+            std::ranges::max_element(group, {}, &journey::transfers_)
+                ->transfers_;
+        if (utl::all_of(group, is_already_found)) {
+          ++stats.mc_pong_skipped_;
+          for (auto const& r : s_state.results_) {
+            if (r.dest_time_ == arr && r.transfers_ <= group_transfers) {
+              update_loosest_dep(r.start_time_);
+            }
           }
+          continue;
         }
-        for (auto const d : deps) {
-          auto ping_targets = std::vector<journey const*>{};
-          auto max_transfers = std::uint8_t{0U};
+
+        auto const targets =
+            utl::to_vec(group, [](journey const& j) { return &j; });
+        mc_pong.reset_arrivals();
+        mc_pong.set_bounds(fwd_bounds, group_transfers + 1U);
+        mc_pong.next_start_time();
+        mc_pong.add_starts(starts_bwd(arr));
+        mc_pong.set_guide(targets);
+        mc_pong.execute(arr, group_transfers, all_rounds(start_time - kDir),
+                        step_results);
+        utl::erase_if(step_results, [&](journey const& j) {
+          return j.start_time_ == arr &&
+                 utl::none_of(group, [&](journey const& t) {
+                   return j.transfers_ == t.transfers_ &&
+                          j.mc_criteria() == t.mc_criteria();
+                 });
+        });
+
+        if constexpr (kFwd) {
+          mc_pong.take_guide();
+          sw.lap(stats.mc_pong_time_);
+
+          // ---- 6. REALIZE ----
+          auto deps = std::vector<unixtime_t>{};
           for (auto const& j : step_results) {
-            if (j.start_time_ == arr && j.dest_time_ == d) {
-              ping_targets.push_back(&j);
-              max_transfers = std::max(max_transfers, j.transfers_);
+            if (j.start_time_ == arr &&
+                utl::find(deps, j.dest_time_) == end(deps)) {
+              deps.push_back(j.dest_time_);
             }
           }
-          auto fwd = pareto_set<journey>{};
-          mc_ping.set_guide(ping_targets);
-          run_mc_ping(d, max_transfers, arr + kDir, fwd);
-          mc_ping.set_guide({});
-          reconstruct(mc_ping, q, fwd, "realize");
-          for (auto& f : fwd) {
-            if (!f.error_ && f.is_reconstructed_) {
-              realized.emplace_back(std::move(f));
+
+          for (auto const d : deps) {
+            auto ping_targets = std::vector<journey const*>{};
+            auto max_transfers = std::uint8_t{0U};
+            for (auto const& j : step_results) {
+              if (j.start_time_ == arr && j.dest_time_ == d) {
+                ping_targets.push_back(&j);
+                max_transfers = std::max(max_transfers, j.transfers_);
+              }
+            }
+            auto fwd = pareto_set<journey>{};
+            mc_ping.set_guide(ping_targets);
+            mc_ping.reset_arrivals();
+            mc_ping.next_start_time();
+            mc_ping.add_starts(starts_fwd(d));
+            mc_ping.execute(d, max_transfers, all_rounds(arr + kDir), fwd);
+            mc_ping.set_guide({});
+            reconstruct(mc_ping, q, fwd, "realize");
+            for (auto& f : fwd) {
+              if (!f.error_ && f.is_reconstructed_) {
+                s_state.results_.add(std::move(f));
+              }
+            }
+          }
+
+          sw.lap(stats.realize_time_);
+        } else {
+          reconstruct(mc_pong, qf, step_results, "mc pong");
+          for (auto const& j : step_results) {
+            if (j.start_time_ == arr && !j.error_) {
+              auto copy = j;
+              std::swap(copy.start_time_, copy.dest_time_);  // in search dir
+              s_state.results_.add(std::move(copy));
             }
           }
         }
-        sw.lap(stats.realize_time_);
-      } else {
-        reconstruct(mc_pong, qf, step_results, "mc pong");
       }
-    }
-    sw.lap(stats.mc_pong_time_);
-    if constexpr (kFwd) {
-      for (auto& f : realized) {
-        s_state.results_.add(std::move(f));
-      }
-    } else {
-      for (auto j : step_results) {  // into the query's convention
-        if (!j.error_) {
-          std::swap(j.start_time_, j.dest_time_);
-          s_state.results_.add(std::move(j));
-        }
-      }
+
+      sw.lap(stats.mc_pong_time_);
     }
 
     // ---- 7. ADVANCE ----
-    for (auto const& a : anchors) {
-      consider(a.dep_);
+    {
+      for (auto const& a : step_anchors) {
+        update_loosest_dep(a.dep_);
+      }
+      for (auto const& j : step_results) {
+        update_loosest_dep(j.dest_time_);
+      }
+
+      auto const limit = start_time + kDir * kMinLookAhead.count();
+      auto next = loosest_dep.value_or(start_time) + kDir;
+      if (is_better(limit, next)) {
+        next = limit;
+      }
+      utl::verify(is_better(start_time, next),
+                  "no bmrapp progress: start_time={}, next={}", start_time,
+                  next);
+      start_time = next;
     }
-    for (auto const& j : step_results) {
-      consider(j.dest_time_);
-    }
-    // at most kMinLookAhead past the step: the ping covers no more
-    auto const limit = start_time + kDir * kMinLookAhead.count();
-    auto next = loosest_dep.value_or(start_time) + kDir;
-    if (is_better(limit, next)) {
-      next = limit;
-    }
-    utl::verify(is_better(start_time, next),
-                "no bmrapp progress: start_time={}, next={}", start_time, next);
-    start_time = next;
   }
-  // opposed, the range search fixed the window; on-trip: the query time
+
   auto const scanned =
       is_ontrip ? search_interval
       : is_aligned
@@ -516,18 +487,20 @@ routing_result bmrap(timetable const& tt,
                   : interval<unixtime_t>{start_time + duration_t{1},
                                          scan_interval.to_})
           : scan_interval;
+
   utl::erase_if(s_state.results_, [&](journey const& j) {
     return !j.is_reconstructed_ || j.error_ ||
            !scanned.contains(j.start_time_) ||
            j.travel_time() >= fastest_direct ||
            j.travel_time() > q.max_travel_time_;
   });
-  // legs reconstructed on qf (unlike the realized ones spliced in below and
-  // the on-trip ones, on q)
-  for (auto& j : s_state.results_) {
-    if (!kFwd && !is_ontrip && !j.legs_.empty()) {
-      j.legs_.front().from_ = flip_special_station(j.legs_.front().from_);
-      j.legs_.back().to_ = flip_special_station(j.legs_.back().to_);
+
+  if (!kFwd && !is_ontrip) {
+    for (auto& j : s_state.results_) {
+      if (!j.legs_.empty()) {
+        j.legs_.front().from_ = flip_special_station(j.legs_.front().from_);
+        j.legs_.back().to_ = flip_special_station(j.legs_.back().to_);
+      }
     }
   }
 

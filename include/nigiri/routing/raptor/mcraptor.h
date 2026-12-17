@@ -121,7 +121,7 @@ void for_each_start_label(timetable const& tt,
 }
 
 template <direction SearchDir, typename Criteria>
-struct basic_mcraptor {
+struct mcraptor {
   using state_t = mcraptor_state;
   using algo_state_t = raptor_state;
   using algo_stats_t = raptor_stats;
@@ -139,11 +139,11 @@ struct basic_mcraptor {
 
   // fill_dest = false: the state's slot holds q's destinations (BM-RAPTOR:
   // its scalar engine filled it)
-  basic_mcraptor(timetable const&,
-                 rt_timetable const*,
-                 raptor_state&,
-                 query const& q,
-                 bool fill_dest = true);
+  mcraptor(timetable const&,
+           rt_timetable const*,
+           raptor_state&,
+           query const& q,
+           bool fill_dest = true);
 
   algo_stats_t get_stats() const { return stats_; }
 

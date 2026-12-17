@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <algorithm>
+#include <functional>
 #include <vector>
 
 #include "utl/helpers/algorithm.h"
@@ -22,13 +23,6 @@ namespace nigiri::routing {
 
 struct triple {
   bool operator==(triple const&) const = default;
-
-  // departs no earlier, arrives no later, with no more trips
-  template <direction SearchDir>
-  bool dominates(triple const& o) const {
-    return !is_better<SearchDir>(dep_, o.dep_) &&
-           !is_better<SearchDir>(o.arr_, arr_) && trips_ <= o.trips_;
-  }
 
   unixtime_t dep_, arr_;
   std::uint8_t trips_;
@@ -112,35 +106,20 @@ struct bound_run {
 };
 
 template <direction SearchDir>
-std::vector<bound_run> get_bound_runs(std::vector<triple> const& anchors,
+std::vector<bound_run> get_bound_runs(std::vector<triple> anchors,
                                       std::uint8_t const max_k) {
+  std::ranges::sort(anchors, std::greater{}, &triple::trips_);
   auto runs = std::vector<bound_run>{};
-  runs.reserve(anchors.size());
+  auto cap = max_k;
   for (auto const& a : anchors) {
-    auto run_max_k = slacked_k(a.trips_, max_k);
-    for (auto const& x : anchors) {
-      if (x.trips_ > a.trips_ && is_better<SearchDir>(x.arr_, a.arr_)) {
-        run_max_k =
-            std::min(run_max_k, static_cast<std::uint8_t>(x.trips_ - 1U));
-      }
+    auto const run = bound_run{slacked_arr(a), slacked_k(a.trips_, cap)};
+    if (runs.empty() ||
+        is_better<SearchDir>(runs.back().slacked_arr_, run.slacked_arr_)) {
+      runs.push_back(run);
     }
-    runs.push_back({slacked_arr(a), run_max_k});
+    cap = static_cast<std::uint8_t>(a.trips_ - 1U);
   }
-
-  // most trips first: a run is redundant if a kept one is at least as loose
-  utl::sort(runs, [](bound_run const& a, bound_run const& b) {
-    return a.max_k_ != b.max_k_
-               ? a.max_k_ > b.max_k_
-               : is_better<SearchDir>(b.slacked_arr_, a.slacked_arr_);
-  });
-  auto reduced = std::vector<bound_run>{};
-  for (auto const& x : runs) {
-    if (reduced.empty() ||
-        is_better<SearchDir>(reduced.back().slacked_arr_, x.slacked_arr_)) {
-      reduced.push_back(x);
-    }
-  }
-  return reduced;
+  return runs;
 }
 
 }  // namespace nigiri::routing
