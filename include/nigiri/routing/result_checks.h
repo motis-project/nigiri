@@ -38,6 +38,12 @@ std::vector<std::string> leg_problems(timetable const&,
                                       journey const&,
                                       mc_crits);
 
+check_result legs_problems(timetable const&,
+                           rt_timetable const*,
+                           query const&,
+                           pareto_set<journey> const&,
+                           mc_crits);
+
 check_result same_problems(pareto_set<journey> const& a,
                            pareto_set<journey> const& b,
                            direction,
@@ -46,16 +52,18 @@ check_result same_problems(pareto_set<journey> const& a,
                            std::string_view a_label,
                            std::string_view b_label);
 
+check_result window_problems(query const&,
+                             direction,
+                             pareto_set<journey> const&,
+                             std::string_view label);
+
 check_result front_problems(timetable const&,
                             query const&,
                             direction,
                             pareto_set<journey> const& ref,
-                            interval<unixtime_t> ref_iv,
                             pareto_set<journey> const& cmp,
-                            interval<unixtime_t> cmp_iv,
                             mc_crits crits,
                             bool is_pong_vs_range,
-                            bool is_in_common_interval,
                             unsigned min_connection_count,
                             std::string_view ref_label,
                             std::string_view cmp_label);
@@ -79,6 +87,16 @@ check_result bmrapp_problems(timetable const&,
                              unsigned min_connection_count,
                              std::string_view bm_label,
                              std::string_view bicrit_label);
+
+check_result ontrip_problems(
+    timetable const&,
+    query const&,
+    direction,
+    pareto_set<journey> const&,
+    std::function<pareto_set<journey>(query const&)> const& search_range,
+    std::string_view label);
+
+query inward_query(query, interval<unixtime_t>, direction);
 
 check_result backward_problems(
     timetable const&,

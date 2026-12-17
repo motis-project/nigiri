@@ -222,43 +222,12 @@ std::uint64_t validate_legs(
     rt_timetable const* rtt,
     result_set const& cell,
     std::vector<nigiri::query_generation::start_dest_query> const& queries) {
-  auto invalid = std::uint64_t{0U};
-  for (auto i = 0U; i != cell.res_.size(); ++i) {
-    for (auto const& j : cell.res_[i]) {
-      if (!j.is_reconstructed_) {
-        continue;  // keep_last_ontrip_: past the interval, for compare_results
-      }
-      auto const problems =
-          leg_problems(tt, rtt, queries[i].q_, j, cell.mc_criteria_);
-      if (!problems.empty()) {
-        if (invalid < 10U) {
-          fmt::println("query #{} {}: invalid legs: {}", i, cell.label_,
-                       fmt::join(problems, "; "));
-        }
-        ++invalid;
-      }
-    }
-  }
-  return invalid;
-}
-
-routing::check_result compare_results(
-    timetable const& tt,
-    result_set const& ref,
-    result_set const& cmp,
-    std::vector<nigiri::query_generation::start_dest_query> const& queries,
-    direction const search_dir,
-    unsigned const min_connection_count,
-    bool const is_in_common_interval = false) {
-  auto const crits = ref.mc_criteria_.is_subset_of(cmp.mc_criteria_)
-                         ? ref.mc_criteria_
-                         : cmp.mc_criteria_;
-  return check_all(ref, cmp, [&](std::size_t const i) {
-    return front_problems(tt, queries[i].q_, search_dir, ref.res_[i],
-                          ref.intervals_[i], cmp.res_[i], cmp.intervals_[i],
-                          crits, ref.pong_ != cmp.pong_, is_in_common_interval,
-                          min_connection_count, ref.label_, cmp.label_);
-  });
+  return check_all(cell, cell,
+                   [&](std::size_t const i) {
+                     return legs_problems(tt, rtt, queries[i].q_, cell.res_[i],
+                                          cell.mc_criteria_);
+                   })
+      .mismatches_;
 }
 
 // the same journeys (with legs: also the same legs), optionally only within the
@@ -469,6 +438,7 @@ int main(int argc, char* argv[]) {
   auto stats_path = std::filesystem::path{};
   auto paging = false;
   auto check_backward = false;
+  auto check_ontrip = false;
   auto rt_dump = std::filesystem::path{};
   auto intermodal_max_duration = std::uint16_t{0U};
   auto algos = std::vector<std::string>{"range", "pong"};
@@ -605,16 +575,21 @@ int main(int argc, char* argv[]) {
        "(the feeds of the loaded sources); every query starts at the newest "
        "feed's time (\"now\" queries)")  //
       ("paging", bpo::value(&paging)->default_value(paging),
-       "per cell (last engine only), also follow motis' page cursors from each "
-       "query's reported interval: forth in its extension direction, then back "
-       "(prev(next(x)) for fwd), which must equal x on the intersection of "
-       "their intervals")  //
+       "per cell (last engine only), also search from the end of each query's "
+       "reported interval that decides dominance (fwd: its end, bwd: its "
+       "start), extending inward: it must find the same journeys on the "
+       "intersection of both intervals")  //
       ("check_backward",
        bpo::value(&check_backward)->default_value(check_backward),
-       "per cell not found by a backward search (not pong / bmrapp), run a "
-       "backward McRAPTOR (the cell's criteria; GPU if the run has GPU cells, "
-       "else CPU) from the arrival of every journey with a ride: it must find "
-       "one at least as good (one search per distinct arrival)")  //
+       "per cell, run a backward McRAPTOR (the cell's criteria; GPU if the run "
+       "has GPU cells, else CPU) from the arrival of every journey with a "
+       "ride: it must find the same criteria (on-trip: one at least as good; "
+       "one search per distinct arrival)")  //
+      ("check_ontrip", bpo::value(&check_ontrip)->default_value(check_ontrip),
+       "per on-trip cell (not bmrapp), run a range search with the cell's "
+       "criteria over the start times reachable from the query time t within "
+       "the travel time limit (GPU if the run has GPU cells, else CPU): as "
+       "journeys from t, it must equal the cell's journeys")  //
       ("qa_path,q", bpo::value(&qa_path),
        "path to write the journey criteria to for qa");
   bpo::variables_map vm;
@@ -949,44 +924,30 @@ int main(int argc, char* argv[]) {
             // the drivers are shared and CPU = GPU is checked per cell: the
             // last engine (GPU if run) pages
             if (paging && engine == r.engines_.back()) {
-              // motis' page cursors: LATER [to, to + w), EARLIER [from - w,
-              // from), each extending away from the page it came from
-              auto const page = [&](result_set const& c, decltype(qs) const& qv,
-                                    bool const is_later) {
-                auto out = qv;
-                for (auto i = 0U; i != out.size(); ++i) {
-                  auto& q = out[i].q_;
-                  auto const itv =
-                      c.latencies_[i] < 0.0
-                          ? std::get<interval<unixtime_t>>(q.start_time_)
-                          : c.intervals_[i];
-                  q.start_time_ =
-                      is_later
-                          ? interval{itv.to_, itv.to_ + gs.interval_size_}
-                          : interval{itv.from_ - gs.interval_size_, itv.from_};
-                  q.extend_interval_earlier_ = !is_later;
-                  q.extend_interval_later_ = is_later;
-                }
-                return out;
-              };
-              auto const is_later = qs.front().q_.extend_interval_later_;
-              auto const forth_qs = page(cell, qs, is_later);
-              auto const forth =
-                  run_engine(engine, forth_qs, is_later ? "-next" : "-prev");
-              auto const back_qs = page(forth, forth_qs, !is_later);
-              auto const back = run_engine(
-                  engine, back_qs, is_later ? "-next-prev" : "-prev-next");
+              auto inward_qs = qs;
+              for (auto i = 0U; i != qs.size(); ++i) {
+                inward_qs[i].q_ = routing::inward_query(
+                    qs[i].q_,
+                    cell.latencies_[i] < 0.0
+                        ? std::get<interval<unixtime_t>>(qs[i].q_.start_time_)
+                        : cell.intervals_[i],
+                    dir);
+              }
+              auto const inward = run_engine(engine, inward_qs, "-inward");
               auto const mismatches =
-                  compare_results(tt, cell, back, qs, dir,
-                                  gs.min_connection_count_, true)
-                      .mismatches_;
-              auto const invalid = validate_legs(tt, rtt_ptr, forth, forth_qs) +
-                                   validate_legs(tt, rtt_ptr, back, back_qs);
-              auto const failed = n_failed(forth) + n_failed(back);
+                  check_all(cell, inward, [&](std::size_t const i) {
+                    return same_problems(
+                        cell.res_[i], inward.res_[i], dir,
+                        cell.intervals_[i].intersect(inward.intervals_[i]),
+                        false, cell.label_, inward.label_);
+                  }).mismatches_;
+              auto const invalid =
+                  validate_legs(tt, rtt_ptr, inward, inward_qs);
+              auto const failed = n_failed(inward);
               summary.push_back(fmt::format(
                   "{:<24} vs {:<24} n={:<6} mismatches={:<4} invalid={:<4} "
                   "failed={:<4} {}",
-                  cell.label_, back.label_, qs.size(), mismatches, invalid,
+                  cell.label_, inward.label_, qs.size(), mismatches, invalid,
                   failed,
                   mismatches + invalid + failed == 0U ? "PASS" : "FAIL"));
               total += mismatches + invalid + failed;
@@ -1024,14 +985,32 @@ int main(int argc, char* argv[]) {
                                       invalid == 0U ? "PASS" : "FAIL"));
         total += invalid;
 
+        auto const outside = check_all(c, c, [&](std::size_t const i) {
+          return window_problems(qs[i].q_, dir, c.res_[i], c.label_);
+        });
+        summary.push_back(fmt::format(
+            "{:<24} window: outside={:<4} {}", c.label_, outside.mismatches_,
+            outside.mismatches_ == 0U ? "PASS" : "FAIL"));
+        total += outside.mismatches_;
+
         auto const failed = n_failed(c);
         summary.push_back(fmt::format("{:<24} queries: failed={:<4} {}",
                                       c.label_, failed,
                                       failed == 0U ? "PASS" : "FAIL"));
         total += failed;
 
-        if (check_backward && !c.pong_) {
+        auto const ontrip = check_ontrip && !c.pong_;
+        if (check_backward || ontrip) {
           auto missing = std::atomic<std::uint64_t>{0U};
+          auto ontrip_misses = std::atomic<std::uint64_t>{0U};
+          auto const report = [&](std::size_t const i,
+                                  routing::check_result const& x,
+                                  std::atomic<std::uint64_t>& n) {
+            for (auto const& p : x.problems_) {
+              fmt::println("query #{} {}", i, p);
+            }
+            n += x.mismatches_;
+          };
           routing::with_mc_criteria(c.mc_criteria_, [&]<typename Criteria>(
                                                         Criteria) {
             auto const check = [&]<typename State>(unsigned const n_threads,
@@ -1043,26 +1022,40 @@ int main(int argc, char* argv[]) {
                     if (!w.has_value()) {
                       w.emplace(ctor_args...);
                     }
-                    auto const search = [&](routing::query const& bq) {
-                      auto const& m = c.mc_criteria_;
-                      return utl::get_or_create(
-                          bwd_cache[i],
-                          std::tuple{m.non_transit_, m.avoided_modes_,
-                                     m.mode_switches_, bq.start_time_,
-                                     bq.max_travel_time_, bq.max_transfers_},
-                          [&] {
-                            return *routing::raptor_search<Criteria>(
-                                        tt, rtt_ptr, w->ss_, *w->rs_, bq,
-                                        flip(dir))
-                                        .journeys_;
-                          });
+                    auto const search = [&](routing::query const& sq,
+                                            direction const d) {
+                      return *routing::raptor_search<Criteria>(
+                                  tt, rtt_ptr, w->ss_, *w->rs_, sq, d)
+                                  .journeys_;
                     };
-                    auto const x = backward_problems(
-                        tt, rtt_ptr, qs[i].q_, c.res_[i], search, c.label_);
-                    for (auto const& p : x.problems_) {
-                      fmt::println("query #{} {}", i, p);
+                    if (check_backward) {
+                      report(
+                          i,
+                          backward_problems(
+                              tt, rtt_ptr, qs[i].q_, c.res_[i],
+                              [&](routing::query const& bq) {
+                                auto const& m = c.mc_criteria_;
+                                return utl::get_or_create(
+                                    bwd_cache[i],
+                                    std::tuple{m.non_transit_, m.avoided_modes_,
+                                               m.mode_switches_, bq.start_time_,
+                                               bq.max_travel_time_,
+                                               bq.max_transfers_},
+                                    [&] { return search(bq, flip(dir)); });
+                              },
+                              c.label_),
+                          missing);
                     }
-                    missing += x.mismatches_;
+                    if (ontrip) {
+                      report(i,
+                             ontrip_problems(
+                                 tt, qs[i].q_, dir, c.res_[i],
+                                 [&](routing::query const& rq) {
+                                   return search(rq, dir);
+                                 },
+                                 c.label_),
+                             ontrip_misses);
+                    }
                   },
                   utl::noop_progress_update{},
                   utl::parallel_error_strategy::QUIT_EXEC, n_threads);
@@ -1077,10 +1070,18 @@ int main(int argc, char* argv[]) {
             check.template operator()<routing::raptor_state>(
                 std::ranges::max(threads_v));
           });
-          summary.push_back(fmt::format("{:<24} backward: missing={:<4} {}",
-                                        c.label_, missing.load(),
-                                        missing == 0U ? "PASS" : "FAIL"));
-          total += missing;
+          if (check_backward) {
+            summary.push_back(fmt::format("{:<24} backward: missing={:<4} {}",
+                                          c.label_, missing.load(),
+                                          missing == 0U ? "PASS" : "FAIL"));
+            total += missing;
+          }
+          if (ontrip) {
+            summary.push_back(fmt::format(
+                "{:<24} on-trip: mismatches={:<4} {}", c.label_,
+                ontrip_misses.load(), ontrip_misses == 0U ? "PASS" : "FAIL"));
+            total += ontrip_misses;
+          }
         }
       }
       auto const is_range = [&](result_set const& c) {
@@ -1126,37 +1127,41 @@ int main(int argc, char* argv[]) {
                  }));
             continue;
           }
-          auto const& ca = cells[a].mc_criteria_;
-          auto const& cb = cells[b].mc_criteria_;
-          if (!ca.is_subset_of(cb) && !cb.is_subset_of(ca)) {
-            continue;  // criteria not nested: not comparable
-          }
           // two restricted sets have no subset relation (the restriction is
           // not closed under dominance): bmrapp only compares with 2-criteria
           // cells here
-          auto const ra = is_bmrapp(cells[a]);
-          auto const rb = is_bmrapp(cells[b]);
-          if (((ra || rb) && ca != cb && ca != routing::mc_crits{} &&
-               cb != routing::mc_crits{}) ||
-              (ra != rb && (ra ? cb : ca) != routing::mc_crits{})) {
+          if (is_bmrapp(x) || is_bmrapp(y)) {
+            // bmrapp against a 2-criteria cell (plain bmrapp, too): their
+            // intervals differ (mc variants count towards min_connection_count)
+            auto const& bm =
+                is_bmrapp(x) &&
+                        (!is_bmrapp(y) || x.mc_criteria_ != routing::mc_crits{})
+                    ? x
+                    : y;
+            auto const& other = &bm == &x ? y : x;
+            if (other.mc_criteria_ == routing::mc_crits{}) {
+              push(bm, other, check_all(bm, other, [&](std::size_t const i) {
+                     return bmrapp_problems(
+                         tt, qs[i].q_, dir, bm.res_[i], bm.intervals_[i],
+                         other.res_[i], other.intervals_[i],
+                         gs.min_connection_count_, bm.label_, other.label_);
+                   }));
+            }
             continue;
           }
-          // bmrapp against a 2-criteria cell (plain bmrapp, too): their
-          // intervals differ (mc variants count towards min_connection_count)
-          if (ra != rb || (ra && ca != cb)) {
-            auto const bm_is_a = ra && (!rb || ca != routing::mc_crits{});
-            auto const& bm = bm_is_a ? cells[a] : cells[b];
-            auto const& other = bm_is_a ? cells[b] : cells[a];
-            push(bm, other, check_all(bm, other, [&](std::size_t const i) {
-                   return bmrapp_problems(
-                       tt, qs[i].q_, dir, bm.res_[i], bm.intervals_[i],
-                       other.res_[i], other.intervals_[i],
-                       gs.min_connection_count_, bm.label_, other.label_);
-                 }));
-            continue;
+          if (!x.mc_criteria_.is_subset_of(y.mc_criteria_) &&
+              !y.mc_criteria_.is_subset_of(x.mc_criteria_)) {
+            continue;  // criteria not nested: not comparable
           }
-          push(x, y,
-               compare_results(tt, x, y, qs, dir, gs.min_connection_count_));
+          auto const crits = x.mc_criteria_.is_subset_of(y.mc_criteria_)
+                                 ? x.mc_criteria_
+                                 : y.mc_criteria_;
+          push(x, y, check_all(x, y, [&](std::size_t const i) {
+                 return front_problems(tt, qs[i].q_, dir, x.res_[i], y.res_[i],
+                                       crits, x.pong_ != y.pong_,
+                                       gs.min_connection_count_, x.label_,
+                                       y.label_);
+               }));
         }
       }
     }
