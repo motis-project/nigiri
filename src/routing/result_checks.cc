@@ -13,6 +13,7 @@
 #include "utl/helpers/algorithm.h"
 #include "utl/visit.h"
 
+#include "nigiri/for_each_meta.h"
 #include "nigiri/routing/get_fastest_direct.h"
 #include "nigiri/routing/interval_estimate.h"
 #include "nigiri/routing/mc_criteria.h"
@@ -42,10 +43,20 @@ std::vector<std::string> leg_problems(timetable const& tt,
     return problems;
   }
   auto const is_ontrip = std::holds_alternative<unixtime_t>(q.start_time_);
-  if (is_ontrip ? (j.legs_.front().dep_time_ < j.departure_time() ||
-                   j.legs_.back().arr_time_ > j.arrival_time())
-                : (j.legs_.front().dep_time_ != j.departure_time() ||
-                   j.legs_.back().arr_time_ != j.arrival_time())) {
+  auto const via_stay = [&](location_idx_t const l) {
+    auto const v = utl::find_if(q.via_stops_, [&](via_stop const& x) {
+      return matches(tt, nullptr, location_match_mode::kEquivalent, x.location_,
+                     l);
+    });
+    return v == end(q.via_stops_) ? duration_t{0} : v->stay_;
+  };
+  auto const front_gap = j.legs_.front().dep_time_ - j.departure_time();
+  auto const back_gap = j.arrival_time() - j.legs_.back().arr_time_;
+  if (is_ontrip ? (front_gap < duration_t{0} || back_gap < duration_t{0})
+                : ((front_gap != duration_t{0} &&
+                    front_gap != via_stay(j.legs_.front().from_)) ||
+                   (back_gap != duration_t{0} &&
+                    back_gap != via_stay(j.legs_.back().to_)))) {
     fail("legs span {}..{}, journey {}..{}", j.legs_.front().dep_time_,
          j.legs_.back().arr_time_, j.departure_time(), j.arrival_time());
   }
