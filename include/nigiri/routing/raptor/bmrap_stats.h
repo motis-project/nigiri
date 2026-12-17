@@ -26,7 +26,6 @@ struct bmrap_stats {
         {"bmrapp_mc_pong_skipped", mc_pong_skipped_},
         {"bmrapp_mc_labels", mc.n_earliest_arrival_updated_by_route_ +
                                  mc.n_earliest_arrival_updated_by_footpath_},
-        {"bmrapp_restricted_away", restricted_away_},
         {"bmrapp_ms_setup", to_ms(setup_time_)},
         {"bmrapp_ms_range", to_ms(range_time_)},
         {"bmrapp_ms_ping", to_ms(ping_time_)},
@@ -55,7 +54,6 @@ struct bmrap_stats {
   bool is_aligned_{false};
   std::uint64_t exit_{0U};  // 0=cond 2=anchors
   std::uint64_t mc_pong_skipped_{0U};
-  std::uint64_t restricted_away_{0U};
   raptor_stats ping_;
   raptor_stats pong_;
   raptor_stats slacked_pong_;

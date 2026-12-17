@@ -466,14 +466,11 @@ routing_result bmrap(timetable const& tt,
           : scan_interval;
 
   utl::erase_if(s_state.results_, [&](journey const& j) {
-    if (!j.is_reconstructed_ || j.error_ || !scanned.contains(j.start_time_) ||
-        j.travel_time() >= fastest_direct ||
-        j.travel_time() > q.max_travel_time_) {
-      return true;
-    }
-    auto const drop = outside_restriction<SearchDir>(all_anchors, triple_of(j));
-    stats.restricted_away_ += drop ? 1U : 0U;
-    return drop;
+    return !j.is_reconstructed_ || j.error_ ||
+           !scanned.contains(j.start_time_) ||
+           j.travel_time() >= fastest_direct ||
+           j.travel_time() > q.max_travel_time_ ||
+           outside_restriction<SearchDir>(all_anchors, triple_of(j));
   });
 
   if (!kFwd && !is_ontrip) {
