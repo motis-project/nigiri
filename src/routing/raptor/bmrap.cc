@@ -90,7 +90,7 @@ routing_result bmrap(timetable const& tt,
   s_state.results_.clear();
 
   auto const is_better = [](auto const a, auto const b) {
-    return routing::is_better<SearchDir>(a, b);
+    return nigiri::is_better<SearchDir>(a, b);
   };
 
   auto const fastest_direct = get_fastest_direct(tt, q, SearchDir);
@@ -330,7 +330,7 @@ routing_result bmrap(timetable const& tt,
           s_state.results_.add(std::move(j));
         }
       } else {
-        mc_ping.take_guide();
+        mc_ping.copy_guide_labels();
       }
       sw.lap(stats.mc_ping_time_);
     }
@@ -380,7 +380,7 @@ routing_result bmrap(timetable const& tt,
         mc_pong.set_bounds(fwd_bounds, group_transfers + 1U);
         mc_pong.next_start_time();
         mc_pong.add_starts(starts_bwd(arr));
-        mc_pong.set_guide(targets);
+        mc_pong.set_guide_targets(targets);
         mc_pong.execute(arr, group_transfers, all_rounds(start_time - kDir),
                         step_results);
         utl::erase_if(step_results, [&](journey const& j) {
@@ -392,7 +392,7 @@ routing_result bmrap(timetable const& tt,
         });
 
         if constexpr (kFwd) {
-          mc_pong.take_guide();
+          mc_pong.copy_guide_labels();
           sw.lap(stats.mc_pong_time_);
 
           // ---- 6. REALIZE ----
@@ -408,12 +408,12 @@ routing_result bmrap(timetable const& tt,
             auto const max_transfers =
                 sr::max(ping_targets | sv::transform(&journey::transfers_));
             auto fwd = pareto_set<journey>{};
-            mc_ping.set_guide(ping_targets);
+            mc_ping.set_guide_targets(ping_targets);
             mc_ping.reset_arrivals();
             mc_ping.next_start_time();
             mc_ping.add_starts(starts_fwd(d));
             mc_ping.execute(d, max_transfers, all_rounds(arr + kDir), fwd);
-            mc_ping.set_guide({});
+            mc_ping.set_guide_targets({});
             reconstruct(mc_ping, q, fwd, "realize");
             for (auto& f : fwd) {
               if (!f.error_ && f.is_reconstructed_) {

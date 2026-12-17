@@ -1423,7 +1423,8 @@ TEST(bmrap, guided_realization_survives_ties) {
       auto as = routing::raptor_state{};
       check(as, "cpu");
 #if defined(NIGIRI_CUDA)
-      // the device copies of the mc ping and mc pong labels (take_guide())
+      // the device copies of the mc ping and mc pong labels
+      // (copy_guide_labels())
       auto const gtt = routing::gpu::gpu_timetable{tt};
       auto gs = routing::gpu::gpu_raptor_state{
           gtt, routing::gpu::gpu_mcraptor_limits{}};

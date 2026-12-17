@@ -113,7 +113,7 @@ struct raptor_state {
 
   std::array<destinations, 2U> dest_;
   destinations no_dest_;
-  mcraptor_state mc_;  // basic_mcraptor
+  mcraptor_state mc_;  // mcraptor
   unsigned n_locations_{};
   std::vector<delta_t> tmp_storage_;
   std::vector<delta_t> best_storage_;

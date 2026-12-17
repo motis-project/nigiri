@@ -792,7 +792,7 @@ mcraptor<SearchDir, Criteria>::split(delta_t const x) const {
 }
 
 template <direction SearchDir, typename Criteria>
-void mcraptor<SearchDir, Criteria>::take_guide() {
+void mcraptor<SearchDir, Criteria>::copy_guide_labels() {
   auto& g = state_.guide_[kDirIdx];
   for (auto const l : g.stops_) {
     g.n_[l] = 0U;
@@ -817,7 +817,7 @@ void mcraptor<SearchDir, Criteria>::take_guide() {
 }
 
 template <direction SearchDir, typename Criteria>
-void mcraptor<SearchDir, Criteria>::set_guide(
+void mcraptor<SearchDir, Criteria>::set_guide_targets(
     std::vector<journey const*> const& targets) {
   guide_targets_.clear();
   for (auto const* j : targets) {
@@ -839,14 +839,14 @@ bool mcraptor<SearchDir, Criteria>::guide_feasible(
   auto const& g = state_.guide_[kDirIdx ^ 1U];
   auto const labels =
       l < g.n_.size() && g.n_[l] != 0U
-          ? std::span<mc_guide_entry const>{g.labels_.data() + g.begin_[l],
-                                            g.n_[l]}
-          : std::span<mc_guide_entry const>{};
+          ? std::span<guide_entry const>{g.labels_.data() + g.begin_[l],
+                                         g.n_[l]}
+          : std::span<guide_entry const>{};
   return routing::guide_feasible<SearchDir, Criteria>(
       labels, guide_targets_, k, t, criteria,
-      adjusted_transfer_time(
+      dir(adjusted_transfer_time(
           transfer_time_settings_,
-          get_transfer_time(tt_, rtt_, location_idx_t{l}).count()));
+          get_transfer_time(tt_, rtt_, location_idx_t{l}).count())));
 }
 
 #define NIGIRI_MC_INSTANTIATE(C)                    \

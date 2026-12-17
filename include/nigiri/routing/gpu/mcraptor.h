@@ -20,16 +20,12 @@
 
 namespace nigiri::routing::gpu {
 
-// labels of both guide copies (take_guide(), one per direction, sharing the
-// buffer), 6 bytes each
-inline constexpr auto kMcGuideLabels = 1U << 25U;  // 32M: 192 MB
-
 struct gpu_mcraptor_limits {
   std::optional<std::uint32_t> et_tasks_{};
   std::optional<std::uint32_t> boardings_{};
   std::optional<std::uint32_t> bag_pool_blocks_{};
   std::optional<std::uint32_t> breadcrumbs_{};
-  std::uint32_t guide_labels_{kMcGuideLabels};
+  std::optional<std::uint32_t> guide_labels_{};
 };
 
 template <direction SearchDir, typename Criteria>
@@ -37,13 +33,10 @@ struct gpu_mcraptor {
   using algo_state_t = gpu_raptor_state;
   using algo_stats_t = raptor_stats;
 
-  // without lb pruning the fixed-size bags overflow, unless bounded
   static constexpr bool kUseLowerBounds = true;
   static constexpr auto const kDirIdx =
       SearchDir == direction::kForward ? 0U : 1U;
 
-  // fill_dest = false: the state's slot holds q's destinations (BM-RAPTOR:
-  // its scalar engine filled it)
   gpu_mcraptor(timetable const& tt,
                rt_timetable const* rtt,
                gpu_raptor_state& state,
@@ -64,16 +57,8 @@ struct gpu_mcraptor {
 
   void reconstruct(query const&, journey&);
 
-  // Guided searches (bmrap.cc): take_guide() copies this search's
-  // labels per stop into the state, one copy per direction; a later search of
-  // the other direction with set_guide() keeps only the labels that join one
-  // of them into one of `targets` (trips and criteria within, catchable at the
-  // stop). Empty targets, or more than the device buffer holds: not guided. A
-  // copy beyond gpu_mcraptor_limits::guide_labels_ does not guide either. The
-  // copies share that buffer: a search given targets takes its copy behind the
-  // other one (which keeps guiding), any other search from the front.
-  void take_guide();
-  void set_guide(std::vector<journey const*> const& targets);
+  void copy_guide_labels();
+  void set_guide_targets(std::vector<journey const*> const& targets);
 
   void set_bounds(bounds_view const& b, unsigned const last_k) {
     bounds_ = b.shifted(last_k);
@@ -99,10 +84,10 @@ private:
 
   mc_start start_;
   std::vector<std::pair<location_idx_t, unixtime_t>> starts_;
-  std::vector<mc_start_label> start_labels_;  // reused, see execute()
+  std::vector<mc_start_label> start_labels_;
 
   std::uint32_t n_guide_targets_{0U};
-  bool is_guided_{false};  // set_guide() got targets, see take_guide()
+
   bounds_view bounds_{};
 };
 

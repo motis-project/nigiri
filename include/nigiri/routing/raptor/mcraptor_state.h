@@ -8,6 +8,7 @@
 #include "cista/containers/bitvec.h"
 
 #include "nigiri/common/delta_t.h"
+#include "nigiri/routing/guide.h"
 #include "nigiri/routing/mc_breadcrumb.h"
 #include "nigiri/routing/mc_criteria.h"
 #include "nigiri/types.h"
@@ -143,13 +144,12 @@ struct mcraptor_state {
   bitvec route_mark_;
   bitvec rt_transport_mark_;
 
-  // guided searches: one copy per direction (take_guide()), read by the other
-  struct guide_copy {
-    std::vector<mc_guide_entry> labels_;
+  struct guide {
+    std::vector<guide_entry> labels_;
     std::vector<std::uint32_t> begin_, n_;  // per location
     std::vector<std::uint32_t> stops_;  // those with labels
   };
-  std::array<guide_copy, 2> guide_;
+  std::array<guide, 2> guide_;
 };
 
 }  // namespace nigiri::routing

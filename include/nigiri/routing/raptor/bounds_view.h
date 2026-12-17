@@ -10,11 +10,6 @@
 
 namespace nigiri::routing {
 
-template <direction Dir>
-constexpr bool is_better(auto const a, auto const b) {
-  return Dir == direction::kForward ? a < b : a > b;
-}
-
 struct bounds_view {
   template <std::size_t Vias = 0U>
   bounds_view shifted(unsigned const last_k) const {

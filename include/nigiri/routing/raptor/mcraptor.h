@@ -18,6 +18,7 @@
 #include "nigiri/routing/clasz_mask.h"
 #include "nigiri/routing/destinations.h"
 #include "nigiri/routing/filter_mask.h"
+#include "nigiri/routing/guide.h"
 #include "nigiri/routing/journey.h"
 #include "nigiri/routing/limits.h"
 #include "nigiri/routing/mc_breadcrumb.h"
@@ -86,8 +87,6 @@ mc_start_label start_label(timetable const& tt,
   return label;
 }
 
-// start_label() and, at a td start, one label per later window walking less:
-// later, but less walking can be Pareto-optimal (for_each_td_duration())
 template <direction SearchDir, typename Fn>
 void for_each_start_label(timetable const& tt,
                           rt_timetable const* rtt,
@@ -137,8 +136,6 @@ struct mcraptor {
   static constexpr auto const kDepEv =
       kFwd ? event_type::kDep : event_type::kArr;
 
-  // fill_dest = false: the state's slot holds q's destinations (BM-RAPTOR:
-  // its scalar engine filled it)
   mcraptor(timetable const&,
            rt_timetable const*,
            raptor_state&,
@@ -157,12 +154,8 @@ struct mcraptor {
       std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
       pareto_set<journey>& results);
 
-  // Guided searches (bmrap.cc), as on the GPU: take_guide() copies
-  // this search's labels, a search of the other direction with set_guide()
-  // keeps only the labels that join one of them into one of the targets
-  // (routing::guide_feasible()). No targets: not guided.
-  void take_guide();
-  void set_guide(std::vector<journey const*> const& targets);
+  void copy_guide_labels();
+  void set_guide_targets(std::vector<journey const*> const& targets);
 
   void reconstruct(query const&, journey&);
 
@@ -265,13 +258,11 @@ private:
            kNoTransferAllowed;
   }
 
-  // see set_guide()
   bool guide_feasible(std::uint32_t l,
                       unsigned k,
                       delta_t t,
                       criteria_bits_t criteria) const;
 
-  // bounded, bound_prunes() is the tighter cutoff
   std::uint16_t effective_lb(std::uint32_t const l_idx) const {
     return bounds_.data_ != nullptr || lb_.empty() ? std::uint16_t{0U}
                                                    : lb_[l_idx];
@@ -282,13 +273,12 @@ private:
     mc_value crit_;
   };
 
-  // Strict: a tie survives, so the bags keep every label that can complete to
-  // one of the results (what guided searches join against).
   bool dest_dominates(unsigned const k,
                       mc_value const& crit,
                       std::uint16_t const lb) const {
     auto const projected = mc_value{clamp(crit.arr_ + dir(lb)), crit.criteria_};
     return utl::any_of(dest_bag_, [&](dest_entry const& e) {
+      // let ties survive so they work as guide
       return e.k_ <= k && finished_dominates(e.crit_, projected) &&
              !(k <= e.k_ && finished_dominates(projected, e.crit_));
     });
@@ -333,7 +323,7 @@ private:
   mc_start start_;
   std::vector<std::uint16_t> const& lb_{dest_.lb_};
   delta_t worst_at_dest_;
-  std::vector<mc_guide_target> guide_targets_;  // see set_guide()
+  std::vector<guide_target> guide_targets_;
   std::vector<dest_entry> dest_bag_;
   delta_t cur_dep_{};
   std::vector<std::pair<location_idx_t, unixtime_t>> starts_;
