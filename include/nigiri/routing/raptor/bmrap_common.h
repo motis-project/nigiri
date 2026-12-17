@@ -105,6 +105,9 @@ struct bound_run {
   std::uint8_t max_k_;  // at most that many trips
 };
 
+// Runs: one per anchor a for all J with a = A(J) arriving latest by
+// slacked_arr(a) with at most slacked_k(a) transfers BUT fewer than the
+// previous anchor (p), otherwise A(J) = p => J is already covered by it
 template <direction SearchDir>
 std::vector<bound_run> get_bound_runs(std::vector<triple> anchors,
                                       std::uint8_t const max_k) {

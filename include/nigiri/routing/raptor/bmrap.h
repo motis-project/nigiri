@@ -10,7 +10,6 @@
 
 namespace nigiri::routing {
 
-// GPU: algo_state needs the mc buffers (gpu_mcraptor_limits)
 template <typename Criteria, typename AlgoState>
 routing_result bmrap_search(
     timetable const&,
