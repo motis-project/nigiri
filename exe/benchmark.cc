@@ -20,7 +20,9 @@
 #include "gtfsrt/gtfs-realtime.pb.h"
 
 #include "utl/erase_if.h"
+#include "utl/get_or_create.h"
 #include "utl/helpers/algorithm.h"
+#include "utl/parallel_for.h"
 #include "utl/read_file.h"
 #include "utl/verify.h"
 #include "utl/visit.h"
@@ -193,17 +195,16 @@ std::pair<rt_timetable, unixtime_t> load_rt_dump(
   return {std::move(rtt), now_t};
 }
 
-routing::check_result compare_restricted(result_set const& bm,
-                                         result_set const& ref,
-                                         direction const search_dir) {
+routing::check_result check_all(result_set const& a,
+                                result_set const& b,
+                                auto&& check) {
   auto d = routing::check_result{};
-  for (auto i = 0U; i != bm.res_.size(); ++i) {
-    auto const x = restricted_problems(
-        bm.res_[i], bm.intervals_[i], ref.res_[i], ref.intervals_[i],
-        search_dir, bm.mc_criteria_, bm.label_, ref.label_);
-    if (!x.problems_.empty()) {
-      fmt::println("query #{} {} vs {}: {} restricted mismatches", i, bm.label_,
-                   ref.label_, x.problems_.size());
+  for (auto i = std::size_t{0U}; i != a.res_.size(); ++i) {
+    auto const x = check(i);
+    if (x.mismatches_ != 0U) {
+      fmt::println("query #{} {} itv={} vs {} itv={}: {} mismatches", i,
+                   a.label_, a.intervals_[i], b.label_, b.intervals_[i],
+                   x.mismatches_);
       for (auto const& p : x.problems_) {
         fmt::println("  === MISMATCH: {} ===", p);
       }
@@ -241,7 +242,7 @@ std::uint64_t validate_legs(
   return invalid;
 }
 
-std::uint64_t compare_results(
+routing::check_result compare_results(
     timetable const& tt,
     result_set const& ref,
     result_set const& cmp,
@@ -252,82 +253,37 @@ std::uint64_t compare_results(
   auto const crits = ref.mc_criteria_.is_subset_of(cmp.mc_criteria_)
                          ? ref.mc_criteria_
                          : cmp.mc_criteria_;
-  auto mismatches = std::uint64_t{0U};
-  for (auto i = std::size_t{0U}; i != ref.res_.size(); ++i) {
-    auto const x = front_problems(
-        tt, queries[i].q_, search_dir, ref.res_[i], ref.intervals_[i],
-        cmp.res_[i], cmp.intervals_[i], crits, ref.pong_ != cmp.pong_,
-        is_in_common_interval, min_connection_count, ref.label_, cmp.label_);
-    if (x.mismatches_ != 0U) {
-      fmt::println("query #{} mismatches={}", i, x.mismatches_);
-      for (auto const& p : x.problems_) {
-        fmt::println("  {}", p);
-      }
-    }
-    mismatches += x.mismatches_;
-  }
-  return mismatches;
+  return check_all(ref, cmp, [&](std::size_t const i) {
+    return front_problems(tt, queries[i].q_, search_dir, ref.res_[i],
+                          ref.intervals_[i], cmp.res_[i], cmp.intervals_[i],
+                          crits, ref.pong_ != cmp.pong_, is_in_common_interval,
+                          min_connection_count, ref.label_, cmp.label_);
+  });
 }
 
 // the same journeys (with legs: also the same legs), optionally only within the
 // query's interval, and the same reported intervals
-std::uint64_t compare_same(
+routing::check_result compare_same(
     result_set const& a,
     result_set const& b,
     std::vector<nigiri::query_generation::start_dest_query> const& queries,
     direction const search_dir,
-    bool const with_legs,
     bool const in_query_interval) {
-  auto mismatches = std::uint64_t{0U};
-  for (auto i = std::size_t{0U}; i != a.res_.size(); ++i) {
+  return check_all(a, b, [&](std::size_t const i) {
     auto const* const q_iv =
         std::get_if<interval<unixtime_t>>(&queries[i].q_.start_time_);
     auto x = same_problems(a.res_[i], b.res_[i], search_dir,
                            in_query_interval && q_iv != nullptr
                                ? std::optional{*q_iv}
                                : std::nullopt,
-                           with_legs, a.label_, b.label_);
+                           false, a.label_, b.label_);
     if (!in_query_interval && a.intervals_[i] != b.intervals_[i]) {
       x.problems_.push_back(
           fmt::format("intervals {} vs {}", a.intervals_[i], b.intervals_[i]));
       ++x.mismatches_;
     }
-    if (x.mismatches_ != 0U) {
-      fmt::println("query #{} {} vs {}: {} mismatches", i, a.label_, b.label_,
-                   x.mismatches_);
-      for (auto const& p : x.problems_) {
-        fmt::println("  === MISMATCH: {} ===", p);
-      }
-    }
-    mismatches += x.mismatches_;
-  }
-  return mismatches;
-}
-
-std::uint64_t compare_bmrapp(
-    timetable const& tt,
-    result_set const& bm,
-    result_set const& bicrit,
-    std::vector<nigiri::query_generation::start_dest_query> const& queries,
-    direction const search_dir,
-    unsigned const min_connection_count) {
-  auto mismatches = std::uint64_t{0U};
-  for (auto i = std::size_t{0U}; i != bm.res_.size(); ++i) {
-    auto const x =
-        bmrapp_problems(tt, queries[i].q_, search_dir, bm.res_[i],
-                        bm.intervals_[i], bicrit.res_[i], bicrit.intervals_[i],
-                        min_connection_count, bm.label_, bicrit.label_);
-    if (x.mismatches_ != 0U) {
-      fmt::println("query #{} mismatches={} ({} itv={}, {} itv={})", i,
-                   x.mismatches_, bm.label_, bm.intervals_[i], bicrit.label_,
-                   bicrit.intervals_[i]);
-      for (auto const& p : x.problems_) {
-        fmt::println("  === MISMATCH: {} ===", p);
-      }
-    }
-    mismatches += x.mismatches_;
-  }
-  return mismatches;
+    return x;
+  });
 }
 
 // --warmup: each state runs one query before the measurement (serially: perf
@@ -537,7 +493,7 @@ int main(int argc, char* argv[]) {
        "am = avoided modes, ms = mode switches; bmrapp is the BM-RAPTOR "
        "profile search, which must equal a mcraptor cell with the same "
        "criteria or more (its front over bmrapp's criteria) cut down by the "
-       "restricted-set definition (compare_restricted()); every axis is a "
+       "restricted-set definition (restricted_problems()); every axis is a "
        "vector -- the run is the full cross product of algos (x engines) x "
        "modes x dirs (x threads/states within an engine) against the "
        "once-loaded timetable, one PROFILE throughput/latency line per point; "
@@ -1019,8 +975,10 @@ int main(int argc, char* argv[]) {
               auto const back_qs = page(forth, forth_qs, !is_later);
               auto const back = run_engine(
                   engine, back_qs, is_later ? "-next-prev" : "-prev-next");
-              auto const mismatches = compare_results(
-                  tt, cell, back, qs, dir, gs.min_connection_count_, true);
+              auto const mismatches =
+                  compare_results(tt, cell, back, qs, dir,
+                                  gs.min_connection_count_, true)
+                      .mismatches_;
               auto const invalid = validate_legs(tt, rtt_ptr, forth, forth_qs) +
                                    validate_legs(tt, rtt_ptr, back, back_qs);
               auto const failed = n_failed(forth) + n_failed(back);
@@ -1054,6 +1012,9 @@ int main(int argc, char* argv[]) {
       auto const is_bmrapp = [](result_set const& c) {
         return c.label_.find("-bmrapp") != std::string::npos;
       };
+      auto bwd_cache = std::vector<
+          std::map<std::tuple<bool, bool, bool, routing::start_time_t>,
+                   pareto_set<routing::journey>>>(qs.size());
       for (auto const& c : cells) {
         auto const invalid = validate_legs(tt, rtt_ptr, c, qs);
         summary.push_back(fmt::format("{:<24} legs: invalid={:<4} {}", c.label_,
@@ -1068,27 +1029,41 @@ int main(int argc, char* argv[]) {
         total += failed;
 
         if (check_backward) {
-          auto missing = std::uint64_t{0U};
-          routing::with_mc_criteria(
-              c.mc_criteria_, [&]<typename Criteria>(Criteria) {
-                auto ss = routing::search_state{};
-                auto rs = routing::raptor_state{};
-                auto const search = [&](routing::query const& bq) {
-                  return *routing::raptor_search<Criteria>(tt, rtt_ptr, ss, rs,
-                                                           bq, flip(dir))
-                              .journeys_;
-                };
-                for (auto i = 0U; i != c.res_.size(); ++i) {
+          auto missing = std::atomic<std::uint64_t>{0U};
+          routing::with_mc_criteria(c.mc_criteria_, [&]<typename Criteria>(
+                                                        Criteria) {
+            struct state {
+              routing::search_state ss_;
+              routing::raptor_state rs_;
+            };
+            utl::parallel_for_run_threadlocal<state>(
+                c.res_.size(),
+                [&](state& s, std::size_t const i) {
+                  auto const search = [&](routing::query const& bq) {
+                    auto const& m = c.mc_criteria_;
+                    return utl::get_or_create(
+                        bwd_cache[i],
+                        std::tuple{m.non_transit_, m.avoided_modes_,
+                                   m.mode_switches_, bq.start_time_},
+                        [&] {
+                          return *routing::raptor_search<Criteria>(
+                                      tt, rtt_ptr, s.ss_, s.rs_, bq, flip(dir))
+                                      .journeys_;
+                        });
+                  };
                   auto const x = backward_problems(tt, rtt_ptr, qs[i].q_,
                                                    c.res_[i], search, c.label_);
                   for (auto const& p : x.problems_) {
                     fmt::println("query #{} {}", i, p);
                   }
                   missing += x.mismatches_;
-                }
-              });
+                },
+                utl::noop_progress_update{},
+                utl::parallel_error_strategy::QUIT_EXEC,
+                std::ranges::max(threads_v));
+          });
           summary.push_back(fmt::format("{:<24} backward: missing={:<4} {}",
-                                        c.label_, missing,
+                                        c.label_, missing.load(),
                                         missing == 0U ? "PASS" : "FAIL"));
           total += missing;
         }
@@ -1096,45 +1071,44 @@ int main(int argc, char* argv[]) {
       auto const is_range = [&](result_set const& c) {
         return !is_mcraptor(c) && !is_bmrapp(c) && !c.pong_;
       };
+      auto const push = [&](result_set const& x, result_set const& y,
+                            routing::check_result const& d) {
+        summary.push_back(fmt::format(
+            "{:<24} vs {:<24} n={:<6} mismatches={:<4} {} ({} journeys "
+            "compared, {} with other legs)",
+            x.label_, y.label_, qs.size(), d.mismatches_,
+            d.mismatches_ == 0U ? "PASS" : "FAIL", d.compared_, d.other_legs_));
+        total += d.mismatches_;
+      };
       for (auto a = std::size_t{0U}; a < cells.size(); ++a) {
         for (auto b = a + 1U; b < cells.size(); ++b) {
           auto const& x = cells[a];
           auto const& y = cells[b];
-          auto const push = [&](std::uint64_t const mismatches) {
-            summary.push_back(
-                fmt::format("{:<24} vs {:<24} n={:<6} mismatches={:<4} {}",
-                            x.label_, y.label_, qs.size(), mismatches,
-                            mismatches == 0U ? "PASS" : "FAIL"));
-            total += mismatches;
-          };
           if (x.algo_ == y.algo_) {
-            push(compare_same(x, y, qs, dir, !is_mcraptor(x) && !is_bmrapp(x),
-                              false));
+            push(x, y, compare_same(x, y, qs, dir, false));
             continue;
           }
           if (x.mc_criteria_ == routing::mc_crits{} &&
               y.mc_criteria_ == routing::mc_crits{} &&
               ((is_mcraptor(x) && is_range(y)) ||
                (is_range(x) && is_mcraptor(y)))) {
-            push(compare_same(x, y, qs, dir, false, false));
+            push(x, y, compare_same(x, y, qs, dir, false));
             continue;
           }
           if (!is_bmrapp(x) && !is_bmrapp(y) &&
               ((x.pong_ && is_range(y)) || (is_range(x) && y.pong_))) {
-            push(compare_same(x, y, qs, dir, true, true));
+            push(x, y, compare_same(x, y, qs, dir, true));
           }
           auto const& bm = is_bmrapp(cells[a]) ? cells[a] : cells[b];
           auto const& ref = is_bmrapp(cells[a]) ? cells[b] : cells[a];
           if (is_bmrapp(bm) && is_mcraptor(ref) &&
               bm.mc_criteria_.is_subset_of(ref.mc_criteria_)) {
-            auto const d = compare_restricted(bm, ref, dir);
-            summary.push_back(fmt::format(
-                "{:<24} vs {:<24} n={:<6} mismatches={:<4} {} ({} journeys "
-                "compared, {} with other legs)",
-                bm.label_, ref.label_, qs.size(), d.mismatches_,
-                d.mismatches_ == 0U ? "PASS" : "FAIL", d.compared_,
-                d.other_legs_));
-            total += d.mismatches_;
+            push(bm, ref, check_all(bm, ref, [&](std::size_t const i) {
+                   return restricted_problems(bm.res_[i], bm.intervals_[i],
+                                              ref.res_[i], ref.intervals_[i],
+                                              dir, bm.mc_criteria_, bm.label_,
+                                              ref.label_);
+                 }));
             continue;
           }
           auto const& ca = cells[a].mc_criteria_;
@@ -1158,22 +1132,16 @@ int main(int argc, char* argv[]) {
             auto const bm_is_a = ra && (!rb || ca != routing::mc_crits{});
             auto const& bm = bm_is_a ? cells[a] : cells[b];
             auto const& other = bm_is_a ? cells[b] : cells[a];
-            auto const mismatches = compare_bmrapp(tt, bm, other, qs, dir,
-                                                   gs.min_connection_count_);
-            summary.push_back(
-                fmt::format("{:<24} vs {:<24} n={:<6} mismatches={:<4} {}",
-                            bm.label_, other.label_, qs.size(), mismatches,
-                            mismatches == 0U ? "PASS" : "FAIL"));
-            total += mismatches;
+            push(bm, other, check_all(bm, other, [&](std::size_t const i) {
+                   return bmrapp_problems(
+                       tt, qs[i].q_, dir, bm.res_[i], bm.intervals_[i],
+                       other.res_[i], other.intervals_[i],
+                       gs.min_connection_count_, bm.label_, other.label_);
+                 }));
             continue;
           }
-          auto const mismatches = compare_results(
-              tt, cells[a], cells[b], qs, dir, gs.min_connection_count_);
-          summary.push_back(
-              fmt::format("{:<24} vs {:<24} n={:<6} mismatches={:<4} {}",
-                          cells[a].label_, cells[b].label_, qs.size(),
-                          mismatches, mismatches == 0U ? "PASS" : "FAIL"));
-          total += mismatches;
+          push(x, y,
+               compare_results(tt, x, y, qs, dir, gs.min_connection_count_));
         }
       }
     }

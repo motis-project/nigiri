@@ -13,6 +13,7 @@
 #include "nigiri/routing/interval_estimate.h"
 #include "nigiri/routing/mc_criteria.h"
 #include "nigiri/routing/raptor/bmrap_common.h"
+#include "nigiri/routing/transfers.h"
 #include "nigiri/rt/frun.h"
 #include "nigiri/rt/rt_timetable.h"
 #include "nigiri/timetable.h"
@@ -132,15 +133,11 @@ std::vector<std::string> leg_problems(timetable const& tt,
             rule_walk = true;
             return;
           }
-          auto const fps = tt.locations_.footpaths_out_[q.prf_idx_][l.from_];
-          auto const it = utl::find_if(
-              fps, [&](footpath const& x) { return x.target() == l.to_; });
-          auto const need =
-              it == end(fps)
-                  ? fp.duration()
-                  : duration_t{adjusted_transfer_time(q.transfer_time_settings_,
-                                                      it->duration().count())};
-          if (it == end(fps) || l.arr_time_ - l.dep_time_ < need) {
+          auto const need = get_footpath_duration(
+              tt, rtt, q.prf_idx_, q.transfer_time_settings_,
+              direction::kForward, l.dep_time_, l.from_, l.to_);
+          if (!need.has_value() ||
+              l.arr_time_ - l.dep_time_ < need->duration_) {
             fail("footpath {} {} -> {} not in the timetable or too short", i,
                  tt.locations_.ids_[l.from_].view(),
                  tt.locations_.ids_[l.to_].view());
@@ -503,31 +500,35 @@ check_result backward_problems(
     return {};
   }
   auto d = check_result{};
-  auto bwd_q = q.flip();
-  auto done = std::vector<unixtime_t>{};
+  auto far_ends = interval<unixtime_t>{};
   for (auto const& j : js) {
-    if (!has_ride(j) || utl::find(done, j.dest_time_) != end(done)) {
+    if (has_ride(j)) {
+      far_ends.extend(j.dest_time_);
+    }
+  }
+  if (far_ends.empty()) {
+    return d;
+  }
+  auto bwd_q = q.flip();
+  bwd_q.start_time_ = far_ends;
+  bwd_q.min_connection_count_ = 0U;
+  bwd_q.keep_last_ontrip_ = true;
+  auto const bwd = search_backward(bwd_q);
+  for (auto const& x : js) {
+    if (!has_ride(x)) {
       continue;
     }
-    done.push_back(j.dest_time_);
-    bwd_q.start_time_ = j.dest_time_;
-    auto const bwd = search_backward(bwd_q);
-    for (auto const& x : js) {
-      if (x.dest_time_ != j.dest_time_ || !has_ride(x)) {
-        continue;
-      }
-      ++d.compared_;
-      if (utl::none_of(bwd, [&](journey const& b) {
-            return b.departure_time() >= x.departure_time() &&
-                   b.arrival_time() <= x.arrival_time() &&
-                   b.transfers_ <= x.transfers_ &&
-                   b.non_transit_minutes_ <= x.non_transit_minutes_ &&
-                   b.uses_avoided_mode_ <= x.uses_avoided_mode_ &&
-                   b.mode_switches_ <= x.mode_switches_;
-          })) {
-        d.problems_.push_back(
-            fmt::format("{}: not found backward: {}", label, x));
-      }
+    ++d.compared_;
+    if (utl::none_of(bwd, [&](journey const& b) {
+          return b.departure_time() >= x.departure_time() &&
+                 b.arrival_time() <= x.arrival_time() &&
+                 b.transfers_ <= x.transfers_ &&
+                 b.non_transit_minutes_ <= x.non_transit_minutes_ &&
+                 b.uses_avoided_mode_ <= x.uses_avoided_mode_ &&
+                 b.mode_switches_ <= x.mode_switches_;
+        })) {
+      d.problems_.push_back(
+          fmt::format("{}: not found backward: {}", label, x));
     }
   }
   d.mismatches_ = d.problems_.size();

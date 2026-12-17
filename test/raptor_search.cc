@@ -135,13 +135,18 @@ range_result expect_superset(timetable const& tt,
                              range_result const& raptor,
                              mc_crits const crits,
                              std::string_view const config) {
-  auto mc = run_search<routing::raptor_state, Criteria>(tt, rtt, q, search_dir);
-  expect_legs_match_criteria(tt, rtt, mc.journeys_, q, crits, config);
+  auto keep_q = q;
+  keep_q.keep_last_ontrip_ = true;
+  auto mc =
+      run_search<routing::raptor_state, Criteria>(tt, rtt, keep_q, search_dir);
   expect_no_problems(routing::front_problems(
                          tt, q, search_dir, raptor.journeys_, raptor.interval_,
                          mc.journeys_, mc.interval_, {}, false, false,
                          q.min_connection_count_, "raptor", "mcraptor"),
                      config);
+  utl::erase_if(mc.journeys_,
+                [](routing::journey const& j) { return !j.is_reconstructed_; });
+  expect_legs_match_criteria(tt, rtt, mc.journeys_, q, crits, config);
 
   // From a fixed time t: exactly the range search (complete in the criteria)
   // over the start times a journey from t within the travel time limit can
