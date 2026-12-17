@@ -32,6 +32,7 @@
 namespace nigiri::routing {
 
 using clk = std::chrono::steady_clock;
+using namespace gpu;
 
 struct stopwatch {
   void lap(clk::duration& acc) {
@@ -66,7 +67,6 @@ routing_result bmrap(timetable const& tt,
                      AlgoState& r_state,
                      query q,
                      std::optional<std::chrono::seconds> const timeout) {
-  using namespace gpu;
   constexpr auto const kFwd = (SearchDir == direction::kForward);
   constexpr auto const kDir = duration_t{kFwd ? 1 : -1};
   constexpr auto const kGpu = std::is_same_v<AlgoState, gpu_raptor_state>;
@@ -566,18 +566,16 @@ NIGIRI_BMRAPP_INSTANTIATE(non_transit_avoided_modes_mode_switches_criteria,
                           raptor_state)
 
 #if defined(NIGIRI_CUDA)
-NIGIRI_BMRAPP_INSTANTIATE(mc_criteria<>, gpu::gpu_raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(non_transit_criteria, gpu::gpu_raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(avoided_modes_criteria, gpu::gpu_raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(mode_switches_criteria, gpu::gpu_raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(non_transit_avoided_modes_criteria,
-                          gpu::gpu_raptor_state)
-NIGIRI_BMRAPP_INSTANTIATE(non_transit_mode_switches_criteria,
-                          gpu::gpu_raptor_state)
+NIGIRI_BMRAPP_INSTANTIATE(mc_criteria<>, gpu_raptor_state)
+NIGIRI_BMRAPP_INSTANTIATE(non_transit_criteria, gpu_raptor_state)
+NIGIRI_BMRAPP_INSTANTIATE(avoided_modes_criteria, gpu_raptor_state)
+NIGIRI_BMRAPP_INSTANTIATE(mode_switches_criteria, gpu_raptor_state)
+NIGIRI_BMRAPP_INSTANTIATE(non_transit_avoided_modes_criteria, gpu_raptor_state)
+NIGIRI_BMRAPP_INSTANTIATE(non_transit_mode_switches_criteria, gpu_raptor_state)
 NIGIRI_BMRAPP_INSTANTIATE(avoided_modes_mode_switches_criteria,
-                          gpu::gpu_raptor_state)
+                          gpu_raptor_state)
 NIGIRI_BMRAPP_INSTANTIATE(non_transit_avoided_modes_mode_switches_criteria,
-                          gpu::gpu_raptor_state)
+                          gpu_raptor_state)
 #endif
 
 #undef NIGIRI_BMRAPP_INSTANTIATE
