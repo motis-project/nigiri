@@ -92,6 +92,7 @@ target_link_libraries(
   nigiri
   PUBLIC
   cista
+  ctx
   geo
   utl
   fmt
