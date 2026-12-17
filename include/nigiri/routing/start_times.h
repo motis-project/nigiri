@@ -39,6 +39,14 @@ void get_starts(
     profile_idx_t,
     transfer_time_settings const&);
 
+void get_starts(direction,
+                timetable const&,
+                rt_timetable const*,
+                start_time_t const&,
+                query const&,
+                std::vector<start>&,
+                bool add_ontrip = false);
+
 void expand_td_offsets(timetable const&, rt_timetable const*, query&);
 
 std::vector<offset> collect_destinations(

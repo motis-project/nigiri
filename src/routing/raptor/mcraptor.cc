@@ -157,11 +157,12 @@ bool basic_mcraptor<SearchDir, Criteria>::merge_round(std::uint32_t const l,
 }
 
 template <direction SearchDir, typename Criteria>
-void basic_mcraptor<SearchDir, Criteria>::add_start(location_idx_t const l,
-                                                    unixtime_t const t,
-                                                    via_offset_t) {
-  starts_.emplace_back(l, t);
-  state_.station_mark_.set(to_idx(l), true);
+void basic_mcraptor<SearchDir, Criteria>::add_starts(
+    std::span<start const> const starts) {
+  for (auto const& s : starts) {
+    starts_.emplace_back(s.stop_, s.time_at_stop_);
+    state_.station_mark_.set(to_idx(s.stop_), true);
+  }
 }
 
 template <direction SearchDir, typename Criteria>

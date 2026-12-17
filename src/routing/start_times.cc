@@ -391,6 +391,18 @@ void get_starts(
   }
 }
 
+void get_starts(direction const search_dir,
+                timetable const& tt,
+                rt_timetable const* rtt,
+                start_time_t const& start_time,
+                query const& q,
+                std::vector<start>& starts,
+                bool const add_ontrip) {
+  get_starts(search_dir, tt, rtt, start_time, q.start_, q.td_start_,
+             q.via_stops_, q.max_start_offset_, q.start_match_mode_, starts,
+             add_ontrip, q.prf_idx_, q.transfer_time_settings_);
+}
+
 void expand_td_offsets(timetable const& tt, rt_timetable const* rtt, query& q) {
   auto const virt_rtt = rt_virts(rtt, q.prf_idx_);
   auto const add = [&](hash_map<location_idx_t, std::vector<td_offset>>& td) {

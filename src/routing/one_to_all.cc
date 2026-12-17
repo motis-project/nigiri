@@ -33,14 +33,19 @@ void run_raptor(raptor<SearchDir, Rt, kVias, search_mode::kOneToAll>&& algo,
                 query const& q) {
   auto results = pareto_set<journey>{};
   algo.next_start_time();
+  auto starts = std::vector<start>{};
   for (auto const& s : q.start_) {
     auto const t = SearchDir == direction::kForward ? start_time + s.duration()
                                                     : start_time - s.duration();
     trace("init: time_at_stop={} at {}\n", t, location_idx_t{s.target()});
     nigiri::routing::for_each_meta(
         tt, rt_virts(rtt, q.prf_idx_), q.start_match_mode_, s.target(),
-        [&](nigiri::location_idx_t const l) { algo.add_start(l, t); });
+        [&](nigiri::location_idx_t const l) {
+          starts.push_back(
+              {.time_at_start_ = start_time, .time_at_stop_ = t, .stop_ = l});
+        });
   }
+  algo.add_starts(starts);
 
   auto worst = std::array<unixtime_t, kMaxTransfers + 2U>{};
   worst.fill(worst_time_at_dest);

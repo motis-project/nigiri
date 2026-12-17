@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "nigiri/routing/clasz_mask.h"
@@ -53,7 +54,7 @@ struct gpu_mcraptor {
 
   void reset_arrivals();
   void next_start_time();
-  void add_start(location_idx_t, unixtime_t, via_offset_t = 0U);
+  void add_starts(std::span<start const>);
 
   void execute(
       unixtime_t start_time,
@@ -74,7 +75,9 @@ struct gpu_mcraptor {
   void take_guide();
   void set_guide(std::vector<journey const*> const& targets);
 
-  bounds_view bounds_{};
+  void set_bounds(bounds_view const& b, unsigned const last_k) {
+    bounds_ = b.shifted(last_k);
+  }
 
 private:
   date::sys_days base() const {
@@ -100,6 +103,7 @@ private:
 
   std::uint32_t n_guide_targets_{0U};
   bool is_guided_{false};  // set_guide() got targets, see take_guide()
+  bounds_view bounds_{};
 };
 
 }  // namespace nigiri::routing::gpu

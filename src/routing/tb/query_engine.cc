@@ -211,37 +211,38 @@ void query_engine<UseLowerBounds>::seg_transfers(queue_idx_t const q,
 }
 
 template <bool UseLowerBounds>
-void query_engine<UseLowerBounds>::add_start(location_idx_t const l,
-                                             unixtime_t const t,
-                                             via_offset_t) {
-  auto const [day, mam] = tt_.day_idx_mam(t);
-  for (auto const r : tt_.location_routes_[l]) {
-    // iterate stop sequence of route, skip last stop
-    auto const stop_seq = tt_.route_location_seq_[r];
-    for (auto i = stop_idx_t{0U}; i < stop_seq.size() - 1; ++i) {
-      auto const stp = stop{stop_seq[i]};
-      if (!stp.in_allowed() || stp.location_idx() != l) {
-        continue;
-      }
+void query_engine<UseLowerBounds>::add_starts(
+    std::span<start const> const starts) {
+  for (auto const& s : starts) {
+    auto const [day, mam] = tt_.day_idx_mam(s.time_at_stop_);
+    for (auto const r : tt_.location_routes_[s.stop_]) {
+      // iterate stop sequence of route, skip last stop
+      auto const stop_seq = tt_.route_location_seq_[r];
+      for (auto i = stop_idx_t{0U}; i < stop_seq.size() - 1; ++i) {
+        auto const stp = stop{stop_seq[i]};
+        if (!stp.in_allowed() || stp.location_idx() != s.stop_) {
+          continue;
+        }
 
-      auto const et = get_earliest_transport<direction::kForward>(
-          tt_, tt_, 0U, r, i, day, mam, stp.location_idx(),
-          [](day_idx_t, std::int16_t) { return false; });
-      if (!et.is_valid()) {
-        continue;
-      }
+        auto const et = get_earliest_transport<direction::kForward>(
+            tt_, tt_, 0U, r, i, day, mam, stp.location_idx(),
+            [](day_idx_t, std::int16_t) { return false; });
+        if (!et.is_valid()) {
+          continue;
+        }
 
-      auto const query_day_offset = to_idx(et.day_) - to_idx(base_);
-      if (query_day_offset < 0 || query_day_offset >= kTBMaxDayOffset) {
-        continue;
-      }
+        auto const query_day_offset = to_idx(et.day_) - to_idx(base_);
+        if (query_day_offset < 0 || query_day_offset >= kTBMaxDayOffset) {
+          continue;
+        }
 
-      auto const transport_first_segment =
-          state_.tbd_.transport_first_segment_[et.t_idx_];
-      state_.q_n_.initial_enqueue(
-          state_.tbd_, transport_first_segment, transport_first_segment + i, r,
-          et.t_idx_, static_cast<query_day_offset_t>(query_day_offset), et.day_,
-          stats_.max_pareto_set_size_);
+        auto const transport_first_segment =
+            state_.tbd_.transport_first_segment_[et.t_idx_];
+        state_.q_n_.initial_enqueue(
+            state_.tbd_, transport_first_segment, transport_first_segment + i,
+            r, et.t_idx_, static_cast<query_day_offset_t>(query_day_offset),
+            et.day_, stats_.max_pareto_set_size_);
+      }
     }
   }
 }

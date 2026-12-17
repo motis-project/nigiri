@@ -2,6 +2,7 @@
 
 #include <array>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "nigiri/common/delta_t.h"
@@ -14,6 +15,7 @@
 #include "nigiri/routing/raptor/bounds_view.h"
 #include "nigiri/routing/raptor/raptor_stats.h"
 #include "nigiri/routing/raptor/reconstruct.h"
+#include "nigiri/routing/start_times.h"
 #include "nigiri/routing/transfer_time_settings.h"
 #include "nigiri/rt/rt_timetable.h"
 #include "nigiri/special_stations.h"
@@ -93,7 +95,7 @@ struct gpu_raptor {
   // as raptor::set_bounds_producer()
   void produce_bounds() { produce_bounds_ = true; }
 
-  void add_start(location_idx_t, unixtime_t, via_offset_t = 0U);
+  void add_starts(std::span<start const>);
 
   void execute(
       unixtime_t start_time,
@@ -112,7 +114,9 @@ struct gpu_raptor {
   // tau_arr^->(v, i) matrix (as raptor::enable_slacked_dest_pruning())
   void prune_with_slack() { prune_with_slack_ = true; }
 
-  bounds_view bounds_{};
+  void set_bounds(bounds_view const& b, unsigned const last_k) {
+    bounds_ = b.shifted(last_k);
+  }
 
 private:
   date::sys_days base() const {
@@ -139,6 +143,7 @@ private:
   // BM-RAPTOR (see the setters above)
   std::uint8_t start_round_{0U};
   bool prune_with_slack_{false};
+  bounds_view bounds_{};
 };
 
 }  // namespace nigiri::routing::gpu

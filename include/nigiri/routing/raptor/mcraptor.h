@@ -28,6 +28,7 @@
 #include "nigiri/routing/raptor/mcraptor_state.h"
 #include "nigiri/routing/raptor/raptor_state.h"
 #include "nigiri/routing/raptor/raptor_stats.h"
+#include "nigiri/routing/start_times.h"
 #include "nigiri/routing/transfer_time_settings.h"
 #include "nigiri/routing/transfers.h"
 #include "nigiri/rt/rt_timetable.h"
@@ -148,7 +149,7 @@ struct basic_mcraptor {
 
   void reset_arrivals();
   void next_start_time();
-  void add_start(location_idx_t, unixtime_t, via_offset_t = 0U);
+  void add_starts(std::span<start const>);
 
   void execute(
       unixtime_t start_time,
@@ -165,7 +166,9 @@ struct basic_mcraptor {
 
   void reconstruct(query const&, journey&);
 
-  bounds_view bounds_{};
+  void set_bounds(bounds_view const& b, unsigned const last_k) {
+    bounds_ = b.shifted(last_k);
+  }
 
 private:
   static bool is_better(auto a, auto b) { return kFwd ? a < b : a > b; }
@@ -342,6 +345,7 @@ private:
   filter_mask_t required_filters_;
   transfer_time_settings transfer_time_settings_;
   profile_idx_t prf_idx_;
+  bounds_view bounds_{};
   std::vector<route_label> route_bag_;
   std::vector<typename state_t::label> fp_labels_;
   std::vector<mc_breadcrumb> chain_;

@@ -161,16 +161,10 @@ routing_result pong(timetable const& tt,
     trace_pong("START_TIME={}", start_time);
 
     starts.clear();
-    get_starts(SearchDir, tt, rtt, start_time, q.start_, q.td_start_,
-               q.via_stops_, q.max_start_offset_, q.start_match_mode_, starts,
-               false, q.prf_idx_, q.transfer_time_settings_);
+    get_starts(SearchDir, tt, rtt, start_time, q, starts);
     ping.reset_arrivals();
     ping.next_start_time();
-    for (auto const& s : starts) {
-      trace_pong("--- PING START: {} at time_at_start={} time_at_stop={}",
-                 loc{tt, s.stop_}, s.time_at_start_, s.time_at_stop_);
-      ping.add_start(s.stop_, s.time_at_stop_, s.v_);
-    }
+    ping.add_starts(starts);
     auto worst_time_at_dest = std::array<unixtime_t, kMaxTransfers + 2U>{};
     worst_time_at_dest.fill(
         start_time +
@@ -215,16 +209,9 @@ routing_result pong(timetable const& tt,
     pong.reset_arrivals();
     auto const run_pong = [&](auto& po, journey& ping_j) {
       starts.clear();
-      get_starts(flip(SearchDir), tt, rtt, ping_j.dest_time_, q.start_,
-                 q.td_start_, q.via_stops_, q.max_start_offset_,
-                 q.start_match_mode_, starts, false, q.prf_idx_,
-                 q.transfer_time_settings_);
+      get_starts(flip(SearchDir), tt, rtt, ping_j.dest_time_, q, starts);
       po.next_start_time();
-      for (auto const& s : starts) {
-        trace_pong("---- PONG START: {} at time_at_start={} time_at_stop={}",
-                   loc{tt, s.stop_}, s.time_at_start_, s.time_at_stop_);
-        po.add_start(s.stop_, s.time_at_stop_, s.v_);
-      }
+      po.add_starts(starts);
       auto pong_worst_time_at_dest =
           std::array<unixtime_t, kMaxTransfers + 2U>{};
       pong_worst_time_at_dest.fill(ping_j.start_time_);
@@ -279,7 +266,7 @@ routing_result pong(timetable const& tt,
       }
 
       if constexpr (kPruneWithPingBounds) {
-        pong.bounds_ = ping_bounds.shifted<Vias>(ping_j.transfers_ + 1U);
+        pong.set_bounds(ping_bounds, ping_j.transfers_ + 1U);
       }
       run_pong(pong, ping_j);
     }

@@ -288,10 +288,8 @@ private:
   void add_start_labels(start_time_t const& start_interval,
                         bool const add_ontrip) {
     state_.starts_.reserve(500'000);
-    get_starts(SearchDir, tt_, rtt_, start_interval, q_.start_, q_.td_start_,
-               q_.via_stops_, q_.max_start_offset_, q_.start_match_mode_,
-               state_.starts_, add_ontrip, q_.prf_idx_,
-               q_.transfer_time_settings_);
+    get_starts(SearchDir, tt_, rtt_, start_interval, q_, state_.starts_,
+               add_ontrip);
     std::sort(
         begin(state_.starts_), end(state_.starts_),
         [&](start const& a, start const& b) { return kFwd ? b < a : a < b; });
@@ -322,11 +320,7 @@ private:
 
           algo_.next_start_time();
           auto const start_time = from_it->time_at_start_;
-          for (auto const& s : it_range{from_it, to_it}) {
-            trace("init: time_at_start={}, time_at_stop={} at {}\n",
-                  s.time_at_start_, s.time_at_stop_, loc{tt_, s.stop_});
-            algo_.add_start(s.stop_, s.time_at_stop_, s.v_);
-          }
+          algo_.add_starts(std::span<start const>{from_it, to_it});
           trace("RUN ALGO\n");
 
           /*

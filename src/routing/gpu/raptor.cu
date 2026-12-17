@@ -388,9 +388,6 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
     r.produce_bounds_ = produce_bounds_;
   }
 
-  // staggered runs (as raptor::execute()): round k in slot k + start_round_
-  auto const end_k = max_transfers + 2U + start_round_;
-
   // === ROUTING KERNELS ===
   auto d_worst_time_at_dest = cuda::std::array<delta_t, kMaxTransfers + 2U>{};
   for (auto k = 0U; k != d_worst_time_at_dest.size(); ++k) {
@@ -403,7 +400,10 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   }
   launch(init_arrivals_kernel<SearchDir, WithBounds>, s.stream_, r,
          d_worst_time_at_dest);
-  for (auto k = start_round_ + 1U; k != end_k; ++k) {
+
+  auto const end_k = max_transfers + 2U + start_round_;
+  for (auto k = start_round_ + 1U;  // write to k + start_round_ for BMRAP
+       k != end_k; ++k) {
     launch(reuse_previous_arrivals_kernel<SearchDir, WithBounds>, s.stream_, r,
            k);
     launch(mark_routes_kernel<SearchDir, WithBounds>, s.stream_, r, k);
@@ -610,10 +610,11 @@ void gpu_raptor<SearchDir, WithBounds>::reconstruct(query const& q,
 }
 
 template <direction SearchDir, bool WithBounds>
-void gpu_raptor<SearchDir, WithBounds>::add_start(location_idx_t const l,
-                                                  unixtime_t const t,
-                                                  via_offset_t) {
-  starts_.emplace_back(l, t);
+void gpu_raptor<SearchDir, WithBounds>::add_starts(
+    std::span<start const> const starts) {
+  for (auto const& s : starts) {
+    starts_.emplace_back(s.stop_, s.time_at_stop_);
+  }
 }
 
 template class gpu_raptor<direction::kForward, false>;

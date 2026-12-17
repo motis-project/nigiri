@@ -20,6 +20,7 @@
 #include "nigiri/routing/raptor/raptor_stats.h"
 #include "nigiri/routing/raptor/reconstruct.h"
 #include "nigiri/routing/search_location.h"
+#include "nigiri/routing/start_times.h"
 #include "nigiri/routing/transfer_time_settings.h"
 #include "nigiri/routing/transfers.h"
 #include "nigiri/rt/rt_timetable.h"
@@ -200,6 +201,10 @@ struct raptor {
   // valid tau_arr^->(v, i)
   void prune_with_slack() { prune_with_slack_ = true; }
 
+  void set_bounds(bounds_view const& b, unsigned const last_k) {
+    bounds_ = b.shifted<Vias>(last_k);
+  }
+
   void reset_arrivals() {
     utl::fill(time_at_dest_, kInvalid);
     round_times_.reset(kInvalidArray);
@@ -219,18 +224,12 @@ struct raptor {
     }
   }
 
-  void add_start(location_idx_t const l,
-                 unixtime_t const t,
-                 via_offset_t const v = 0U) {
-    trace_upd(
-        "adding start [fwd={}] {}: {}, v={} [current: best={}, round={} => "
-        "best={}]\n",
-        kFwd, loc{tt_, l}, t, v, to_unix(best_[to_idx(l)][v]),
-        to_unix(round_times_[start_round_][to_idx(l)][v]),
-        get_best(t, to_unix(best_[to_idx(l)][v])));
-    round_times_[start_round_][to_idx(l)][v] =
-        get_best(to_delta(t), round_times_[start_round_][to_idx(l)][v]);
-    state_.station_mark_.set(to_idx(l), true);
+  void add_starts(std::span<start const> const starts) {
+    for (auto const& s : starts) {
+      auto& t = round_times_[start_round_][to_idx(s.stop_)][s.v_];
+      t = get_best(to_delta(s.time_at_stop_), t);
+      state_.station_mark_.set(to_idx(s.stop_), true);
+    }
   }
 
   void execute(
@@ -368,8 +367,6 @@ struct raptor {
   delta_t to_delta(unixtime_t const t) const {
     return unix_to_delta(base(), t);
   }
-
-  bounds_view bounds_{};
 
 private:
   date::sys_days base() const {
@@ -1429,6 +1426,7 @@ private:
   std::array<delta_t, kMaxTransfers + 2> time_at_dest_;
   day_idx_t base_;
   raptor_stats stats_;
+  bounds_view bounds_{};
   bool produce_bounds_{false};
   profile_idx_t prf_idx_{0U};
   clasz_mask_t allowed_claszes_;
