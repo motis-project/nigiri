@@ -231,11 +231,17 @@ check_result same_problems(pareto_set<journey> const& a,
 check_result window_problems(query const& q,
                              direction const search_dir,
                              pareto_set<journey> const& js,
+                             interval<unixtime_t> const reported,
                              std::string_view const label) {
   auto d = check_result{};
   auto const* const iv = std::get_if<interval<unixtime_t>>(&q.start_time_);
   if (iv == nullptr) {
     return d;
+  }
+  if ((!q.extend_interval_earlier_ && reported.from_ < iv->from_) ||
+      (!q.extend_interval_later_ && reported.to_ > iv->to_)) {
+    d.problems_.push_back(fmt::format("{}: reported interval {} beyond {}",
+                                      label, reported, *iv));
   }
   for (auto const& j : js) {
     if (!j.is_reconstructed_) {

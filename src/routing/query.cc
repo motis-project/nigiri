@@ -60,7 +60,8 @@ void sanitize_via_stops(timetable const& tt, query& q) {
 
 bool query::is_aligned(direction const search_dir) const {
   return std::holds_alternative<unixtime_t>(start_time_) ||
-         ((search_dir == direction::kBackward) != extend_interval_later_);
+         (search_dir == direction::kForward ? extend_interval_later_
+                                            : extend_interval_earlier_);
 }
 
 query query::flip() const {

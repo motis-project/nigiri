@@ -230,6 +230,21 @@ std::uint64_t validate_legs(
       .mismatches_;
 }
 
+std::uint64_t outside_window(
+    result_set const& cell,
+    std::vector<nigiri::query_generation::start_dest_query> const& queries,
+    direction const search_dir) {
+  return check_all(cell, cell,
+                   [&](std::size_t const i) {
+                     return cell.latencies_[i] < 0.0
+                                ? routing::check_result{}
+                                : window_problems(
+                                      queries[i].q_, search_dir, cell.res_[i],
+                                      cell.intervals_[i], cell.label_);
+                   })
+      .mismatches_;
+}
+
 // the same journeys (with legs: also the same legs), optionally only within the
 // query's interval, and the same reported intervals
 routing::check_result compare_same(
@@ -942,7 +957,8 @@ int main(int argc, char* argv[]) {
                         false, cell.label_, inward.label_);
                   }).mismatches_;
               auto const invalid =
-                  validate_legs(tt, rtt_ptr, inward, inward_qs);
+                  validate_legs(tt, rtt_ptr, inward, inward_qs) +
+                  outside_window(inward, inward_qs, dir);
               auto const failed = n_failed(inward);
               summary.push_back(fmt::format(
                   "{:<24} vs {:<24} n={:<6} mismatches={:<4} invalid={:<4} "
@@ -985,13 +1001,11 @@ int main(int argc, char* argv[]) {
                                       invalid == 0U ? "PASS" : "FAIL"));
         total += invalid;
 
-        auto const outside = check_all(c, c, [&](std::size_t const i) {
-          return window_problems(qs[i].q_, dir, c.res_[i], c.label_);
-        });
-        summary.push_back(fmt::format(
-            "{:<24} window: outside={:<4} {}", c.label_, outside.mismatches_,
-            outside.mismatches_ == 0U ? "PASS" : "FAIL"));
-        total += outside.mismatches_;
+        auto const outside = outside_window(c, qs, dir);
+        summary.push_back(fmt::format("{:<24} window: outside={:<4} {}",
+                                      c.label_, outside,
+                                      outside == 0U ? "PASS" : "FAIL"));
+        total += outside;
 
         auto const failed = n_failed(c);
         summary.push_back(fmt::format("{:<24} queries: failed={:<4} {}",

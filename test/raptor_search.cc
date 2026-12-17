@@ -81,13 +81,18 @@ void expect_no_problems(routing::check_result const& d,
       << config << ": " << fmt::format("{}", fmt::join(d.problems_, "; "));
 }
 
-void expect_legs_match_criteria(timetable const& tt,
-                                rt_timetable const* rtt,
-                                pareto_set<routing::journey> const& js,
-                                routing::query const& q,
-                                mc_crits const c,
-                                std::string_view const config) {
-  expect_no_problems(routing::legs_problems(tt, rtt, q, js, c), config);
+void expect_valid(timetable const& tt,
+                  rt_timetable const* rtt,
+                  routing::query const& q,
+                  direction const search_dir,
+                  range_result const& r,
+                  mc_crits const c,
+                  std::string_view const config) {
+  expect_no_problems(routing::legs_problems(tt, rtt, q, r.journeys_, c),
+                     config);
+  expect_no_problems(
+      routing::window_problems(q, search_dir, r.journeys_, r.interval_, config),
+      config);
 }
 
 void expect_same(range_result const& a,
@@ -122,20 +127,44 @@ void expect_found_backward(timetable const& tt,
 }
 
 template <typename Search>
-void expect_inward(routing::query const& q,
+void expect_inward(timetable const& tt,
+                   rt_timetable const* rtt,
+                   routing::query const& q,
                    direction const search_dir,
                    range_result const& r,
+                   mc_crits const c,
                    Search&& search,
                    std::string_view const config) {
   if (!std::holds_alternative<interval<unixtime_t>>(q.start_time_)) {
     return;
   }
-  auto const inward = search(routing::inward_query(q, r.interval_, search_dir));
+  auto const iq = routing::inward_query(q, r.interval_, search_dir);
+  auto const inward = search(iq);
+  expect_valid(tt, rtt, iq, search_dir, inward, c,
+               fmt::format("{} inward", config));
   expect_no_problems(
       routing::same_problems(r.journeys_, inward.journeys_, search_dir,
                              r.interval_.intersect(inward.interval_), false,
                              config, "inward"),
       fmt::format("{} inward", config));
+}
+
+template <typename Criteria>
+void expect_ontrip(timetable const& tt,
+                   rt_timetable const* rtt,
+                   routing::query const& q,
+                   direction const search_dir,
+                   pareto_set<routing::journey> const& js,
+                   std::string_view const config) {
+  expect_no_problems(routing::ontrip_problems(
+                         tt, q, search_dir, js,
+                         [&](routing::query const& range_q) {
+                           return run_search<routing::raptor_state, Criteria>(
+                                      tt, rtt, range_q, search_dir)
+                               .journeys_;
+                         },
+                         config),
+                     fmt::format("{} from a fixed time vs range", config));
 }
 
 mc_crits crits_of(unsigned const bits) {
@@ -169,20 +198,12 @@ range_result expect_superset(timetable const& tt,
   fronts[bits] = mc;
   utl::erase_if(mc.journeys_,
                 [](routing::journey const& j) { return !j.is_reconstructed_; });
-  expect_legs_match_criteria(tt, rtt, mc.journeys_, q, crits_of(bits), config);
+  expect_valid(tt, rtt, q, search_dir, mc, crits_of(bits), config);
 
-  expect_no_problems(
-      routing::ontrip_problems(
-          tt, q, search_dir, mc.journeys_,
-          [&](routing::query const& range_q) {
-            return run_search<routing::raptor_state, Criteria>(tt, rtt, range_q,
-                                                               search_dir)
-                .journeys_;
-          },
-          "mcraptor"),
-      fmt::format("mcraptor from a fixed time vs range ({})", config));
+  expect_ontrip<Criteria>(tt, rtt, q, search_dir, mc.journeys_,
+                          fmt::format("mcraptor ({})", config));
   expect_inward(
-      q, search_dir, mc,
+      tt, rtt, q, search_dir, mc, crits_of(bits),
       [&](routing::query const& iq) {
         return run_search<routing::raptor_state, Criteria>(tt, rtt, iq,
                                                            search_dir);
@@ -214,8 +235,8 @@ range_result expect_bmrap(timetable const& tt,
                           mc_crits const crits,
                           std::string_view const config) {
   auto bm = run_bmrap<Criteria, routing::raptor_state>(tt, rtt, q, search_dir);
-  expect_legs_match_criteria(tt, rtt, bm.journeys_, q, crits,
-                             fmt::format("bmrap {}", config));
+  expect_valid(tt, rtt, q, search_dir, bm, crits,
+               fmt::format("bmrap {}", config));
   expect_no_problems(
       routing::bmrapp_problems(tt, q, search_dir, bm.journeys_, bm.interval_,
                                bicrit.journeys_, bicrit.interval_,
@@ -226,7 +247,7 @@ range_result expect_bmrap(timetable const& tt,
                          search_dir, crits, "bmrap", "mcraptor"),
                      config);
   expect_inward(
-      q, search_dir, bm,
+      tt, rtt, q, search_dir, bm, crits,
       [&](routing::query const& iq) {
         return run_bmrap<Criteria, routing::raptor_state>(tt, rtt, iq,
                                                           search_dir);
@@ -261,13 +282,14 @@ static range_result search_range(timetable const& tt,
                                  direction const search_dir,
                                  bool const mc_same_legs) {
   auto raptor = run_search<routing::raptor_state>(tt, rtt, q, search_dir);
-  expect_legs_match_criteria(tt, rtt, raptor.journeys_, q, {}, "raptor");
+  expect_valid(tt, rtt, q, search_dir, raptor, {}, "raptor");
   expect_inward(
-      q, search_dir, raptor,
+      tt, rtt, q, search_dir, raptor, {},
       [&](routing::query const& iq) {
         return run_search<routing::raptor_state>(tt, rtt, iq, search_dir);
       },
       "raptor");
+  expect_ontrip<void>(tt, rtt, q, search_dir, raptor.journeys_, "raptor");
   auto const mc = routing::mcraptor_supported(q, rtt);
 
 #if defined(NIGIRI_CUDA)
@@ -276,8 +298,7 @@ static range_result search_range(timetable const& tt,
   if (gpu_tt.has_value()) {
     auto const gpu_results = run_search<routing::gpu::gpu_raptor_state>(
         tt, rtt, q, search_dir, *gpu_tt);
-    expect_legs_match_criteria(tt, rtt, gpu_results.journeys_, q, {},
-                               "gpu raptor");
+    expect_valid(tt, rtt, q, search_dir, gpu_results, {}, "gpu raptor");
     expect_same(raptor, gpu_results, search_dir, true, "raptor", "gpu raptor");
 
     if (mc) {
@@ -287,8 +308,7 @@ static range_result search_range(timetable const& tt,
               routing::gpu::gpu_mcraptor_limits{});
       expect_same(raptor, gpu_plain, search_dir, false, "raptor",
                   "gpu mcraptor");
-      expect_legs_match_criteria(tt, rtt, gpu_plain.journeys_, q, {},
-                                 "gpu mcraptor");
+      expect_valid(tt, rtt, q, search_dir, gpu_plain, {}, "gpu mcraptor");
     }
   }
 #else
@@ -316,7 +336,7 @@ static range_result search_range(timetable const& tt,
     } else {
       expect_same(raptor, mc_plain, search_dir, false, "raptor", "mcraptor");
     }
-    expect_legs_match_criteria(tt, rtt, mc_plain.journeys_, q, {}, "mcraptor");
+    expect_valid(tt, rtt, q, search_dir, mc_plain, {}, "mcraptor");
     auto const bm_plain = expect_bmrap<routing::mc_criteria<>>(
         tt, rtt, q, search_dir, raptor, mc_plain, {}, "arrival only");
     expect_found_backward<routing::mc_criteria<>>(tt, rtt, q, search_dir,
@@ -346,6 +366,11 @@ static range_result search_range(timetable const& tt,
                                fmt::format("{} vs bmrap subset {}", name, k));
           }
         }
+        expect_no_problems(routing::bmrapp_problems(
+                               tt, q, search_dir, bm.journeys_, bm.interval_,
+                               bm_plain.journeys_, bm_plain.interval_,
+                               q.min_connection_count_, "bmrap", "bmrap plain"),
+                           fmt::format("{} vs bmrap plain", name));
         bms[i] = bm;
         expect_found_backward<Criteria>(tt, rtt, q, search_dir, cpu.journeys_,
                                         name);
@@ -364,8 +389,8 @@ static range_result search_range(timetable const& tt,
             expect_same(cpu, gpu, search_dir, false,
                         fmt::format("mcraptor {}", name),
                         fmt::format("gpu mcraptor {}", name));
-            expect_legs_match_criteria(tt, rtt, gpu.journeys_, q, c,
-                                       fmt::format("gpu {}", name));
+            expect_valid(tt, rtt, q, search_dir, gpu, c,
+                         fmt::format("gpu {}", name));
           }
           auto const gpu_bm =
               run_bmrap<Criteria, routing::gpu::gpu_raptor_state>(
@@ -375,6 +400,8 @@ static range_result search_range(timetable const& tt,
           expect_same(bm, gpu_bm, search_dir, false,
                       fmt::format("bmrap {}", name),
                       fmt::format("gpu bmrap {}", name));
+          expect_valid(tt, rtt, q, search_dir, gpu_bm, c,
+                       fmt::format("gpu bmrap {}", name));
         }
 #endif
       });
@@ -486,7 +513,7 @@ static range_result pong_range(timetable const& tt,
   auto const r =
       routing::pong_search(tt, rtt, search_state, algo_state, q, search_dir);
   auto results = range_result{*r.journeys_, r.interval_};
-  expect_legs_match_criteria(tt, rtt, results.journeys_, q, {}, "pong");
+  expect_valid(tt, rtt, q, search_dir, results, {}, "pong");
 
 #if defined(NIGIRI_CUDA)
   if (auto const gpu_tt = make_gpu_tt(tt, rtt, q); gpu_tt.has_value()) {
@@ -495,8 +522,7 @@ static range_result pong_range(timetable const& tt,
     auto const g = routing::pong_search(tt, rtt, gpu_search_state, gpu_state, q,
                                         search_dir);
     auto const gpu_results = range_result{*g.journeys_, g.interval_};
-    expect_legs_match_criteria(tt, rtt, gpu_results.journeys_, q, {},
-                               "gpu pong");
+    expect_valid(tt, rtt, q, search_dir, gpu_results, {}, "gpu pong");
     expect_same(results, gpu_results, search_dir, true, "pong", "gpu pong");
   }
 #endif
@@ -517,20 +543,20 @@ pareto_set<routing::journey> raptor_search(timetable const& tt,
                                            direction const search_dir,
                                            bool const mc_same_legs) {
   auto results = search_range(tt, rtt, q, search_dir, mc_same_legs).journeys_;
-  if (std::holds_alternative<interval<unixtime_t>>(q.start_time_)) {
+  if (std::holds_alternative<interval<unixtime_t>>(q.start_time_) &&
+      q.is_aligned(search_dir)) {
     auto const pong = pong_range(tt, rtt, q, search_dir);
     expect_inward(
-        q, search_dir, pong,
+        tt, rtt, q, search_dir, pong, {},
         [&](routing::query const& iq) {
-          return pong_range(tt, rtt, iq, search_dir);
+          return run_search<routing::raptor_state>(tt, rtt, iq, search_dir);
         },
         "pong");
     auto const iv = std::get<interval<unixtime_t>>(q.start_time_);
-    expect_no_problems(
-        routing::window_problems(q, search_dir, results, "raptor"), "raptor");
-    expect_no_problems(
-        routing::window_problems(q, search_dir, pong.journeys_, "pong"),
-        "pong");
+    if (routing::mcraptor_supported(q, rtt)) {
+      expect_found_backward<routing::mc_criteria<>>(tt, rtt, q, search_dir,
+                                                    pong.journeys_, "pong");
+    }
     expect_no_problems(
         routing::same_problems(results, pong.journeys_, search_dir, iv, true,
                                "raptor", "pong"),

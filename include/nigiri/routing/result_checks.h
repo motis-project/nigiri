@@ -55,6 +55,7 @@ check_result same_problems(pareto_set<journey> const& a,
 check_result window_problems(query const&,
                              direction,
                              pareto_set<journey> const&,
+                             interval<unixtime_t>,
                              std::string_view label);
 
 check_result front_problems(timetable const&,
