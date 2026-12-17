@@ -74,7 +74,6 @@ jobs:
             --threads 8 \
             --gpu_states 2 \
             $MC_LIMITS \
-            --warmup false \
             -n 25
 
       - name: Validate Germany (bmrapp, CPU + GPU)
@@ -86,7 +85,6 @@ jobs:
             --gpu_states 2 \
             --paging true \
             --rt_dump "$HOME"/ci-data/eu/dump_rt \
-            --warmup false \
             -n 25
 
       - name: Validate Germany (all criteria, opposed, CPU + GPU)
@@ -98,7 +96,6 @@ jobs:
             --threads 8 \
             --gpu_states 2 \
             $MC_LIMITS \
-            --warmup false \
             -n 10
 
       - name: Validate Germany (all criteria sets, CPU + GPU)
@@ -119,7 +116,6 @@ jobs:
             --threads 8 \
             --gpu_states 2 \
             $MC_LIMITS \
-            --warmup false \
             -n 5
 
       - name: Validate Germany (settings, CPU + GPU)
@@ -134,7 +130,6 @@ jobs:
             --threads 8 \
             --gpu_states 2 \
             $MC_LIMITS \
-            --warmup false \
             -n 5
 
       - name: CUDA Compute Sanitize
@@ -150,7 +145,6 @@ jobs:
               --dirs fwd bwd \
               --gpu_states 1 \
               $MC_LIMITS \
-              --warmup false \
               -n 2
           done
 
@@ -160,7 +154,6 @@ jobs:
             --algo range pong mcraptor \
             --modes s2s c2c s2c c2s \
             --dirs fwd bwd \
-            --warmup false \
             -n 25
 
       - name: Validate Germany (vias=1, CPU)
@@ -170,7 +163,6 @@ jobs:
             --modes s2s c2c \
             --dirs fwd bwd \
             --vias 1 \
-            --warmup false \
             -n 10
 
       - name: Validate Germany (vias=2, CPU)
@@ -180,7 +172,6 @@ jobs:
             --modes s2s c2c \
             --dirs fwd bwd \
             --vias 2 \
-            --warmup false \
             -n 10
 
       - name: Save build

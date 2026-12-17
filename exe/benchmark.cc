@@ -288,7 +288,7 @@ routing::check_result compare_same(
 
 // --warmup: each state runs one query before the measurement (serially: perf
 // only, a correctness check can skip it)
-auto warmup = true;
+auto warmup = false;
 
 // one worker thread per state, pulling queries from a shared counter
 template <typename WorkerState, typename SearchFn>
