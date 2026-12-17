@@ -87,7 +87,7 @@ std::vector<std::string> leg_problems(timetable const& tt,
           fr.stop_range_ = ree.stop_range_;
           auto const first = fr[0];
           auto const last =
-              fr[static_cast<stop_idx_t>(fr.stop_range_.size() - 1U)];
+              fr[static_cast<stop_idx_t>(fr.stop_range_.size() - 1)];
           if (tt.base(first.get_location_idx()) != l.from_ ||
               tt.base(last.get_location_idx()) != l.to_ ||
               first.time(event_type::kDep) != l.dep_time_ ||
