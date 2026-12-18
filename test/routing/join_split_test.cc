@@ -205,7 +205,7 @@ TEST(join_split, complex) {
               .delays_ = {{.seq_ = 1,
                            .ev_type_ = event_type::kDep,
                            .delay_minutes_ = 5U}}}},
-        date::sys_days{2025_y / June / 12});
+        date::sys_days{2025_y / June / 12} + 20h);
 
     rt::gtfsrt_update_msg(tt, rtt, source_idx_t{0}, "tag", msg1);
 
