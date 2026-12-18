@@ -367,11 +367,11 @@ using dirs_t = std::initializer_list<direction>;
 // pong, so a journey of both must have the same criteria, and BMRAPP finds
 // one of mcraptor's if there are any.
 template <typename Criteria>
-void expect_bmrapp(query const& q,
-                   direction const dir,
-                   rt_timetable const* rtt,
-                   std::vector<std::string> const& expected,
-                   std::string_view const tag) {
+void expect_bmrap(query const& q,
+                  direction const dir,
+                  rt_timetable const* rtt,
+                  std::vector<std::string> const& expected,
+                  std::string_view const tag) {
   auto const check = [&](pareto_set<journey> const& js,
                          std::string_view const engine) {
     auto const key = [](std::string const& row) {
@@ -393,7 +393,7 @@ void expect_bmrapp(query const& q,
   auto ss = search_state{};
   auto as = raptor_state{};
   check(*bmrap_search<Criteria>(test_tt(), rtt, ss, as, q, dir).journeys_,
-        "bmrapp");
+        "bmrap");
 #if defined(NIGIRI_CUDA)
   if (rtt != nullptr) {
     const_cast<rt_timetable&>(*rtt).gpu_rtt_.ptr_ =
@@ -402,7 +402,7 @@ void expect_bmrapp(query const& q,
   auto const gtt = gpu::gpu_timetable{test_tt()};
   auto gs = gpu::gpu_raptor_state{gtt, gpu::gpu_mcraptor_limits{}};
   check(*bmrap_search<Criteria>(test_tt(), rtt, ss, gs, q, dir).journeys_,
-        "gpu bmrapp");
+        "gpu bmrap");
 #endif
 }
 
@@ -421,7 +421,7 @@ void expect_rows(scenario const& s,
                                                     s.make(dir), dir);
     EXPECT_EQ(expected, rows(*r.journeys_)) << tag;
 
-    expect_bmrapp<Criteria>(s.make(dir), dir, rtt, expected, tag);
+    expect_bmrap<Criteria>(s.make(dir), dir, rtt, expected, tag);
   }
 }
 
@@ -437,7 +437,7 @@ void expect_engines(scenario const& s,
     EXPECT_EQ(expected,
               rows(test::raptor_search(test_tt(), rtt, s.make(dir), dir)))
         << tag;
-    expect_bmrapp<mc_criteria<>>(s.make(dir), dir, rtt, expected, tag);
+    expect_bmrap<mc_criteria<>>(s.make(dir), dir, rtt, expected, tag);
   }
 }
 
@@ -882,8 +882,8 @@ TEST(td_offset_engines, fixed_departure_time) {
             rows(*routing::raptor_search<non_transit_criteria>(
                       test_tt(), nullptr, ss, state, q, direction::kForward)
                       .journeys_));
-  expect_bmrapp<non_transit_criteria>(q, direction::kForward, nullptr,
-                                      {"09:50 11:00 t0 c5 f0 s0"}, "fixed");
+  expect_bmrap<non_transit_criteria>(q, direction::kForward, nullptr,
+                                     {"09:50 11:00 t0 c5 f0 s0"}, "fixed");
 }
 
 // Fixed start time 09:30, the walk to O1 opens at 09:40 for 5 minutes: the
@@ -905,8 +905,8 @@ TEST(td_offset_engines, fixed_departure_waits_for_the_start_walk) {
             rows(*routing::raptor_search<non_transit_criteria>(
                       test_tt(), nullptr, ss, state, q, direction::kForward)
                       .journeys_));
-  expect_bmrapp<non_transit_criteria>(q, direction::kForward, nullptr,
-                                      {"09:30 10:30 t0 c5 f0 s0"}, "fixed");
+  expect_bmrap<non_transit_criteria>(q, direction::kForward, nullptr,
+                                     {"09:30 10:30 t0 c5 f0 s0"}, "fixed");
 }
 
 // mirrored: the 11:00 trip arrives at 12:00, 5 minute walk, arrive by 12:10
@@ -927,6 +927,6 @@ TEST(td_offset_engines, fixed_arrival_time) {
             rows(*routing::raptor_search<non_transit_criteria>(
                       test_tt(), nullptr, ss, state, q, direction::kBackward)
                       .journeys_));
-  expect_bmrapp<non_transit_criteria>(q, direction::kBackward, nullptr,
-                                      {"11:00 12:10 t0 c5 f0 s0"}, "fixed");
+  expect_bmrap<non_transit_criteria>(q, direction::kBackward, nullptr,
+                                     {"11:00 12:10 t0 c5 f0 s0"}, "fixed");
 }

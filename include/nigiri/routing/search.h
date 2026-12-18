@@ -16,6 +16,7 @@
 #include "nigiri/routing/limits.h"
 #include "nigiri/routing/pareto_set.h"
 #include "nigiri/routing/query.h"
+#include "nigiri/routing/raptor/bmrap_common.h"
 #include "nigiri/routing/raptor/debug.h"
 #include "nigiri/routing/start_times.h"
 #include "nigiri/rt/rt_timetable.h"
@@ -67,6 +68,7 @@ struct routing_result {
   interval<unixtime_t> interval_;
   search_stats search_stats_;
   std::map<std::string, std::uint64_t> algo_stats_;
+  std::vector<triple> anchors_{};
 };
 
 template <direction SearchDir, typename Algo>
@@ -219,17 +221,11 @@ struct search {
       ++stats_.interval_extensions_;
     }
 
-    auto const keep_last_ontrip = [&](journey const& j) {
-      return q_.keep_last_ontrip_ && is_pretrip() &&
-             !search_interval_.contains(j.start_time_);
-    };
-
     if (is_pretrip()) {
       utl::erase_if(state_.results_, [&](journey const& j) {
-        return !keep_last_ontrip(j) &&
-               (!search_interval_.contains(j.start_time_) ||
-                j.travel_time() >= fastest_direct_ ||
-                j.travel_time() > q_.max_travel_time_);
+        return !search_interval_.contains(j.start_time_) ||
+               j.travel_time() >= fastest_direct_ ||
+               j.travel_time() > q_.max_travel_time_;
       });
 
       enrich_with_slow_direct<SearchDir>(tt_, rtt_, q_, search_interval_,
@@ -238,9 +234,8 @@ struct search {
       utl::sort(state_.results_, result_order);
     }
 
-    utl::erase_if(state_.results_, [&](auto&& j) {
-      return !j.is_reconstructed_ && !keep_last_ontrip(j);
-    });
+    utl::erase_if(state_.results_,
+                  [&](auto&& j) { return !j.is_reconstructed_; });
 
     stats_.execute_time_ =
         std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -252,9 +247,7 @@ struct search {
   }
 
 private:
-  bool is_ontrip() const {
-    return holds_alternative<unixtime_t>(q_.start_time_);
-  }
+  bool is_ontrip() const { return q_.is_ontrip(); }
 
   bool is_pretrip() const { return !is_ontrip(); }
 
@@ -268,8 +261,7 @@ private:
   }
   unsigned n_results_in_interval() const {
     auto count = utl::count_if(state_.results_, [&](journey const& j) {
-      return (!holds_alternative<interval<unixtime_t>>(q_.start_time_) ||
-              search_interval_.contains(j.start_time_)) &&
+      return (q_.is_ontrip() || search_interval_.contains(j.start_time_)) &&
              !is_dominated_without_mc_criteria(j);
     });
     return static_cast<unsigned>(count);

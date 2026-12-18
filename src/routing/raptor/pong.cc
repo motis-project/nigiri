@@ -141,8 +141,10 @@ routing_result pong(timetable const& tt,
     return false;
   };
   while ((is_better(start_time, end_time) ||
-          get_result_count(true) + get_result_count(false) <
-              2 * q.min_connection_count_) &&
+          (q.strict_min_connection_count_
+               ? get_result_count(false) < q.min_connection_count_
+               : get_result_count(true) + get_result_count(false) <
+                     2 * q.min_connection_count_)) &&
          tt.external_interval().contains(start_time) &&
          is_better(start_time, lookahead_end) && !is_timeout_reached()) {
     // ---- 1. PING ----

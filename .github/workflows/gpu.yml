@@ -58,16 +58,16 @@ jobs:
         run: |
           ./build/cuda/nigiri-benchmark -p tt.bin \
             --algo \
-              range \
-              bmrapp \
-              bmrapp+nt \
-              bmrapp+am \
-              bmrapp+ms \
-              bmrapp+nt+am \
-              bmrapp+nt+ms \
-              bmrapp+am+ms \
-              bmrapp+nt+am+ms \
-              mcraptor+nt+am+ms@gpu \
+              range:bc \
+              bmrap:mc \
+              bmrap:mc+nt \
+              bmrap:mc+am \
+              bmrap:mc+ms \
+              bmrap:mc+nt+am \
+              bmrap:mc+nt+ms \
+              bmrap:mc+am+ms \
+              bmrap:mc+nt+am+ms \
+              range:mc+nt+am+ms@gpu \
             --modes s2s c2c \
             --dirs fwd bwd \
             --interval_size 0 \
@@ -76,25 +76,31 @@ jobs:
             $MC_LIMITS \
             -n 25
 
-      - name: Validate Germany (bmrapp, CPU + GPU)
+      - name: Validate Germany (bmrap, CPU + GPU)
         run: |
           ./build/cuda/nigiri-benchmark -p tt.bin \
             --algo \
-              pong \
-              bmrapp+nt+am+ms \
+              range:bc \
+              pong:bc \
+              bmrap:mc+nt+am+ms \
+              range:mc+nt+am+ms@gpu \
             --modes s2s c2c \
             --dirs fwd bwd \
             --gpu_states 2 \
-            --paging true \
+            $MC_LIMITS \
+            --paging_validation true \
             --rt_dump "$HOME"/ci-data/eu/dump_rt \
+            --rt_config "$HOME"/ci-data/eu/config_europe.yml \
+            --rt_now 2026-07-24T14:17 \
             -n 25
 
       - name: Validate Germany (all criteria, opposed, CPU + GPU)
         run: |
           ./build/cuda/nigiri-benchmark -p tt.bin \
             --algo \
-              bmrapp+nt+am+ms \
-              mcraptor+nt+am+ms \
+              range:bc \
+              bmrap:mc+nt+am+ms \
+              range:mc+nt+am+ms \
             --modes s2s c2c \
             --dirs fwd-opp bwd-opp \
             --threads 8 \
@@ -106,15 +112,15 @@ jobs:
         run: |
           ./build/cuda/nigiri-benchmark -p tt.bin \
             --algo \
-              bmrapp \
-              bmrapp+nt \
-              bmrapp+am \
-              bmrapp+ms \
-              bmrapp+nt+am \
-              bmrapp+nt+ms \
-              bmrapp+am+ms \
-              bmrapp+nt+am+ms \
-              mcraptor+nt+am+ms@gpu \
+              bmrap:mc \
+              bmrap:mc+nt \
+              bmrap:mc+am \
+              bmrap:mc+ms \
+              bmrap:mc+nt+am \
+              bmrap:mc+nt+ms \
+              bmrap:mc+am+ms \
+              bmrap:mc+nt+am+ms \
+              range:mc+nt+am+ms@gpu \
             --modes s2s c2c \
             --dirs fwd bwd \
             --threads 8 \
@@ -127,10 +133,10 @@ jobs:
           # disallow trains: high speed | long distance | night
           ./build/cuda/nigiri-benchmark -p tt.bin \
             --algo \
-              range \
-              pong \
-              bmrapp+nt+am+ms \
-              mcraptor+nt+am+ms@gpu \
+              range:bc \
+              pong:bc \
+              bmrap:mc+nt+am+ms \
+              range:mc+nt+am+ms@gpu \
             --modes s2s c2c \
             --dirs fwd bwd \
             --allowed_claszes 65513 \
@@ -148,8 +154,8 @@ jobs:
               --error-exitcode 1 \
               ./build/cuda/nigiri-benchmark -p tt.bin \
               --algo \
-                range@gpu \
-                bmrapp+nt+am+ms@gpu \
+                range:bc@gpu \
+                bmrap:mc+nt+am+ms@gpu \
               --modes c2c \
               --dirs fwd bwd \
               --gpu_states 1 \
@@ -161,9 +167,9 @@ jobs:
         run: |
           ./build/cuda/nigiri-benchmark -p tt.bin \
             --algo \
-              range \
-              pong \
-              mcraptor \
+              range:bc \
+              pong:bc \
+              range:mc \
             --modes s2s c2c s2c c2s \
             --dirs fwd bwd \
             -n 25
@@ -172,8 +178,8 @@ jobs:
         run: |
           ./build/cuda/nigiri-benchmark -p tt.bin \
             --algo \
-              range@cpu \
-              pong@cpu \
+              range:bc@cpu \
+              pong:bc@cpu \
             --modes s2s c2c \
             --dirs fwd bwd \
             --vias 1 \
@@ -183,8 +189,8 @@ jobs:
         run: |
           ./build/cuda/nigiri-benchmark -p tt.bin \
             --algo \
-              range@cpu \
-              pong@cpu \
+              range:bc@cpu \
+              pong:bc@cpu \
             --modes s2s c2c \
             --dirs fwd bwd \
             --vias 2 \

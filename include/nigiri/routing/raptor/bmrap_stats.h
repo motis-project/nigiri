@@ -18,23 +18,23 @@ struct bmrap_stats {
   std::map<std::string, std::uint64_t> to_map() const {
     auto const mc = mc_ping_ + mc_pong_;
     auto m = std::map<std::string, std::uint64_t>{
-        {"bmrapp_steps", steps_},
-        {"bmrapp_anchor_recomputes", anchor_recomputes_},
-        {"bmrapp_anchors", anchors_},
-        {"bmrapp_aligned", is_aligned_ ? 1U : 0U},
-        {"bmrapp_exit", exit_},
-        {"bmrapp_mc_pong_skipped", mc_pong_skipped_},
-        {"bmrapp_mc_labels", mc.n_earliest_arrival_updated_by_route_ +
-                                 mc.n_earliest_arrival_updated_by_footpath_},
-        {"bmrapp_ms_setup", to_ms(setup_time_)},
-        {"bmrapp_ms_range", to_ms(range_time_)},
-        {"bmrapp_ms_ping", to_ms(ping_time_)},
-        {"bmrapp_ms_pong", to_ms(pong_time_)},
-        {"bmrapp_ms_fwd_bounds", to_ms(fwd_bounds_time_)},
-        {"bmrapp_ms_slacked_pong", to_ms(slacked_pong_time_)},
-        {"bmrapp_ms_mc_ping", to_ms(mc_ping_time_)},
-        {"bmrapp_ms_mc_pong", to_ms(mc_pong_time_)},
-        {"bmrapp_ms_realize", to_ms(realize_time_)}};
+        {"bmrap_steps", steps_},
+        {"bmrap_anchor_recomputes", anchor_recomputes_},
+        {"bmrap_anchors", anchors_},
+        {"bmrap_aligned", is_aligned_ ? 1U : 0U},
+        {"bmrap_exit", exit_},
+        {"bmrap_mc_pong_skipped", mc_pong_skipped_},
+        {"bmrap_mc_labels", mc.n_earliest_arrival_updated_by_route_ +
+                                mc.n_earliest_arrival_updated_by_footpath_},
+        {"bmrap_ms_setup", to_ms(setup_time_)},
+        {"bmrap_ms_range", to_ms(range_time_)},
+        {"bmrap_ms_ping", to_ms(ping_time_)},
+        {"bmrap_ms_pong", to_ms(pong_time_)},
+        {"bmrap_ms_fwd_bounds", to_ms(fwd_bounds_time_)},
+        {"bmrap_ms_slacked_pong", to_ms(slacked_pong_time_)},
+        {"bmrap_ms_mc_ping", to_ms(mc_ping_time_)},
+        {"bmrap_ms_mc_pong", to_ms(mc_pong_time_)},
+        {"bmrap_ms_realize", to_ms(realize_time_)}};
     auto const add = [&](std::string const& prefix, raptor_stats const& r) {
       for (auto const& [k, v] : r.to_map()) {
         m[prefix + k] = v;

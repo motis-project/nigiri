@@ -162,9 +162,8 @@ std::optional<journey::leg> find_start_footpath(timetable const& tt,
   auto const is_better_or_eq = [](auto a, auto b) {
     return kFwd ? a <= b : a >= b;
   };
-  auto const is_ontrip = holds_alternative<unixtime_t>(q.start_time_);
   auto const start_matches = [&](delta_t const a, delta_t const b) {
-    return is_ontrip ? is_better_or_eq(a, b) : a == b;
+    return q.is_ontrip() ? is_better_or_eq(a, b) : a == b;
   };
 
   auto const leg_start_location =
@@ -271,9 +270,8 @@ void reconstruct_journey_with_vias(timetable const& tt,
                                   stop_idx_t const stop_idx) {
     return search_location(q.prf_idx_, fr[stop_idx]);
   };
-  auto const is_ontrip = holds_alternative<unixtime_t>(q.start_time_);
   auto const start_matches = [&](delta_t const a, delta_t const b) {
-    return is_ontrip ? is_better_or_eq(a, b) : a == b;
+    return q.is_ontrip() ? is_better_or_eq(a, b) : a == b;
   };
 
   auto const round_times = raptor_state.get_round_times<Vias>();

@@ -175,7 +175,7 @@ struct run_result {
 // BMRAPP on the CPU scalar engine; the state type selects the scalar engine
 // (see bmrap_algo_for), so the GPU variant below runs the same assertions.
 template <typename Criteria>
-run_result bmrapp(fixture const& f, routing::query q, direction const dir) {
+run_result bmrap(fixture const& f, routing::query q, direction const dir) {
   auto ss = routing::search_state{};
   auto as = routing::raptor_state{};
   auto const r = routing::bmrap_search<Criteria>(f.tt_, nullptr, ss, as,
@@ -267,7 +267,7 @@ template <typename Criteria>
 void expect_restricted_subset_of_mcraptor(direction const dir) {
   auto const f = fixture{};
   auto const q = f.make_query(dir);
-  auto const restricted = bmrapp<Criteria>(f, q, dir).js_;
+  auto const restricted = bmrap<Criteria>(f, q, dir).js_;
   ASSERT_FALSE(restricted.empty());
   expect_subset(reference<routing::raptor_state, Criteria>(f, q, dir).js_,
                 restricted, name(dir));
@@ -316,7 +316,7 @@ template <typename Criteria>
 void expect_bmrap_equals_restricted_mcraptor(direction const dir) {
   auto const f = fixture{};
   auto const q = f.make_query(dir);
-  auto const bm = bmrapp<Criteria>(f, q, dir).js_;
+  auto const bm = bmrap<Criteria>(f, q, dir).js_;
   ASSERT_FALSE(bm.empty());
   EXPECT_EQ(restricted_reference<Criteria>(f, q, dir), bm) << name(dir);
 }
@@ -358,7 +358,7 @@ TEST(bmrap, contains_bicriteria_journeys) {
   auto const f = fixture{};
   for (auto const dir : kDirs) {
     auto const q = f.make_query(dir);
-    expect_contains_prefix(bmrapp<routing::mc_criteria<>>(f, q, dir).js_,
+    expect_contains_prefix(bmrap<routing::mc_criteria<>>(f, q, dir).js_,
                            reference<routing::raptor_state>(f, q, dir).js_,
                            name(dir), dir);
   }
@@ -369,10 +369,10 @@ TEST(bmrap, contains_bicriteria_journeys) {
 // if a dimension's dominance folds the wrong way.
 TEST(bmrap, more_dimensions_never_lose_journeys) {
   auto const f = fixture{};
-  auto const walk = bmrapp<routing::non_transit_criteria>(f, f.make_query(),
-                                                          direction::kForward)
+  auto const walk = bmrap<routing::non_transit_criteria>(f, f.make_query(),
+                                                         direction::kForward)
                         .js_;
-  auto const walk_clasz = bmrapp<routing::non_transit_mode_switches_criteria>(
+  auto const walk_clasz = bmrap<routing::non_transit_mode_switches_criteria>(
                               f, f.make_query(), direction::kForward)
                               .js_;
   ASSERT_FALSE(walk.empty());
@@ -402,9 +402,9 @@ TEST(bmrap, backward_matches_forward) {
   };
 
   auto const fwd =
-      box(bmrapp<routing::mc_criteria<>>(f, qf, direction::kForward).js_);
+      box(bmrap<routing::mc_criteria<>>(f, qf, direction::kForward).js_);
   auto const bwd =
-      box(bmrapp<routing::mc_criteria<>>(f, qb, direction::kBackward).js_);
+      box(bmrap<routing::mc_criteria<>>(f, qb, direction::kBackward).js_);
 
   ASSERT_FALSE(fwd.empty()) << "the shared box is empty - test says nothing";
   EXPECT_EQ(fwd, bwd);
@@ -494,7 +494,7 @@ std::vector<tuple_t> in_window(std::vector<tuple_t> const& js,
 // outside the requested window are not what was asked for, and on a paging
 // request they are the ones already shown.
 void expect_stays_inside(fixture const& f, extend_case const& c) {
-  auto const r = bmrapp<routing::mc_criteria<>>(f, extend_query(f, c), c.dir_);
+  auto const r = bmrap<routing::mc_criteria<>>(f, extend_query(f, c), c.dir_);
   if (!c.earlier_) {
     EXPECT_GE(r.scanned_.from_, c.win_.from_)
         << c.name_ << ": extended earlier although the query forbids it";
@@ -510,7 +510,7 @@ void expect_stays_inside(fixture const& f, extend_case const& c) {
 // there would be.
 void expect_grows_on_allowed_side(fixture const& f, extend_case const& c) {
   auto const q = extend_query(f, c);
-  auto const r = bmrapp<routing::mc_criteria<>>(f, q, c.dir_);
+  auto const r = bmrap<routing::mc_criteria<>>(f, q, c.dir_);
   auto const ref = reference<routing::raptor_state>(f, q, c.dir_);
   EXPECT_GE(ref.js_.size(), q.min_connection_count_)
       << c.name_
@@ -555,8 +555,7 @@ TEST(bmrap, extends_against_the_search_direction) {
 TEST(bmrap, opposed_extension_is_a_superset_of_pong) {
   auto const f = fixture{};
   for (auto const& c : opposed_cases()) {
-    auto const r =
-        bmrapp<routing::mc_criteria<>>(f, extend_query(f, c), c.dir_);
+    auto const r = bmrap<routing::mc_criteria<>>(f, extend_query(f, c), c.dir_);
     ASSERT_FALSE(r.js_.empty()) << c.name_ << ": no result to compare";
 
     // the window the fallback settled on, requested the normal way round: the
@@ -592,7 +591,7 @@ std::vector<extend_case> all_extend_cases() {
 template <typename Criteria>
 void expect_extension_equals_restricted_mcraptor(fixture const& f,
                                                  extend_case const& c) {
-  auto const r = bmrapp<Criteria>(f, extend_query(f, c), c.dir_);
+  auto const r = bmrap<Criteria>(f, extend_query(f, c), c.dir_);
   ASSERT_FALSE(r.js_.empty()) << c.name_ << ": nothing to compare";
 
   auto q = f.make_query(c.dir_);
@@ -611,8 +610,8 @@ void expect_aligned_matches_opposed(fixture const& f, direction const dir) {
   };
   auto const a = of_dir(aligned_cases());
   auto const o = of_dir(opposed_cases());
-  auto const ra = bmrapp<Criteria>(f, extend_query(f, a), dir);
-  auto const ro = bmrapp<Criteria>(f, extend_query(f, o), dir);
+  auto const ra = bmrap<Criteria>(f, extend_query(f, a), dir);
+  auto const ro = bmrap<Criteria>(f, extend_query(f, o), dir);
 
   auto const common =
       interval<unixtime_t>{std::max(ra.scanned_.from_, ro.scanned_.from_),
@@ -686,7 +685,7 @@ TEST(bmrap, paging_back_over_a_gap_returns_the_page) {
     q.extend_interval_later_ = later;
     q.min_connection_count_ = 3U;
     q.max_travel_time_ = 3h;
-    return bmrapp<routing::mc_criteria<>>(f, q, dir);
+    return bmrap<routing::mc_criteria<>>(f, q, dir);
   };
   auto const before = [](interval<unixtime_t> const& s) {
     return interval<unixtime_t>{s.from_ - 30min, s.from_};
@@ -729,7 +728,7 @@ TEST(bmrap, finds_departures_beyond_fastest_direct) {
   auto const pong = pong_reference(f, q, direction::kForward);
   ASSERT_FALSE(pong.js_.empty()) << "the fixture cannot support this case";
   EXPECT_EQ(pong.js_,
-            bmrapp<routing::mc_criteria<>>(f, q, direction::kForward).js_);
+            bmrap<routing::mc_criteria<>>(f, q, direction::kForward).js_);
 }
 
 // The restriction references J_A(J): the anchors the search from J's departure
@@ -760,7 +759,7 @@ TEST(bmrap, restriction_uses_anchors_up_to_a_of_j) {
 }
 
 // A(J) on a tie in arrival is the anchor with the fewest trips - the one a
-// search from J reports, whatever the order of the anchor list (bmrapp builds
+// search from J reports, whatever the order of the anchor list (bmrap builds
 // it incrementally, the reference from a pareto set).
 TEST(bmrap, restriction_ties_take_fewest_trips) {
   using routing::outside_restriction;
@@ -1545,7 +1544,7 @@ namespace {
 
 // BMRAPP on the device, all phases.
 template <typename Criteria>
-run_result bmrapp_gpu(fixture const& f, routing::query q, direction const dir) {
+run_result bmrap_gpu(fixture const& f, routing::query q, direction const dir) {
   auto ss = routing::search_state{};
   auto gtt = routing::gpu::gpu_timetable{f.tt_};
   auto as =
@@ -1572,8 +1571,7 @@ template <typename Criteria>
 void expect_gpu_matches_cpu(direction const dir) {
   auto const f = fixture{};
   auto const q = f.make_query(dir);
-  EXPECT_EQ(bmrapp<Criteria>(f, q, dir).js_,
-            bmrapp_gpu<Criteria>(f, q, dir).js_)
+  EXPECT_EQ(bmrap<Criteria>(f, q, dir).js_, bmrap_gpu<Criteria>(f, q, dir).js_)
       << name(dir);
 }
 
@@ -1608,8 +1606,8 @@ TEST(bmrap, gpu_extension_cases_match_cpu) {
   auto const f = fixture{};
   for (auto const& c : all_extend_cases()) {
     auto const q = extend_query(f, c);
-    EXPECT_EQ(bmrapp<routing::non_transit_criteria>(f, q, c.dir_).js_,
-              bmrapp_gpu<routing::non_transit_criteria>(f, q, c.dir_).js_)
+    EXPECT_EQ(bmrap<routing::non_transit_criteria>(f, q, c.dir_).js_,
+              bmrap_gpu<routing::non_transit_criteria>(f, q, c.dir_).js_)
         << c.name_;
   }
 }
@@ -1743,7 +1741,7 @@ void expect_tts_consistent(fixture const& f,
                            direction const dir,
                            bool const as_default,
                            std::string const& tag) {
-  auto const r = bmrapp<Criteria>(f, q, dir);
+  auto const r = bmrap<Criteria>(f, q, dir);
   ASSERT_FALSE(r.js_.empty()) << tag;
 
   // the restricted set over the window the search settled
@@ -1762,7 +1760,7 @@ void expect_tts_consistent(fixture const& f,
       << tag << ": the setting does not do what the fixture expects";
 
 #if defined(NIGIRI_CUDA)
-  auto const g = bmrapp_gpu<Criteria>(f, q, dir);
+  auto const g = bmrap_gpu<Criteria>(f, q, dir);
   EXPECT_EQ(r.js_, g.js_) << tag << ", gpu";
   EXPECT_EQ(plain, run_gpu_raptor(f, settled, dir)) << tag << ", gpu raptor";
 #endif
@@ -1858,7 +1856,7 @@ TEST(bmrap, mc_pong_keeps_only_targets) {
   EXPECT_EQ(
       restricted_reference<routing::non_transit_criteria>(f, q,
                                                           direction::kForward),
-      bmrapp<routing::non_transit_criteria>(f, q, direction::kForward).js_);
+      bmrap<routing::non_transit_criteria>(f, q, direction::kForward).js_);
 }
 
 // The earlier page of a forward search (opposed: the anchors come from a range

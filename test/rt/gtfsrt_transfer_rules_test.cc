@@ -1429,7 +1429,7 @@ std::vector<std::pair<char const*, pareto_set<routing::journey>>> walk_journeys(
       std::vector<std::pair<char const*, pareto_set<routing::journey>>>{};
   auto qi = q;
   qi.start_time_ = interval{at(hhmm), at(hhmm) + 10_minutes};
-  auto const bmrapp = [&](auto& algo_state) {
+  auto const bmrap = [&](auto& algo_state) {
     auto ss = routing::search_state{};
     return *routing::bmrap_search<routing::non_transit_criteria>(
                 tt, &rtt, ss, algo_state, qi, direction::kForward)
@@ -1437,16 +1437,16 @@ std::vector<std::pair<char const*, pareto_set<routing::journey>>> walk_journeys(
   };
   auto cpu = routing::raptor_state{};
   res.emplace_back("cpu", run(cpu));
-  auto cpu_bmrapp = routing::raptor_state{};
-  res.emplace_back("bmrapp", bmrapp(cpu_bmrapp));
+  auto cpu_bmrap = routing::raptor_state{};
+  res.emplace_back("bmrap", bmrap(cpu_bmrap));
 #if defined(NIGIRI_CUDA)
   rtt.gpu_rtt_.ptr_ = routing::gpu::make_gpu_rtt(tt, rtt);
   auto const gtt = routing::gpu::gpu_timetable{tt};
   auto gpu = routing::gpu::gpu_raptor_state{gtt, {}};
   res.emplace_back("gpu", run(gpu));
-  auto gpu_bmrapp =
+  auto gpu_bmrap =
       routing::gpu::gpu_raptor_state{gtt, routing::gpu::gpu_mcraptor_limits{}};
-  res.emplace_back("gpu bmrapp", bmrapp(gpu_bmrapp));
+  res.emplace_back("gpu bmrap", bmrap(gpu_bmrap));
 #endif
   return res;
 }

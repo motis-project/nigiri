@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cinttypes>
+#include <compare>
 #include <iosfwd>
 #include <optional>
 #include <string>
@@ -25,12 +26,15 @@ struct mc_crits {
   static constexpr mc_crits all() { return {true, true, true}; }
 
   bool operator==(mc_crits const&) const = default;
+  auto operator<=>(mc_crits const&) const = default;
 
-  bool is_subset_of(mc_crits const o) const {
-    return (!non_transit_ || o.non_transit_) &&
-           (!avoided_modes_ || o.avoided_modes_) &&
-           (!mode_switches_ || o.mode_switches_);
+  friend constexpr mc_crits operator&(mc_crits const a, mc_crits const b) {
+    return {a.non_transit_ && b.non_transit_,
+            a.avoided_modes_ && b.avoided_modes_,
+            a.mode_switches_ && b.mode_switches_};
   }
+
+  bool is_subset_of(mc_crits const o) const { return (*this & o) == *this; }
 
   bool non_transit_{false};
   bool avoided_modes_{false};

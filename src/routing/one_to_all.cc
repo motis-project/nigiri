@@ -81,8 +81,7 @@ template <direction SearchDir, bool Rt>
 raptor_state one_to_all(timetable const& tt,
                         rt_timetable const* rtt,
                         query const& q) {
-  utl::verify(std::holds_alternative<unixtime_t>(q.start_time_),
-              "Start-time must be a time point (unixtime_t)");
+  utl::verify(q.is_ontrip(), "Start-time must be a time point (unixtime_t)");
   utl::verify(q.via_stops_.empty(),
               "One-to-All search not supported with vias");
   auto const& start_time = std::get<unixtime_t>(q.start_time_);

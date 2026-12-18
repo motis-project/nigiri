@@ -107,7 +107,7 @@ std::vector<tuple_t> pong(fixture const& f, routing::query q) {
                      .journeys_);
 }
 
-std::vector<tuple_t> bmrapp(fixture const& f, routing::query q) {
+std::vector<tuple_t> bmrap(fixture const& f, routing::query q) {
   auto ss = routing::search_state{};
   auto as = routing::raptor_state{};
   return tuples(*routing::bmrap_search<routing::mc_criteria<>>(
@@ -123,7 +123,7 @@ void expect_all_engines_agree(fixture const& f, routing::query const& q) {
             (range_search<routing::raptor_state, routing::mc_criteria<>>(f, q)))
       << "mcraptor";
   EXPECT_EQ(ref, pong<routing::raptor_state>(f, q)) << "pong (scalar)";
-  EXPECT_EQ(ref, bmrapp(f, q)) << "bmrapp";
+  EXPECT_EQ(ref, bmrap(f, q)) << "bmrap";
   test::raptor_search(f.tt_, nullptr, q, direction::kForward);  // adds the GPU
 }
 

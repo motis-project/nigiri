@@ -94,7 +94,6 @@ routing_result bmrap(timetable const& tt,
   };
 
   auto const fastest_direct = get_fastest_direct(tt, q, SearchDir);
-  auto const is_ontrip = std::holds_alternative<unixtime_t>(q.start_time_);
   auto const search_interval = utl::visit(
       q.start_time_, [](interval<unixtime_t> const i) { return i; },
       [](unixtime_t const t) {
@@ -191,8 +190,11 @@ routing_result bmrap(timetable const& tt,
   auto const lookahead_end = kFwd ? search_interval.from_ + kMaxLookAhead
                                   : search_interval.to_ - kMaxLookAhead;
   while ((is_better(start_time, end_time) ||
-          (is_aligned && n_results(true) + n_results(false) <
-                             2 * static_cast<int>(q.min_connection_count_))) &&
+          (is_aligned &&
+           (q.strict_min_connection_count_
+                ? n_results(false) < static_cast<int>(q.min_connection_count_)
+                : n_results(true) + n_results(false) <
+                      2 * static_cast<int>(q.min_connection_count_)))) &&
          tt.external_interval().contains(start_time) &&
          is_better(start_time, lookahead_end) &&
          !(timeout && (clk::now() - t0) >= *timeout)) {
@@ -232,7 +234,7 @@ routing_result bmrap(timetable const& tt,
       {
         auto sw = stopwatch{};
         auto tight = pareto_set<journey>{};
-        if (is_ontrip) {
+        if (q.is_ontrip()) {
           // skip pong for on-trip
           tight = std::move(ping_results);
           for (auto& j : tight) {
@@ -324,7 +326,7 @@ routing_result bmrap(timetable const& tt,
       mc_ping.execute(start_time,
                       static_cast<std::uint8_t>(get_step_anchors_max_k() - 1U),
                       all_rounds(mc_worst + kDir), mc_ping_results);
-      if (is_ontrip) {
+      if (q.is_ontrip()) {
         reconstruct(mc_ping, q, mc_ping_results, "on-trip");
         for (auto& j : mc_ping_results) {
           s_state.results_.add(std::move(j));
@@ -334,7 +336,7 @@ routing_result bmrap(timetable const& tt,
       }
       sw.lap(stats.mc_ping_time_);
     }
-    if (is_ontrip) {
+    if (q.is_ontrip()) {
       break;
     }
 
@@ -451,14 +453,14 @@ routing_result bmrap(timetable const& tt,
           std::min(loosest_dep.value_or(start_time) + kDir,
                    start_time + kDir * kMinLookAhead.count(), is_better);
       utl::verify(is_better(start_time, next),
-                  "no bmrapp progress: start_time={}, next={}", start_time,
+                  "no bmrap progress: start_time={}, next={}", start_time,
                   next);
       start_time = next;
     }
   }
 
   auto const scanned =
-      is_ontrip ? search_interval
+      q.is_ontrip() ? search_interval
       : is_aligned
           ? (kFwd ? interval<unixtime_t>{scan_interval.from_, start_time}
                   : interval<unixtime_t>{start_time + duration_t{1},
@@ -473,7 +475,7 @@ routing_result bmrap(timetable const& tt,
            outside_restriction<SearchDir>(all_anchors, triple_of(j));
   });
 
-  if (!kFwd && !is_ontrip) {
+  if (!kFwd && !q.is_ontrip()) {
     for (auto& j : s_state.results_) {
       if (!j.legs_.empty()) {
         j.legs_.front().from_ = flip_special_station(j.legs_.front().from_);
@@ -499,7 +501,8 @@ routing_result bmrap(timetable const& tt,
            .execute_time_ =
                std::chrono::duration_cast<std::chrono::milliseconds>(
                    clk::now() - t0)},
-      .algo_stats_ = stats.to_map()};
+      .algo_stats_ = stats.to_map(),
+      .anchors_ = std::move(all_anchors)};
 }
 
 template <typename Criteria, typename AlgoState>

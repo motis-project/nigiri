@@ -12,6 +12,7 @@
 #include "nigiri/routing/limits.h"
 #include "nigiri/routing/pareto_set.h"
 #include "nigiri/routing/query.h"
+#include "nigiri/routing/raptor/bmrap_common.h"
 #include "nigiri/types.h"
 
 namespace nigiri {
@@ -28,8 +29,28 @@ namespace nigiri::routing {
 constexpr auto const kCheckedMaxTravelTime = kMaxTravelTime - 1_days;
 
 struct check_result {
+  check_result& operator+=(check_result const& o) {
+    problems_.insert(end(problems_), begin(o.problems_), end(o.problems_));
+    compared_ += o.compared_;
+    return *this;
+  }
+
   std::vector<std::string> problems_;
-  std::uint64_t mismatches_{0U}, compared_{0U}, other_legs_{0U};
+  std::uint64_t compared_{0U};
+};
+
+struct query_context {
+  timetable const& tt_;
+  query const& q_;
+  direction dir_;
+};
+
+struct result_view {
+  pareto_set<journey> const& journeys_;
+  pareto_set<journey> const& last_ontrip_;
+  std::vector<triple> const& anchors_;
+  interval<unixtime_t> interval_;
+  std::string_view label_;
 };
 
 std::vector<std::string> leg_problems(timetable const&,
@@ -38,58 +59,46 @@ std::vector<std::string> leg_problems(timetable const&,
                                       journey const&,
                                       mc_crits);
 
-check_result legs_problems(timetable const&,
-                           rt_timetable const*,
-                           query const&,
-                           pareto_set<journey> const&,
-                           mc_crits);
+query repeat_query(query, interval<unixtime_t>, direction);
 
-check_result same_problems(pareto_set<journey> const& a,
-                           pareto_set<journey> const& b,
-                           direction,
-                           std::optional<interval<unixtime_t>> window,
-                           bool with_legs,
-                           std::string_view a_label,
-                           std::string_view b_label);
+pareto_set<journey> last_ontrip(
+    query const&,
+    interval<unixtime_t> reported,
+    direction,
+    std::function<pareto_set<journey>(query const&)> const& search);
 
-check_result window_problems(query const&,
-                             direction,
-                             pareto_set<journey> const&,
-                             interval<unixtime_t>,
-                             std::string_view label);
+check_result check_legs(timetable const&,
+                        rt_timetable const*,
+                        query const&,
+                        pareto_set<journey> const&,
+                        mc_crits);
 
-check_result front_problems(timetable const&,
-                            query const&,
-                            direction,
-                            pareto_set<journey> const& ref,
-                            pareto_set<journey> const& cmp,
-                            mc_crits crits,
-                            bool is_pong_vs_range,
-                            unsigned min_connection_count,
-                            std::string_view ref_label,
-                            std::string_view cmp_label);
+check_result check_window(query const&, result_view);
 
-check_result restricted_problems(pareto_set<journey> const& bm,
-                                 interval<unixtime_t> bm_iv,
-                                 pareto_set<journey> const& ref,
-                                 interval<unixtime_t> ref_iv,
-                                 direction,
-                                 mc_crits,
-                                 std::string_view bm_label,
-                                 std::string_view ref_label);
+check_result check_non_dominated(result_view, mc_crits);
 
-check_result bmrapp_problems(timetable const&,
-                             query const&,
-                             direction,
-                             pareto_set<journey> const& bm,
-                             interval<unixtime_t> bm_iv,
-                             pareto_set<journey> const& bicrit,
-                             interval<unixtime_t> bicrit_iv,
-                             unsigned min_connection_count,
-                             std::string_view bm_label,
-                             std::string_view bicrit_label);
+check_result check_same_journeys(query_context const&,
+                                 result_view,
+                                 result_view,
+                                 bool with_legs);
 
-check_result ontrip_problems(
+check_result check_same_interval(result_view, result_view);
+
+check_result check_same_front(query_context const&,
+                              result_view,
+                              result_view,
+                              mc_crits);
+
+check_result check_restricted_front(query_context const&,
+                                    result_view restricted,
+                                    result_view unrestricted,
+                                    mc_crits);
+
+check_result check_no_early_stop(query_context const&,
+                                 result_view,
+                                 result_view);
+
+check_result check_ontrip(
     timetable const&,
     query const&,
     direction,
@@ -97,9 +106,7 @@ check_result ontrip_problems(
     std::function<pareto_set<journey>(query const&)> const& search_range,
     std::string_view label);
 
-query inward_query(query, interval<unixtime_t>, direction);
-
-check_result backward_problems(
+check_result check_backward(
     timetable const&,
     rt_timetable const*,
     query const&,
