@@ -12,6 +12,7 @@
 #include "utl/erase_if.h"
 #include "utl/helpers/algorithm.h"
 #include "utl/raii.h"
+#include "utl/timing.h"
 #include "utl/to_vec.h"
 #include "utl/verify.h"
 #include "utl/visit.h"
@@ -87,7 +88,7 @@ routing_result bmrap(timetable const& tt,
   q.sanitize(tt);
   expand_td_offsets(tt, rtt, q);
 
-  auto const t0 = clk::now();
+  UTL_START_TIMING(processing);
   s_state.results_.clear();
 
   auto const is_better = [](auto const a, auto const b) {
@@ -199,6 +200,7 @@ routing_result bmrap(timetable const& tt,
          tt.external_interval().contains(start_time) &&
          is_better(start_time, lookahead_end)) {
     ctx::throw_if_cancelled();
+
     // Anchors only go stale once the step passes the earliest anchor departure.
     if (!step_anchors_valid_until.has_value() ||
         is_better(*step_anchors_valid_until, start_time)) {
@@ -497,11 +499,10 @@ routing_result bmrap(timetable const& tt,
   return routing_result{
       .journeys_ = &s_state.results_,
       .interval_ = scanned,
-      .search_stats_ =
-          {.setup_time_ = to_ms(stats.setup_time_),
-           .execute_time_ =
-               std::chrono::duration_cast<std::chrono::milliseconds>(
-                   clk::now() - t0)},
+      .search_stats_ = {.setup_time_ = to_ms(stats.setup_time_),
+                        .execute_time_ =
+                            std::chrono::milliseconds{
+                                UTL_GET_TIMING_MS(processing)}},
       .algo_stats_ = stats.to_map(),
       .anchors_ = std::move(all_anchors)};
 }

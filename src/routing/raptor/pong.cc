@@ -88,7 +88,7 @@ routing_result pong(timetable const& tt,
 
   s_state.results_.clear();
 
-  auto const processing_start_time = std::chrono::steady_clock::now();
+  UTL_START_TIMING(processing);
 
   auto const fastest_direct = get_fastest_direct(tt, q, SearchDir);
   auto const search_interval = utl::visit(
@@ -101,11 +101,11 @@ routing_result pong(timetable const& tt,
                                   : search_interval.to_ - kMaxLookAhead;
 
   // ---- SETUP ----
-  auto const setup_start = std::chrono::steady_clock::now();
+  UTL_START_TIMING(setup);
   auto const qf = q.flip();
   auto ping = ping_algo_t{tt, rtt, r_state, q};
   auto pong = pong_algo_t{tt, rtt, r_state, qf, false};
-  auto const setup_time = std::chrono::steady_clock::now() - setup_start;
+  UTL_STOP_TIMING(setup);
 
   // ========
   // >> PLAY!
@@ -114,10 +114,8 @@ routing_result pong(timetable const& tt,
   auto result = routing_result{
       .journeys_ = &s_state.results_,
       .interval_ = search_interval,
-      .search_stats_ =
-          {.setup_time_ = static_cast<std::uint64_t>(
-               std::chrono::duration_cast<std::chrono::milliseconds>(setup_time)
-                   .count())},
+      .search_stats_ = {.setup_time_ =
+                            static_cast<std::uint64_t>(UTL_TIMING_MS(setup))},
       .algo_stats_ = {}};
   auto start_time =
       kFwd ? search_interval.from_ : search_interval.to_ - duration_t{1};
@@ -304,8 +302,7 @@ routing_result pong(timetable const& tt,
       kFwd ? searched_until : search_interval.to_};
   result.algo_stats_ = (ping.get_stats() + pong.get_stats()).to_map();
   result.search_stats_.execute_time_ =
-      std::chrono::duration_cast<std::chrono::milliseconds>(
-          (std::chrono::steady_clock::now() - processing_start_time));
+      std::chrono::milliseconds{UTL_GET_TIMING_MS(processing)};
 
   for (auto& j : s_state.results_) {
     j.legs_.front().from_ = flip_special_station(j.legs_.front().from_);
