@@ -3,6 +3,7 @@
 #include "gtest/gtest.h"
 
 #include "nigiri/loader/dir.h"
+#include "nigiri/loader/import_context.h"
 #include "nigiri/loader/init_finish.h"
 #include "nigiri/loader/netex/load_timetable.h"
 #include "nigiri/timetable.h"
@@ -71,13 +72,12 @@ std::string make_stop_chain_xml(unsigned const levels) {
 TEST(netex, stop_hierarchy_with_more_than_two_levels) {
   constexpr auto kLevels = 12U;
 
-  auto global_bitfields = hash_map<bitfield, bitfield_idx_t>{};
   auto tt = timetable{};
+  auto ctx = import_context{tt};
   tt.date_range_ = {sys_days{2025_y / December / 14},
                     sys_days{2026_y / December / 14}};
-  register_special_stations(tt);
-  load_timetable({}, {}, mem_dir::read(make_stop_chain_xml(kLevels)), tt,
-                 global_bitfields);
+  register_special_stations(tt, ctx);
+  load_timetable({}, {}, mem_dir::read(make_stop_chain_xml(kLevels)), tt, ctx);
 
   auto const find = [&](std::string_view const id) {
     auto const l = tt.find(location_id{id, {}});
@@ -96,8 +96,8 @@ TEST(netex, stop_hierarchy_with_more_than_two_levels) {
     ASSERT_NE(location_idx_t::invalid(), l) << id;
     EXPECT_EQ(parent, tt.locations_.parents_[l]) << id;
     EXPECT_EQ((std::vector{l}), (std::vector<location_idx_t>{
-                                    tt.locations_.children_[parent].begin(),
-                                    tt.locations_.children_[parent].end()}))
+                                    ctx.children_[parent].begin(),
+                                    ctx.children_[parent].end()}))
         << id;
     parent = l;
   }
