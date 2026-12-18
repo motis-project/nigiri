@@ -16,9 +16,9 @@ using namespace nigiri::loader::gtfs;
 TEST(gtfs, read_stations_example_data) {
   auto tt = timetable{};
   auto timezones = tz_map{};
-  auto i18n = translator{.tt_ = tt};
-
   auto ctx = import_context{tt};
+  auto i18n = translator{.tt_ = tt, .transliterator_ = ctx.transliterator_};
+
   register_special_stations(tt, ctx);
 
   auto const files = example_files();
@@ -73,7 +73,7 @@ TEST(gtfs, read_stations_berlin_data) {
   auto tt = timetable{};
   auto ctx = import_context{tt};
   auto timezones = tz_map{};
-  auto i18n = translator{.tt_ = tt};
+  auto i18n = translator{.tt_ = tt, .transliterator_ = ctx.transliterator_};
 
   auto const files = berlin_files();
   auto const [stops, _accessibility] =
@@ -110,9 +110,9 @@ TEST(gtfs, read_stations_berlin_data) {
 TEST(gtfs, read_stations_stop_code_and_platform_code) {
   auto tt = timetable{};
   auto timezones = tz_map{};
-  auto i18n = translator{.tt_ = tt};
-
   auto ctx = import_context{tt};
+  auto i18n = translator{.tt_ = tt, .transliterator_ = ctx.transliterator_};
+
   register_special_stations(tt, ctx);
 
   // platform_code and stop_code are independent fields and do not fall back
