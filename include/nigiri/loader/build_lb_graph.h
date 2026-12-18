@@ -9,7 +9,9 @@
 namespace nigiri::loader {
 
 template <direction SearchDir>
-void build_lb_graph(timetable& tt, profile_idx_t const prf_idx) {
+void build_lb_graph(timetable& tt,
+                    profile_idx_t const prf_idx,
+                    float const footpath_factor = 1.0F) {
   hash_map<location_idx_t, duration_t> weights;
 
   auto const update_weight = [&](location_idx_t const target,
@@ -30,7 +32,9 @@ void build_lb_graph(timetable& tt, profile_idx_t const prf_idx) {
     for (auto const& fp : footpaths) {
       auto const target = tt.locations_.get_root_idx(fp.target());
       if (target != parent_l) {
-        update_weight(target, fp.duration());
+        update_weight(target, duration_t{static_cast<duration_t::rep>(
+                                  static_cast<float>(fp.duration().count()) *
+                                  footpath_factor)});
       }
     }
 
