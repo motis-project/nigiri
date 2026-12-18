@@ -2,6 +2,7 @@
 
 #include "google/protobuf/arena.h"
 #include "gtest/gtest.h"
+#include "unicode/uclean.h"
 
 #include "utl/progress_tracker.h"
 
@@ -24,6 +25,7 @@ int main(int argc, char** argv) {
   auto test_result = RUN_ALL_TESTS();
 
   google::protobuf::ShutdownProtobufLibrary();
+  u_cleanup();  // free ICU caches (valgrind)
 
   return test_result;
 }

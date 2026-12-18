@@ -16,6 +16,8 @@
 #include "utl/verify.h"
 #include "utl/visit.h"
 
+#include "ctx/cancel.h"
+
 #include "nigiri/routing/get_fastest_direct.h"
 #include "nigiri/routing/gpu/mcraptor.h"
 #include "nigiri/routing/gpu/raptor.h"
@@ -66,8 +68,7 @@ routing_result bmrap(timetable const& tt,
                      rt_timetable const* rtt,
                      search_state& s_state,
                      AlgoState& r_state,
-                     query q,
-                     std::optional<std::chrono::seconds> const timeout) {
+                     query q) {
   constexpr auto const kFwd = (SearchDir == direction::kForward);
   constexpr auto const kDir = duration_t{kFwd ? 1 : -1};
   constexpr auto const kGpu = std::is_same_v<AlgoState, gpu_raptor_state>;
@@ -116,7 +117,7 @@ routing_result bmrap(timetable const& tt,
   if (!is_aligned) {
     auto range_s_state = search_state{};
     auto const ar =
-        raptor_search(tt, rtt, range_s_state, r_state, q, SearchDir, timeout);
+        raptor_search(tt, rtt, range_s_state, r_state, q, SearchDir);
     scan_interval = ar.interval_;
     setup_sw.lap(stats.range_time_);
   }
@@ -196,8 +197,8 @@ routing_result bmrap(timetable const& tt,
                 : n_results(true) + n_results(false) <
                       2 * static_cast<int>(q.min_connection_count_)))) &&
          tt.external_interval().contains(start_time) &&
-         is_better(start_time, lookahead_end) &&
-         !(timeout && (clk::now() - t0) >= *timeout)) {
+         is_better(start_time, lookahead_end)) {
+    ctx::throw_if_cancelled();
     // Anchors only go stale once the step passes the earliest anchor departure.
     if (!step_anchors_valid_until.has_value() ||
         is_better(*step_anchors_valid_until, start_time)) {
@@ -511,11 +512,10 @@ routing_result bmrap_search(timetable const& tt,
                             search_state& s_state,
                             AlgoState& algo_state,
                             query q,
-                            direction const search_dir,
-                            std::optional<std::chrono::seconds> const timeout) {
+                            direction const search_dir) {
   auto const go = [&]<direction Dir, bool Rt>() {
     return bmrap<Dir, Rt, Criteria, AlgoState>(tt, rtt, s_state, algo_state,
-                                               std::move(q), timeout);
+                                               std::move(q));
   };
   auto const fwd = search_dir == direction::kForward;
   return rtt == nullptr
@@ -525,10 +525,10 @@ routing_result bmrap_search(timetable const& tt,
                     : go.template operator()<direction::kBackward, true>());
 }
 
-#define NIGIRI_BMRAPP_INSTANTIATE(C, S)                                \
-  template routing_result bmrap_search<C>(                             \
-      timetable const&, rt_timetable const*, search_state&, S&, query, \
-      direction, std::optional<std::chrono::seconds>);
+#define NIGIRI_BMRAPP_INSTANTIATE(C, S)                                       \
+  template routing_result bmrap_search<C>(timetable const&,                   \
+                                          rt_timetable const*, search_state&, \
+                                          S&, query, direction);
 
 #define NIGIRI_BMRAPP_INSTANTIATE_ALL(S)                             \
   NIGIRI_BMRAPP_INSTANTIATE(mc_criteria<>, S)                        \

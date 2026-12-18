@@ -17,14 +17,14 @@ feed_info read_feed_info(std::string_view file_content) {
 
   auto ret = feed_info{
       .feed_end_date_ = {},
-      .feed_lang_ = "en",
+      .feed_lang_ = "und",  // undetermined
   };
   utl::for_each_row<feed_info_record>(
       file_content, [&](feed_info_record const& r) {
         ret.feed_end_date_ = r.feed_end_date_->transform(
             [](unsigned const x) { return parse_date(x); });
         ret.feed_lang_ = r.feed_lang_->or_else([&] { return *r.default_lang_; })
-                             .value_or("en")
+                             .value_or("und")
                              .view();
       });
   return ret;

@@ -126,7 +126,8 @@ L001I01S1FES,08:31:00,,23,19,,0,0,7.473
                     std::array{false, false, false, true}, "", false)
       .trip_idx_ = {};
   auto tt = timetable{};
-  auto i18n = translator{.tt_ = tt};
+  auto t11n = transliterator{};
+  auto i18n = translator{.tt_ = tt, .transliterator_ = t11n};
   auto stops = stops_map_t{};
   stops.emplace("6", location_idx_t{0});
   stops.emplace("48", location_idx_t{1});
@@ -163,7 +164,8 @@ L001I01S1FES,,08:31:00,23,19,,0,0,7.473
                     std::array{false, false, false, true}, "", false)
       .trip_idx_ = {};
   auto tt = timetable{};
-  auto i18n = translator{.tt_ = tt};
+  auto t11n = transliterator{};
+  auto i18n = translator{.tt_ = tt, .transliterator_ = t11n};
   auto stops = stops_map_t{};
   stops.emplace("6", location_idx_t{0});
   stops.emplace("48", location_idx_t{1});
@@ -191,7 +193,8 @@ L001I01S1FES,,,23,19,,0,0,7.473
                     std::array{false, false, false, true}, "", false)
       .trip_idx_ = {};
   auto tt = timetable{};
-  auto i18n = translator{.tt_ = tt};
+  auto t11n = transliterator{};
+  auto i18n = translator{.tt_ = tt, .transliterator_ = t11n};
   auto stops = stops_map_t{};
   stops.emplace("6", location_idx_t{0});
   stops.emplace("48", location_idx_t{1});
@@ -209,7 +212,7 @@ TEST(gtfs, read_stop_times_example_data) {
   auto ctx = loader::import_context{tt};
   tt.date_range_ = interval{July / 1 / 2006, August / 1 / 2006};
   tz_map timezones;
-  auto i18n = translator{.tt_ = tt};
+  auto i18n = translator{.tt_ = tt, .transliterator_ = ctx.transliterator_};
 
   auto const config = loader_config{};
   auto [agencies, _] =

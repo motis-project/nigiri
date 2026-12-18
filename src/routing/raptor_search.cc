@@ -50,13 +50,11 @@ template <direction SearchDir,
           via_offset_t Vias,
           typename Criteria,
           typename AlgoState>
-routing_result raptor_search_with_vias(
-    timetable const& tt,
-    rt_timetable const* rtt,
-    search_state& s_state,
-    AlgoState& r_state,
-    query q,
-    std::optional<std::chrono::seconds> const timeout) {
+routing_result raptor_search_with_vias(timetable const& tt,
+                                       rt_timetable const* rtt,
+                                       search_state& s_state,
+                                       AlgoState& r_state,
+                                       query q) {
   auto const run = [&]<bool Rt>() {
     // Criteria = void: raptor, else McRAPTOR (on the state's mc buffers)
     constexpr auto const kGpu =
@@ -67,8 +65,7 @@ routing_result raptor_search_with_vias(
                            raptor<SearchDir, Rt, Vias>>,
         std::conditional_t<kGpu, gpu::gpu_mcraptor<SearchDir, Criteria>,
                            mcraptor<SearchDir, Criteria>>>;
-    return search<SearchDir, algo_t>{tt,      rtt,          s_state,
-                                     r_state, std::move(q), timeout}
+    return search<SearchDir, algo_t>{tt, rtt, s_state, r_state, std::move(q)}
         .execute();
   };
   return rtt == nullptr ? run.template operator()<false>()
@@ -76,13 +73,11 @@ routing_result raptor_search_with_vias(
 }
 
 template <direction SearchDir, typename Criteria, typename AlgoState>
-routing_result raptor_search_with_dir(
-    timetable const& tt,
-    rt_timetable const* rtt,
-    search_state& s_state,
-    AlgoState& algo_state,
-    query q,
-    std::optional<std::chrono::seconds> const timeout) {
+routing_result raptor_search_with_dir(timetable const& tt,
+                                      rt_timetable const* rtt,
+                                      search_state& s_state,
+                                      AlgoState& algo_state,
+                                      query q) {
   q.sanitize(tt);
 
   // If the real-time timetable has no data for the time span this query can
@@ -101,13 +96,13 @@ routing_result raptor_search_with_dir(
     case 0:
     default:
       return raptor_search_with_vias<SearchDir, 0, Criteria>(
-          tt, rtt, s_state, algo_state, std::move(q), timeout);
+          tt, rtt, s_state, algo_state, std::move(q));
     case 1:
       return raptor_search_with_vias<SearchDir, 1, Criteria>(
-          tt, rtt, s_state, algo_state, std::move(q), timeout);
+          tt, rtt, s_state, algo_state, std::move(q));
     case 2:
       return raptor_search_with_vias<SearchDir, 2, Criteria>(
-          tt, rtt, s_state, algo_state, std::move(q), timeout);
+          tt, rtt, s_state, algo_state, std::move(q));
   }
 }
 
@@ -125,14 +120,12 @@ std::string_view location_match_mode_str(location_match_mode const mode) {
 }  // namespace
 
 template <typename Criteria, typename AlgoState>
-routing_result raptor_search(
-    timetable const& tt,
-    rt_timetable const* rtt,
-    search_state& s_state,
-    AlgoState& algo_state,
-    query q,
-    direction const search_dir,
-    std::optional<std::chrono::seconds> const timeout) {
+routing_result raptor_search(timetable const& tt,
+                             rt_timetable const* rtt,
+                             search_state& s_state,
+                             AlgoState& algo_state,
+                             query q,
+                             direction const search_dir) {
   auto span = get_otel_tracer()->StartSpan("raptor_search");
   auto scope = opentelemetry::trace::Scope{span};
   if (span->IsRecording()) {
@@ -174,24 +167,21 @@ routing_result raptor_search(
     span->SetAttribute(
         "nigiri.query.search_direction",
         search_dir == direction::kForward ? "forward" : "backward");
-    if (timeout) {
-      span->SetAttribute("nigiri.query.timeout", timeout.value().count());
-    }
   }
 
   if (search_dir == direction::kForward) {
     return raptor_search_with_dir<direction::kForward, Criteria>(
-        tt, rtt, s_state, algo_state, std::move(q), timeout);
+        tt, rtt, s_state, algo_state, std::move(q));
   } else {
     return raptor_search_with_dir<direction::kBackward, Criteria>(
-        tt, rtt, s_state, algo_state, std::move(q), timeout);
+        tt, rtt, s_state, algo_state, std::move(q));
   }
 }
 
 #define NIGIRI_RAPTOR_SEARCH_INSTANTIATE(S, C)                         \
   template routing_result raptor_search<C, S>(                         \
       timetable const&, rt_timetable const*, search_state&, S&, query, \
-      direction, std::optional<std::chrono::seconds>);
+      direction);
 #define NIGIRI_MCRAPTOR_SEARCH_INSTANTIATE(S)                               \
   NIGIRI_RAPTOR_SEARCH_INSTANTIATE(S, mc_criteria<>)                        \
   NIGIRI_RAPTOR_SEARCH_INSTANTIATE(S, non_transit_criteria)                 \
