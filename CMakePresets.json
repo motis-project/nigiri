@@ -137,6 +137,9 @@
         "CMAKE_CXX_COMPILER": "g++-14",
         "CMAKE_CUDA_COMPILER": "/usr/local/cuda/bin/nvcc",
         "CMAKE_CUDA_HOST_COMPILER": "g++-14"
+      },
+      "environment": {
+        "NVCC_CCBIN": "g++-14"
       }
     }
   ],
