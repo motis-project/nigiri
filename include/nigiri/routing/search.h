@@ -7,6 +7,8 @@
 #include "utl/timing.h"
 #include "utl/visit.h"
 
+#include "ctx/cancel.h"
+
 #include "nigiri/get_otel_tracer.h"
 #include "nigiri/logging.h"
 #include "nigiri/routing/direct.h"
@@ -93,8 +95,7 @@ struct search {
          rt_timetable const* rtt,
          search_state& s,
          algo_state_t& algo_state,
-         query q,
-         std::optional<std::chrono::seconds> timeout = std::nullopt)
+         query q)
       : tt_{tt},
         rtt_{rtt},
         state_{s},
@@ -108,8 +109,7 @@ struct search {
               return interval<unixtime_t>{start_time, start_time};
             })},
         fastest_direct_{get_fastest_direct(tt_, q_, SearchDir)},
-        algo_{init(algo_state)},
-        timeout_(timeout) {
+        algo_{init(algo_state)} {
     if constexpr (requires { algo_.set_td_start(q_.td_start_); }) {
       algo_.set_td_start(q_.td_start_);
       algo_.set_start_stops(q_.start_, q_.start_match_mode_);
@@ -134,29 +134,18 @@ struct search {
       add_start_labels(q_.start_time_, true);
     }
 
-    auto const processing_start_time = std::chrono::steady_clock::now();
-    auto const is_timeout_reached = [&]() {
-      if (timeout_) {
-        return (std::chrono::steady_clock::now() - processing_start_time) >=
-               *timeout_;
-      }
-
-      return false;
-    };
-
     while (true) {
+      ctx::throw_if_cancelled();
       trace("start_time={}\n", search_interval_);
 
       search_interval();
 
       if (state_.results_.empty() || is_ontrip() ||
-          n_results_in_interval() >= q_.min_connection_count_ ||
-          is_timeout_reached()) {
+          n_results_in_interval() >= q_.min_connection_count_) {
         trace(
             "  finished: is_ontrip={}, extend_earlier={}, extend_later={}, "
             "initial={}, interval={}, timetable={}, "
-            "number_of_results_in_interval={}, results_with_+1_ontrip={}, "
-            "timeout_reached={}\n",
+            "number_of_results_in_interval={}, results_with_+1_ontrip={}\n",
             is_ontrip(), q_.extend_interval_earlier_, q_.extend_interval_later_,
             utl::visit(
                 q_.start_time_,
@@ -167,9 +156,7 @@ struct search {
                   return interval<unixtime_t>{start_time, start_time};
                 }),
             search_interval_, tt_.external_interval(), n_results_in_interval(),
-            state_.results_.size(), is_timeout_reached());
-        span->SetAttribute("nigiri.search.timeout_reached",
-                           is_timeout_reached());
+            state_.results_.size());
         break;
       } else {
         trace(
@@ -402,7 +389,6 @@ private:
   search_stats stats_;
   duration_t fastest_direct_;
   Algo algo_;
-  std::optional<std::chrono::seconds> timeout_;
 };
 
 }  // namespace nigiri::routing

@@ -6,6 +6,10 @@
   url=git@github.com:felixguendling/cista.git
   branch=master
   commit=ba113bd7332123e9d91a65c285dc3d8293ad9a57
+[ctx]
+  url=git@github.com:motis-project/ctx.git
+  branch=master
+  commit=bdb7b5db7c08a45c5dff079d1bf4eac58c13cc73
 [date]
   url=git@github.com:motis-project/date.git
   branch=master
