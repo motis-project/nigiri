@@ -13,6 +13,8 @@
 #include "utl/timing.h"
 #include "utl/visit.h"
 
+#include "ctx/cancel.h"
+
 #include "nigiri/location_match_mode.h"
 #include "nigiri/logging.h"
 #include "nigiri/routing/direct.h"
@@ -83,8 +85,7 @@ routing_result pong(timetable const& tt,
                     rt_timetable const* rtt,
                     search_state& s_state,
                     AlgoState& r_state,
-                    query q,
-                    std::optional<std::chrono::seconds> timeout) {
+                    query q) {
   constexpr auto kFwd = (SearchDir == direction::kForward);
 
   using ping_algo_t =
@@ -107,95 +108,22 @@ routing_result pong(timetable const& tt,
       [](unixtime_t const start_time) {
         return interval<unixtime_t>{start_time, start_time};
       });
-  auto const base_day =
-      day_idx_t{std::chrono::duration_cast<date::days>(
-                    std::chrono::round<std::chrono::days>(
-                        search_interval.from_ +
-                        ((search_interval.to_ - search_interval.from_) / 2)) -
-                    tt.internal_interval().from_)
-                    .count()};
-
   auto const lookahead_end = kFwd ? search_interval.from_ + kMaxLookAhead
                                   : search_interval.to_ - kMaxLookAhead;
 
   // ====
   // PING
   // ----
-  auto ping_dist_to_dest = std::vector<std::uint16_t>{};
-  auto ping_is_dest = bitvec{};
-  auto ping_is_via = std::array<bitvec, kMaxVias>{};
-  collect_destinations(tt, rtt, q.destination_, q.dest_match_mode_,
-                       ping_is_dest, ping_dist_to_dest);
-  for (auto const [i, via] : utl::enumerate(q.via_stops_)) {
-    collect_via_destinations(tt, rtt, via.location_, ping_is_via[i]);
-  }
-
-  auto lb_time = std::chrono::steady_clock::duration{};
-  auto const ping_lb_start = std::chrono::steady_clock::now();
-  auto ping_lb = std::vector<std::uint16_t>{};
-  if constexpr (ping_algo_t::kUseLowerBounds) {
-    dijkstra(tt, rtt, q, SearchDir, ping_lb);
-  }
-  lb_time += std::chrono::steady_clock::now() - ping_lb_start;
-
-  auto ping = ping_algo_t{tt,
-                          rtt,
-                          r_state,
-                          ping_is_dest,
-                          ping_is_via,
-                          ping_dist_to_dest,
-                          q.td_dest_,
-                          ping_lb,
-                          q.via_stops_,
-                          base_day,
-                          q.allowed_claszes_,
-                          required_filters(q),
-                          q.transfer_time_settings_,
-                          q.prf_idx_};
+  auto const setup_start = std::chrono::steady_clock::now();
+  auto ping = ping_algo_t{tt, rtt, r_state, q};
 
   // ====
   // PONG
   // ----
   q.flip_dir();
-
-  auto pong_dist_to_dest = std::vector<std::uint16_t>{};
-  auto pong_is_dest = bitvec{};
-  collect_destinations(tt, rtt, q.destination_, q.dest_match_mode_,
-                       pong_is_dest, pong_dist_to_dest);
-
-  auto pong_is_via = std::array<bitvec, kMaxVias>{};
-  for (auto const [i, via] : utl::enumerate(q.via_stops_)) {
-    collect_via_destinations(tt, rtt, via.location_, pong_is_via[i]);
-  }
-
-  auto const pong_lb_start = std::chrono::steady_clock::now();
-  auto pong_lb = std::vector<std::uint16_t>{};
-  if constexpr (pong_algo_t::kUseLowerBounds) {
-    if (kPruneWithPingBounds) {
-      pong_lb.assign(rtt == nullptr ? tt.n_locations() : rtt->n_locations(),
-                     0U);
-    } else {
-      dijkstra(tt, rtt, q, flip(SearchDir), pong_lb);
-    }
-  }
-  lb_time += std::chrono::steady_clock::now() - pong_lb_start;
-
-  auto pong = pong_algo_t{tt,
-                          rtt,
-                          r_state,
-                          pong_is_dest,
-                          pong_is_via,
-                          pong_dist_to_dest,
-                          q.td_dest_,
-                          pong_lb,
-                          q.via_stops_,
-                          base_day,
-                          q.allowed_claszes_,
-                          required_filters(q),
-                          q.transfer_time_settings_,
-                          q.prf_idx_};
-
+  auto pong = pong_algo_t{tt, rtt, r_state, q, !kPruneWithPingBounds};
   q.flip_dir();
+  auto const setup_time = std::chrono::steady_clock::now() - setup_start;
 
   // ========
   // >> PLAY!
@@ -205,8 +133,8 @@ routing_result pong(timetable const& tt,
       .journeys_ = &s_state.results_,
       .interval_ = search_interval,
       .search_stats_ =
-          {.lb_time_ = static_cast<std::uint64_t>(
-               std::chrono::duration_cast<std::chrono::milliseconds>(lb_time)
+          {.setup_time_ = static_cast<std::uint64_t>(
+               std::chrono::duration_cast<std::chrono::milliseconds>(setup_time)
                    .count())},
       .algo_stats_ = {}};
   auto start_time =
@@ -224,18 +152,12 @@ routing_result pong(timetable const& tt,
                                    j.travel_time() <= q.max_travel_time_));
     });
   };
-  auto const is_timeout_reached = [&]() {
-    if (timeout) {
-      return (std::chrono::steady_clock::now() - processing_start_time) >=
-             *timeout;
-    }
-    return false;
-  };
   while ((is_better(start_time, end_time) ||
           get_result_count(true) + get_result_count(false) <
               2 * q.min_connection_count_) &&
          tt.external_interval().contains(start_time) &&
-         is_better(start_time, lookahead_end) && !is_timeout_reached()) {
+         is_better(start_time, lookahead_end)) {
+    ctx::throw_if_cancelled();
     // ----
     // PING
     // ----
@@ -510,25 +432,21 @@ routing_result pong_with_vias(timetable const& tt,
                               rt_timetable const* rtt,
                               search_state& s_state,
                               AlgoState& r_state,
-                              query q,
-                              std::optional<std::chrono::seconds> timeout) {
+                              query q) {
   if (rtt == nullptr) {
-    return pong<SearchDir, false, Vias>(tt, rtt, s_state, r_state, std::move(q),
-                                        timeout);
+    return pong<SearchDir, false, Vias>(tt, rtt, s_state, r_state,
+                                        std::move(q));
   } else {
-    return pong<SearchDir, true, Vias>(tt, rtt, s_state, r_state, std::move(q),
-                                       timeout);
+    return pong<SearchDir, true, Vias>(tt, rtt, s_state, r_state, std::move(q));
   }
 }
 
 template <direction SearchDir, typename AlgoState>
-routing_result pong_search_with_dir(
-    timetable const& tt,
-    rt_timetable const* rtt,
-    search_state& s_state,
-    AlgoState& r_state,
-    query q,
-    std::optional<std::chrono::seconds> timeout) {
+routing_result pong_search_with_dir(timetable const& tt,
+                                    rt_timetable const* rtt,
+                                    search_state& s_state,
+                                    AlgoState& r_state,
+                                    query q) {
   q.sanitize(tt);
 
   if (rtt != nullptr &&
@@ -540,21 +458,21 @@ routing_result pong_search_with_dir(
 
   if constexpr (std::is_same_v<AlgoState, gpu::gpu_raptor_state>) {
     utl::verify(q.via_stops_.empty(), "GPU raptor does not support vias");
-    return pong_with_vias<SearchDir, 0>(tt, rtt, s_state, r_state, std::move(q),
-                                        timeout);
+    return pong_with_vias<SearchDir, 0>(tt, rtt, s_state, r_state,
+                                        std::move(q));
   } else {
     static_assert(kMaxVias == 2, "pong.cc needs to be adjusted for kMaxVias");
     switch (q.via_stops_.size()) {
       case 0:
       default:
         return pong_with_vias<SearchDir, 0>(tt, rtt, s_state, r_state,
-                                            std::move(q), timeout);
+                                            std::move(q));
       case 1:
         return pong_with_vias<SearchDir, 1>(tt, rtt, s_state, r_state,
-                                            std::move(q), timeout);
+                                            std::move(q));
       case 2:
         return pong_with_vias<SearchDir, 2>(tt, rtt, s_state, r_state,
-                                            std::move(q), timeout);
+                                            std::move(q));
     }
   }
 }
@@ -565,14 +483,13 @@ routing_result pong_search(timetable const& tt,
                            search_state& s_state,
                            AlgoState& r_state,
                            query q,
-                           direction search_dir,
-                           std::optional<std::chrono::seconds> timeout) {
+                           direction search_dir) {
   if (search_dir == direction::kForward) {
     return pong_search_with_dir<direction::kForward>(tt, rtt, s_state, r_state,
-                                                     std::move(q), timeout);
+                                                     std::move(q));
   } else {
     return pong_search_with_dir<direction::kBackward>(tt, rtt, s_state, r_state,
-                                                      std::move(q), timeout);
+                                                      std::move(q));
   }
 }
 
@@ -581,8 +498,7 @@ template routing_result pong_search(timetable const&,
                                     search_state&,
                                     raptor_state&,
                                     query,
-                                    direction,
-                                    std::optional<std::chrono::seconds>);
+                                    direction);
 
 #if defined(NIGIRI_CUDA)
 template routing_result pong_search(timetable const&,
@@ -590,8 +506,7 @@ template routing_result pong_search(timetable const&,
                                     search_state&,
                                     gpu::gpu_raptor_state&,
                                     query,
-                                    direction,
-                                    std::optional<std::chrono::seconds>);
+                                    direction);
 #endif
 
 }  // namespace nigiri::routing

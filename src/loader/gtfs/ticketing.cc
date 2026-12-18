@@ -23,7 +23,7 @@ void read_ticketing_identifiers(timetable& tt,
                                 import_context& ctx,
                                 std::string_view file_content,
                                 stops_map_t const& stops,
-                                source_idx_t const src) {
+                                agency_map_t const& agencies) {
   struct ticketing_identifiers_row {
     utl::csv_col<utl::cstr, UTL_NAME("ticketing_stop_id")> ticketing_stop_id;
     utl::csv_col<utl::cstr, UTL_NAME("stop_id")> stop_id;
@@ -35,11 +35,15 @@ void read_ticketing_identifiers(timetable& tt,
   utl::for_each_row<ticketing_identifiers_row>(
       file_content, [&](ticketing_identifiers_row const& t) {
         if (auto const l = utl::lookup(stops, t.stop_id->view())) {
-          auto provider = tt.get_provider_idx(t.agency_id->view(), src);
+          // The global provider index is only sorted after all feeds load.
+          auto const provider = utl::lookup(agencies, t.agency_id->view());
+          if (!provider) {
+            return;
+          }
           string_idx_t const str_idx =
               tt.strings_.store(t.ticketing_stop_id->view());
           ctx.location_ticketing_identifier_.at(*l).push_back(
-              pair<provider_idx_t, string_idx_t>{provider, str_idx});
+              pair<provider_idx_t, string_idx_t>{*provider, str_idx});
         }
       });
 
@@ -85,6 +89,7 @@ hash_map<std::string, ticketing_link_idx_t> read_ticketing_deep_links(
 void load_ticketing(timetable& tt,
                     import_context& ctx,
                     dir const& d,
+                    agency_map_t const& agencies,
                     agency_ticketing_map_t const& agency_ticketing,
                     stops_map_t const& stops,
                     route_map_t const& routes,
@@ -97,7 +102,7 @@ void load_ticketing(timetable& tt,
   utl::get_active_progress_tracker()->status("Load Ticketing");
 
   read_ticketing_identifiers(tt, ctx, load(kTicketingIdentifiers).data(), stops,
-                             src);
+                             agencies);
   auto const deep_links =
       read_ticketing_deep_links(tt, load(kTicketingDeeplinks).data());
 

@@ -9,7 +9,6 @@
 #include "nigiri/routing/filter_mask.h"
 #include "nigiri/routing/journey.h"
 #include "nigiri/routing/limits.h"
-#include "nigiri/routing/mc_context.h"
 #include "nigiri/routing/pareto_set.h"
 #include "nigiri/routing/query.h"
 #include "nigiri/routing/raptor/raptor_stats.h"
@@ -67,22 +66,11 @@ struct gpu_raptor {
   static constexpr auto const kDirIdx =
       SearchDir == direction::kForward ? 0U : 1U;
 
-  gpu_raptor(
-      timetable const& tt,
-      rt_timetable const* rtt,
-      gpu_raptor_state& state,
-      bitvec const& is_dest,
-      std::array<bitvec, kMaxVias> const& is_via,
-      std::vector<std::uint16_t> const& dist_to_dest,
-      hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest,
-      std::vector<std::uint16_t> const& lb,
-      std::vector<via_stop> const& via_stops,
-      day_idx_t const base,
-      clasz_mask_t const allowed_claszes,
-      filter_mask_t const required_filters,
-      transfer_time_settings const& tts,
-      profile_idx_t const prf_idx,
-      mc_context const& = {});
+  gpu_raptor(timetable const& tt,
+             rt_timetable const* rtt,
+             gpu_raptor_state& state,
+             query const& q,
+             bool with_lb = true);
 
   raptor_stats get_stats() const { return stats_; }
   void reset_arrivals();
@@ -116,7 +104,6 @@ private:
   gpu_rt_timetable const* gpu_rtt_;
   std::uint32_t n_locations_;
   gpu_raptor_state& state_;
-  bitvec const& is_dest_;
   day_idx_t base_;
   raptor_stats stats_;
   clasz_mask_t allowed_claszes_;
