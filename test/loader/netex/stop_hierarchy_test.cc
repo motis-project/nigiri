@@ -95,9 +95,9 @@ TEST(netex, stop_hierarchy_with_more_than_two_levels) {
     auto const l = find(id);
     ASSERT_NE(location_idx_t::invalid(), l) << id;
     EXPECT_EQ(parent, tt.locations_.parents_[l]) << id;
-    EXPECT_EQ((std::vector{l}), (std::vector<location_idx_t>{
-                                    ctx.children_[parent].begin(),
-                                    ctx.children_[parent].end()}))
+    EXPECT_EQ((std::vector{l}),
+              (std::vector<location_idx_t>{ctx.children_[parent].begin(),
+                                           ctx.children_[parent].end()}))
         << id;
     parent = l;
   }
