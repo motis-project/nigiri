@@ -4,6 +4,8 @@
 
 #include "pugixml.hpp"
 
+#include "utl/helpers/algorithm.h"
+
 #include "nigiri/loader/dir.h"
 #include "nigiri/loader/gtfs/load_timetable.h"
 #include "nigiri/loader/load.h"
@@ -1680,4 +1682,217 @@ TEST(siri_update, line_match_only_on_matched_trip) {
 
   auto const rtt_y = t.update(thursday, "Y", "blk#RPM#", kLineChangeBlockCalls);
   EXPECT_TRUE(t.resolve(rtt_y, thursday, "blk_y", "13:12:00").is_rt());
+}
+
+mem_dir platforms_files() {
+  return mem_dir::read(R"__(
+# agency.txt
+agency_id,agency_name,agency_url,agency_timezone
+MTA,MOTIS Transit Authority,https://motis-project.de/,Europe/Berlin
+OTHER,Other Transit Authority,https://motis-project.de/,Europe/Berlin
+
+# calendar_dates.txt
+service_id,date,exception_type
+D,20240710,1
+
+# stops.txt
+stop_id,stop_name,stop_desc,stop_lat,stop_lon,stop_url,location_type,parent_station,platform_code
+A,A,,49.0,8.0,,,,
+P,P,,49.1,8.1,,1,,
+P1,P,,49.1,8.1,,0,P,1
+P2_NO_ROUTES,P,,49.1001,8.1,,0,P,2
+P3_OTHER_PROVIDER,P,,49.1002,8.1,,0,P,3
+P8_NO_PARENT,P,,49.0998,8.1,,0,,8
+R7_OTHER_NAME,R,,49.1002,8.1002,,0,,7
+Q,Q,,49.1003,8.1,,1,,
+Q4_OTHER_STATION,Q,,49.1003,8.1,,0,Q,4
+C,C,,49.2,8.2,,1,,
+C1,C,,49.2,8.2,,0,C,1
+C2_NO_ROUTES,C,,49.2001,8.2,,0,C,2
+
+# routes.txt
+route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
+AC,MTA,AC,AC,A -> C,2
+BUS,OTHER,BUS,BUS,P3 -> C,3
+RE,MTA,RE,RE,P8 -> C,2
+
+# trips.txt
+route_id,service_id,trip_id,trip_headsign,block_id
+AC,D,AC_TRIP,AC_TRIP,1
+BUS,D,BUS_TRIP,BUS_TRIP,2
+RE,D,RE_P8_TRIP,RE_P8_TRIP,3
+RE,D,RE_R7_TRIP,RE_R7_TRIP,4
+
+# stop_times.txt
+trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
+AC_TRIP,00:00,00:00,A,0,0,0
+AC_TRIP,01:00,01:00,P1,1,0,0
+AC_TRIP,02:00,02:00,C1,2,0,0
+BUS_TRIP,05:00,05:00,P3_OTHER_PROVIDER,0,0,0
+BUS_TRIP,06:00,06:00,C1,1,0,0
+RE_P8_TRIP,11:00,11:00,P8_NO_PARENT,0,0,0
+RE_P8_TRIP,12:00,12:00,C1,1,0,0
+RE_R7_TRIP,13:00,13:00,R7_OTHER_NAME,0,0,0
+RE_R7_TRIP,14:00,14:00,C1,1,0,0
+
+# transfers.txt
+from_stop_id,to_stop_id,transfer_type,min_transfer_time,from_route_id,to_route_id,from_trip_id,to_trip_id
+P1,P1,2,120,,,,
+P1,P1,2,600,AC,,,
+)__");
+}
+
+mem_dir stops_only_files() {
+  return mem_dir::read(R"__(
+# agency.txt
+agency_id,agency_name,agency_url,agency_timezone
+MTA,MOTIS Transit Authority,https://motis-project.de/,Europe/Berlin
+
+# calendar_dates.txt
+service_id,date,exception_type
+D,20240710,1
+
+# stops.txt
+stop_id,stop_name,stop_desc,stop_lat,stop_lon,stop_url,location_type,parent_station,platform_code
+P,P,,49.1,8.1,,1,,
+P5_OTHER_DATASET,P,,49.1,8.1001,,0,P,5
+X,X,,50.0,9.0,,,,
+Y,Y,,50.1,9.0,,,,
+
+# routes.txt
+route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
+XY,MTA,XY,XY,X -> Y,3
+
+# trips.txt
+route_id,service_id,trip_id,trip_headsign,block_id
+XY,D,XY_TRIP,XY_TRIP,1
+
+# stop_times.txt
+trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
+XY_TRIP,10:00,10:00,X,0,0,0
+XY_TRIP,11:00,11:00,Y,1,0,0
+)__");
+}
+
+std::string siri_ac_msg(std::string_view const p1_arrival_platform,
+                        std::string_view const p1_departure_platform,
+                        std::string_view const c1_arrival_platform) {
+  auto const platform = [](std::string_view const tag,
+                           std::string_view const name) {
+    return name.empty() ? std::string{}
+                        : fmt::format("<{0}>{1}</{0}>", tag, name);
+  };
+  return fmt::format(
+      R"(<?xml version="1.0" encoding="UTF-8"?>
+<Siri xmlns="http://www.siri.org.uk/siri" version="2.0">
+  <ServiceDelivery>
+    <EstimatedTimetableDelivery version="2.0">
+      <EstimatedJourneyVersionFrame>
+        <EstimatedVehicleJourney>
+          <LineRef>AC</LineRef>
+          <DatedVehicleJourneyRef>AC-1</DatedVehicleJourneyRef>
+          <PublishedLineName>AC</PublishedLineName>
+          <IsCompleteStopSequence>true</IsCompleteStopSequence>
+          <RecordedCalls>
+            <RecordedCall>
+              <StopPointRef>A</StopPointRef>
+              <AimedDepartureTime>2024-07-10T00:00:00+02:00</AimedDepartureTime>
+              <ActualDepartureTime>2024-07-10T00:05:00+02:00</ActualDepartureTime>
+            </RecordedCall>
+          </RecordedCalls>
+          <EstimatedCalls>
+            <EstimatedCall>
+              <StopPointRef>P1</StopPointRef>
+              <AimedArrivalTime>2024-07-10T01:00:00+02:00</AimedArrivalTime>
+              <ExpectedArrivalTime>2024-07-10T01:05:00+02:00</ExpectedArrivalTime>
+              {0}
+              <AimedDepartureTime>2024-07-10T01:00:00+02:00</AimedDepartureTime>
+              <ExpectedDepartureTime>2024-07-10T01:05:00+02:00</ExpectedDepartureTime>
+              {1}
+            </EstimatedCall>
+            <EstimatedCall>
+              <StopPointRef>C1</StopPointRef>
+              <AimedArrivalTime>2024-07-10T02:00:00+02:00</AimedArrivalTime>
+              <ExpectedArrivalTime>2024-07-10T02:05:00+02:00</ExpectedArrivalTime>
+              {2}
+            </EstimatedCall>
+          </EstimatedCalls>
+        </EstimatedVehicleJourney>
+      </EstimatedJourneyVersionFrame>
+    </EstimatedTimetableDelivery>
+  </ServiceDelivery>
+</Siri>
+)",
+      platform("ArrivalPlatformName", p1_arrival_platform),
+      platform("DeparturePlatformName", p1_departure_platform),
+      platform("ArrivalPlatformName", c1_arrival_platform));
+}
+
+TEST(siri_update, track_change) {
+  auto const timetable_dir = platforms_files();
+  auto const stops_only_dir = stops_only_files();
+  auto const tt = loader::load({{timetable_dir}, {stops_only_dir}},
+                               {2024_y / July / 1, 2024_y / July / 31});
+  auto const get_loc = [&](std::string_view id,
+                           source_idx_t const src = source_idx_t{0}) {
+    return tt.locations_.location_id_to_idx_.at({id, src});
+  };
+  auto const is_equivalent_to_p1 = [&](location_idx_t const l) {
+    return utl::find(tt.locations_.equivalences_[get_loc("P1")], l) !=
+           end(tt.locations_.equivalences_[get_loc("P1")]);
+  };
+  ASSERT_TRUE(is_equivalent_to_p1(get_loc("Q4_OTHER_STATION")));
+  ASSERT_TRUE(is_equivalent_to_p1(get_loc("R7_OTHER_NAME")));
+  ASSERT_TRUE(
+      is_equivalent_to_p1(get_loc("P5_OTHER_DATASET", source_idx_t{1})));
+
+  auto scheduled_p1_virtual = location_idx_t::invalid();
+  tt.locations_.for_each_virt(
+      get_loc("P1"), [&](location_idx_t const v) { scheduled_p1_virtual = v; });
+  ASSERT_NE(location_idx_t::invalid(), scheduled_p1_virtual);
+  auto const scheduled = std::pair{scheduled_p1_virtual, get_loc("C1")};
+
+  auto rtt = rt::create_rt_timetable(tt, date::sys_days{2024_y / July / 10});
+  auto u = rt::vdv_aus::updater{tt, source_idx_t{0},
+                                rt::vdv_aus::updater::xml_format::kSiri};
+
+  auto const update_platforms =
+      [&](std::string_view const p1_arrival_platform,
+          std::string_view const p1_departure_platform,
+          std::string_view const c1_arrival_platform) {
+        auto doc = pugi::xml_document{};
+        doc.load_string(siri_ac_msg(p1_arrival_platform, p1_departure_platform,
+                                    c1_arrival_platform)
+                            .c_str());
+        EXPECT_EQ(1U, u.update(rtt, doc).found_runs_);
+        auto const fr = rt::frun::from_rt(tt, &rtt, rt_transport_idx_t{0});
+        EXPECT_EQ(3U, fr.size());
+        return std::pair{fr[1].get_stop().location_idx(),
+                         fr[2].get_stop().location_idx()};
+      };
+
+  EXPECT_EQ(scheduled, update_platforms("1", "1", "1"));
+
+  EXPECT_EQ(std::pair(get_loc("P2_NO_ROUTES"), get_loc("C2_NO_ROUTES")),
+            update_platforms("1", "2", "2"));
+  {
+    auto const fr = rt::frun::from_rt(tt, &rtt, rt_transport_idx_t{0});
+    EXPECT_EQ("1", fr[1].get_track_override(event_type::kArr));
+    EXPECT_EQ("2", fr[1].get_track_override(event_type::kDep));
+    EXPECT_EQ("2", fr[2].get_track_override(event_type::kArr));
+  }
+
+  EXPECT_EQ(scheduled, update_platforms("1", "3", "1"));
+
+  EXPECT_EQ(std::pair(get_loc("P2_NO_ROUTES"), get_loc("C1")),
+            update_platforms("2", "", "1"));
+
+  EXPECT_EQ(scheduled, update_platforms("1", "9", "9"));
+
+  EXPECT_EQ(std::pair(get_loc("P8_NO_PARENT"), get_loc("C1")),
+            update_platforms("1", "8", "1"));
+
+  EXPECT_EQ(scheduled, update_platforms("1", "7", "1"));
+  EXPECT_EQ(scheduled, update_platforms("1", "4", "1"));
+  EXPECT_EQ(scheduled, update_platforms("1", "5", "1"));
 }

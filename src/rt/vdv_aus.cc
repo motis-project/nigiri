@@ -43,6 +43,7 @@ constexpr auto const kFirstMatchThreshold = 0.5;
 constexpr auto const kFirstMatchThresholdIncomplete = 0.7;
 constexpr auto const kLineMatchBonus = std::uint32_t{kExactMatchScore};
 constexpr auto const kRootMatchWindow = std::size_t{3U};
+constexpr auto const kMinResolvedStops = std::size_t{2U};
 constexpr auto const kAllowedTimeDiscrepancy = []() {
   auto error = 0;
   while (kExactMatchScore - error * error > 0) {
@@ -147,6 +148,7 @@ std::ostream& operator<<(std::ostream& out, statistics const& s) {
       << "\nmultiple matches: " << s.multiple_matches_
       << "\nincomplete not seen before: " << s.incomplete_not_seen_before_
       << "\ncomplete after incomplete: " << s.complete_after_incomplete_
+      << "\nrematched on more stops: " << s.rematched_on_more_stops_
       << "\nno transport found at stop: " << s.no_transport_found_at_stop_
       << "\ntotal stops: " << s.total_stops_
       << "\nresolved stops: " << s.resolved_stops_
@@ -444,7 +446,7 @@ void updater::match_run(run_id const& vdv_id,
 
   auto const& vdv_run_id = vdv_id.full_;
 
-  matches_[vdv_run_id] = match{};
+  matches_[vdv_run_id] = match{.n_stops_ = vdv_stops.size()};
   auto candidates = std::vector<candidate>{};
 
   auto const start_date = vdv_id.date_.and_then(parse_service_date);
@@ -460,6 +462,15 @@ void updater::match_run(run_id const& vdv_id,
       matches_[vdv_run_id].runs_.emplace_back(r);
       return;
     }
+  }
+
+  auto const n_resolved =
+      static_cast<std::uint32_t>(utl::count_if(vdv_stops, [](auto const& s) {
+        return s.l_ != location_idx_t::invalid();
+      }));
+  if (n_resolved < kMinResolvedStops) {
+    vdv_trace("[vdv_aus] too few resolved stops for {}\n", vdv_run_id);
+    return;
   }
 
   for (auto const [call, vdv_stop] : utl::enumerate(vdv_stops)) {
@@ -610,6 +621,59 @@ void update_event(rt_timetable& rtt,
   if (delay_propagation != nullptr) {
     *delay_propagation = delay;
   }
+}
+
+location_idx_t get_location_with_track(timetable const& tt,
+                                       location_idx_t const scheduled,
+                                       provider_idx_t const provider,
+                                       std::string_view const track) {
+  auto const base = tt.base(scheduled);
+  auto const has_track = [&](location_idx_t const l) {
+    return tt.get_default_translation(tt.locations_.platform_codes_.at(l)) ==
+           track;
+  };
+  if (has_track(base)) {
+    return scheduled;
+  }
+
+  auto const is_operated_by_provider = [&](route_idx_t const r) {
+    return utl::any_of(
+        tt.route_transport_ranges_[r], [&](transport_idx_t const t) {
+          return utl::any_of(
+              tt.transport_section_providers_[t],
+              [&](provider_idx_t const p) { return p == provider; });
+        });
+  };
+  auto const parent = tt.locations_.parents_[base];
+  auto const is_in_same_station = [&](location_idx_t const l) {
+    auto const l_parent = tt.locations_.parents_[l];
+    return l_parent == base || (parent != location_idx_t::invalid() &&
+                                (l == parent || l_parent == parent));
+  };
+  auto const has_same_name = [&](location_idx_t const l) {
+    return tt.get_default_translation(tt.locations_.names_[l]) ==
+           tt.get_default_translation(tt.locations_.names_[base]);
+  };
+  auto const is_provider_location_with_track = [&](location_idx_t const l) {
+    return has_track(l) && (is_in_same_station(l) || has_same_name(l)) &&
+           any_route_at(tt, l, is_operated_by_provider);
+  };
+  auto const is_unserved_station_location_with_track =
+      [&](location_idx_t const l) {
+        return has_track(l) && is_in_same_station(l) && !any_route_at(tt, l);
+      };
+
+  auto const& equivalent = tt.locations_.equivalences_.at(base);
+  if (auto const it = utl::find_if(equivalent, is_provider_location_with_track);
+      it != end(equivalent)) {
+    return *it;
+  }
+  if (auto const it =
+          utl::find_if(equivalent, is_unserved_station_location_with_track);
+      it != end(equivalent)) {
+    return *it;
+  }
+  return scheduled;
 }
 
 void monotonize(frun& fr, rt_timetable& rtt) {
@@ -805,6 +869,26 @@ void updater::update_run(rt_timetable& rtt,
                          out_allowed_update}
                     .value();
 
+          auto const track = matched_dep && vdv_stop->dep_track_.has_value()
+                                 ? vdv_stop->dep_track_
+                             : matched_arr ? vdv_stop->arr_track_
+                                           : std::nullopt;
+          if (track.has_value() && !track->empty()) {
+            auto const track_location = get_location_with_track(
+                tt_, rs.get_scheduled_stop().location_idx(),
+                rs.get_provider_idx(matched_dep ? event_type::kDep
+                                                : event_type::kArr),
+                *track);
+            if (rtt.base(rtt.stop_location(fr.rt_, rs.stop_idx_)) !=
+                tt_.base(track_location)) {
+              vdv_trace("track change [stop_idx: {}]: {} -> {}\n", rs.stop_idx_,
+                        loc{tt_, stop{stp}.location_idx()},
+                        loc{tt_, track_location});
+              rtt.update_stop_location(fr.rt_, rs.stop_idx_, track_location);
+              rtt.dispatch_stop_change(fr, rs.stop_idx_, stop{stp});
+            }
+          }
+
           cursor = vdv_stop + 1;
           print_skipped_stops();
           break;
@@ -947,6 +1031,11 @@ void updater::process_vdv_run(rt_timetable& rtt,
     ++stats.complete_after_incomplete_;
     match_run(*id, vdv_stops, stats, is_complete_run);
     matches_[vdv_run_id].only_saw_incomplete_ = false;
+  } else if (seen_before && vdv_stops.size() > matches_[vdv_run_id].n_stops_) {
+    ++stats.rematched_on_more_stops_;
+    auto const only_saw_incomplete = matches_[vdv_run_id].only_saw_incomplete_;
+    match_run(*id, vdv_stops, stats, is_complete_run);
+    matches_[vdv_run_id].only_saw_incomplete_ = only_saw_incomplete;
   }
 
   auto const& runs = matches_[vdv_run_id].runs_;
