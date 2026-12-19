@@ -501,7 +501,7 @@ struct check_summary {
             result_set const& y,
             std::size_t const n_queries,
             routing::check_result const& r) {
-    push(fmt::format("{:<24} vs {:<24} n={:<6} mismatches={:<4} {} ({} "
+    push(fmt::format("{:<24} vs {:<24} n={:<6} problems={:<4} {} ({} "
                      "journeys compared)",
                      x.label_, y.label_, n_queries, r.problems_.size(),
                      verdict(r.problems_.size()), r.compared_),
@@ -610,11 +610,11 @@ routing::check_result check_each(context const& ctx,
     auto const x =
         check(query_context{ctx.tt_, qs[i].q_, dir}, a.at(i), b.at(i));
     if (!x.problems_.empty()) {
-      fmt::println("query #{} {} itv={} vs {} itv={}: {} mismatches", i,
-                   a.label_, a.intervals_[i], b.label_, b.intervals_[i],
+      fmt::println("query #{} {} itv={} vs {} itv={}: {} problems", i, a.label_,
+                   a.intervals_[i], b.label_, b.intervals_[i],
                    x.problems_.size());
       for (auto const& p : x.problems_) {
-        fmt::println("  === MISMATCH: {} ===", p);
+        fmt::println("  === PROBLEM: {} ===", p);
       }
     }
     r += x;
@@ -635,21 +635,26 @@ void check_valid(context const& ctx,
                  queries_t const& qs,
                  direction const dir,
                  check_summary& summary) {
+  summary.cell(c, "legs: invalid",
+               check_each(ctx, c, c, qs, dir,
+                          [&](query_context const& qc, result_view const x,
+                              result_view) {
+                            return check_legs(qc.tt_, ctx.rtt_, qc.q_,
+                                              x.journeys_, c.algo_.crits());
+                          })
+                   .problems_.size());
+  summary.cell(c, "window: invalid",
+               check_each(ctx, c, c, qs, dir,
+                          [](query_context const& qc, result_view const x,
+                             result_view) { return check_window(qc.q_, x); })
+                   .problems_.size());
   summary.cell(
-      c, "legs: invalid",
-      check_each(ctx, c, c, qs, dir, [&](auto const& qc, auto x, auto) {
-        return check_legs(qc.tt_, ctx.rtt_, qc.q_, x.journeys_,
-                          c.algo_.crits());
-      }).problems_.size());
-  summary.cell(
-      c, "window: invalid",
-      check_each(ctx, c, c, qs, dir, [&](auto const& qc, auto x, auto) {
-        return check_window(qc.q_, x);
-      }).problems_.size());
-  summary.cell(c, "front: dominated",
-               check_each(ctx, c, c, qs, dir, [&](auto const&, auto x, auto) {
-                 return check_non_dominated(x, c.algo_.crits());
-               }).problems_.size());
+      c, "front: dominated",
+      check_each(ctx, c, c, qs, dir,
+                 [&](query_context const&, result_view const x, result_view) {
+                   return check_non_dominated(x, c.algo_.crits());
+                 })
+          .problems_.size());
   summary.cell(c, "queries: failed", c.n_failed());
 }
 
@@ -687,7 +692,7 @@ void check_searches(context const& ctx,
   }
 
   auto missing = std::atomic<std::uint64_t>{0U};
-  auto ontrip_misses = std::atomic<std::uint64_t>{0U};
+  auto ontrip_problems = std::atomic<std::uint64_t>{0U};
 
   auto const report = [&](std::size_t const i, routing::check_result const& x,
                           std::atomic<std::uint64_t>& n) {
@@ -741,7 +746,7 @@ void check_searches(context const& ctx,
                              return search(rq, dir);
                            },
                            c.label_),
-                       ontrip_misses);
+                       ontrip_problems);
               }
             },
             utl::noop_progress_update{},
@@ -752,7 +757,7 @@ void check_searches(context const& ctx,
     summary.cell(c, "backward: missing", missing.load());
   }
   if (ontrip) {
-    summary.cell(c, "on-trip: mismatches", ontrip_misses.load());
+    summary.cell(c, "on-trip: problems", ontrip_problems.load());
   }
 }
 
@@ -790,25 +795,29 @@ void check_pair(context const& ctx,
     return;
   }
   if (cx == mc_crits{} && cy == mc_crits{}) {
-    compare(x, y, [&](auto const& qc, auto a, auto b) {
-      return check_same_journeys(qc, a, b, false);
-    });
+    compare(
+        x, y,
+        [](query_context const& qc, result_view const a, result_view const b) {
+          return check_same_journeys(qc, a, b, false);
+        });
   }
   auto const& bm = x_range ? y : x;
   auto const& ref = x_range ? x : y;
   if (bm.algo_.is_restricted() && ref.algo_.driver_ == driver::kRange &&
       bm.algo_.crits().is_subset_of(ref.algo_.crits())) {
-    compare(bm, ref, [&](auto const& qc, auto a, auto b) {
-      return check_restricted_front(qc, a, b, bm.algo_.crits());
-    });
+    compare(
+        bm, ref,
+        [&](query_context const& qc, result_view const a, result_view const b) {
+          return check_restricted_front(qc, a, b, bm.algo_.crits());
+        });
   }
   auto const c =
       x.algo_.is_restricted() || y.algo_.is_restricted() ? mc_crits{} : cx & cy;
-  compare(x, y, [&](auto const& qc, auto a, auto b) {
-    auto r = check_same_front(qc, a, b, c);
-    r += check_no_early_stop(qc, a, b);
-    return r;
-  });
+  compare(
+      x, y,
+      [&](query_context const& qc, result_view const a, result_view const b) {
+        return check_same_front(qc, a, b, c) += check_no_early_stop(qc, a, b);
+      });
 }
 
 queries_t mode_queries(timetable const& tt,
@@ -822,15 +831,13 @@ queries_t mode_queries(timetable const& tt,
   auto qs = generate_queries(n_queries, tt, gs, seed);
   for (auto& sdq : qs) {
     sdq.q_.strict_min_connection_count_ = true;
-  }
-  if (rt_now.has_value()) {
-    for (auto& sdq : qs) {
-      if (auto* const i =
-              std::get_if<interval<unixtime_t>>(&sdq.q_.start_time_)) {
-        *i = {*rt_now, *rt_now + i->size()};
-      } else {
-        sdq.q_.start_time_ = *rt_now;
-      }
+    if (rt_now.has_value()) {
+      sdq.q_.start_time_ = utl::visit(
+          sdq.q_.start_time_,
+          [&](interval<unixtime_t> const i) -> start_time_t {
+            return interval{*rt_now, *rt_now + i.size()};
+          },
+          [&](unixtime_t) -> start_time_t { return *rt_now; });
     }
   }
   return qs;

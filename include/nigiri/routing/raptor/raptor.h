@@ -188,17 +188,10 @@ struct raptor {
             .max_k_ = static_cast<std::uint8_t>(n_rows - 1U)};
   }
 
-  // this search's round times become bounds (fill_bounds()) while it reads
-  // others (bmrap's slacked pong): write pruned times too, as the ping does
   void produce_bounds() { produce_bounds_ = true; }
 
-  // BM-RAPTOR stage 2 (paper, Sec. 4.3): the reverse runs share one search
-  // space; a run allowed n of m trips writes round k at slot k + (m - n).
-  void set_start_round(unsigned const k) { start_round_ = k; }
+  void set_start_round(unsigned const k) { start_round_ = k; /* staggered */ }
 
-  // BM-RAPTOR stage 1: target pruning with the arrival slack (as
-  // slacked_arr(), from execute()'s start time), so the round times are a
-  // valid tau_arr^->(v, i)
   void prune_with_slack() { prune_with_slack_ = true; }
 
   void set_bounds(bounds_view const& b, unsigned const last_k) {
@@ -1378,11 +1371,14 @@ private:
 
   bool is_intermodal_dest() const { return !dist_to_end_.empty(); }
 
-  // With the arrival slack, time_at_dest_ runs ahead: compare against best_, or
-  // a worse arrival would overwrite the round's best.
   bool improves_intermodal_target(unsigned const k, delta_t const t) const {
-    return is_better_loose(t, time_at_dest_[k]) &&
-           is_better_or_eq(t, best_[kIntermodalTarget][Vias]);
+    return
+        // might be slacked -> necessary but not sufficient in slacked runs
+        is_better_loose(t, time_at_dest_[k]) &&
+
+        // best_ alone misses time_at_dest_'s pruning (worst_time_at_dest
+        // bounds) => both checks are needed
+        is_better_or_eq(t, best_[kIntermodalTarget][Vias]);
   }
 
   void update_time_at_dest(unsigned const k, delta_t const t) {
