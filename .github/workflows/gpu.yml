@@ -156,18 +156,21 @@ jobs:
 
       - name: CUDA Compute Sanitize
         run: |
+          RT="--rt_dump $HOME/ci-data/eu/dump_rt --rt_config $HOME/ci-data/eu/config_europe.yml --rt_now 2026-07-24T14:17"
           for tool in memcheck "initcheck --check-api-memory-access no"; do
-            /usr/local/cuda/bin/compute-sanitizer --tool $tool \
-              --error-exitcode 1 \
-              ./build/cuda/nigiri-benchmark -p tt.bin \
-              --algo \
-                range:bc@gpu \
-                bmrap:mc+nt+am+ms@gpu \
-              --modes c2c \
-              --dirs fwd bwd \
-              --gpu_states 1 \
-              $MC_LIMITS \
-              -n 2
+            for rt in "" "$RT"; do
+              /usr/local/cuda/bin/compute-sanitizer --tool $tool \
+                --error-exitcode 1 \
+                ./build/cuda/nigiri-benchmark -p tt.bin \
+                --algo \
+                  range:bc@gpu \
+                  bmrap:mc+nt+am+ms@gpu \
+                --modes c2c \
+                --dirs fwd bwd \
+                --gpu_states 1 \
+                $MC_LIMITS \
+                -n 10 $rt
+            done
           done
 
       - name: Validate Germany (vias=0, CPU + GPU)

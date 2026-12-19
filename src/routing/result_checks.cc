@@ -344,6 +344,17 @@ check_result check_non_dominated(result_view const x, mc_crits const c) {
   return r;
 }
 
+check_result check_valid(timetable const& tt,
+                         rt_timetable const* rtt,
+                         query const& q,
+                         result_view const x,
+                         mc_crits const c) {
+  auto r = check_legs(tt, rtt, q, x.journeys_, c);
+  r += check_window(q, x);
+  r += check_non_dominated(x, c);
+  return r;
+}
+
 check_result check_diff(auto&& a,
                         auto&& b,
                         mc_crits const c,
@@ -441,36 +452,35 @@ check_result check_no_early_stop(query_context const& qc,
 // over the start times a journey from t within the travel time limit can
 // use, as journeys from t
 check_result check_ontrip(
-    timetable const& tt,
-    query const& q,
-    direction const search_dir,
-    pareto_set<journey> const& js,
-    std::function<pareto_set<journey>(query const&)> const& search_range,
-    std::string_view const label) {
-  auto const* const t = std::get_if<unixtime_t>(&q.start_time_);
+    query_context const& qc,
+    result_view const x,
+    std::function<pareto_set<journey>(query const&)> const& search_range) {
+  auto const* const t = std::get_if<unixtime_t>(&qc.q_.start_time_);
   if (t == nullptr) {
     return {};
   }
-  auto const ext = tt.external_interval();
-  auto range_q = q;
+  auto const ext = qc.tt_.external_interval();
+  auto range_q = qc.q_;
   range_q.start_time_ =
-      search_dir == direction::kForward
-          ? interval<unixtime_t>{*t, std::min(*t + q.max_travel_time_ +
+      qc.dir_ == direction::kForward
+          ? interval<unixtime_t>{*t, std::min(*t + qc.q_.max_travel_time_ +
                                                   duration_t{1},
                                               ext.to_)}
-          : interval<unixtime_t>{std::max(*t - q.max_travel_time_, ext.from_),
-                                 *t + duration_t{1}};
+          : interval<unixtime_t>{
+                std::max(*t - qc.q_.max_travel_time_, ext.from_),
+                *t + duration_t{1}};
   range_q.min_connection_count_ = 0U;
-  auto const fastest_direct = get_fastest_direct(tt, range_q, search_dir);
+  auto const fastest_direct = get_fastest_direct(qc.tt_, range_q, qc.dir_);
   auto from_t = pareto_set<journey>{};
   for (auto j : search_range(range_q)) {
     j.start_time_ = *t;
     if (j.travel_time() < fastest_direct &&
-        j.travel_time() <= q.max_travel_time_) {
+        j.travel_time() <= qc.q_.max_travel_time_) {
       from_t.add(std::move(j));
     }
   }
-  return check_diff(from_t, js, mc_crits::all(), false, "range from t", label);
+  return check_diff(from_t, x.journeys_, mc_crits::all(), false, "range from t",
+                    x.label_);
 }
 
 // Every journey with a ride comes back from a backward McRAPTOR (same
@@ -481,9 +491,8 @@ check_result check_backward(
     timetable const& tt,
     rt_timetable const* rtt,
     query const& q,
-    pareto_set<journey> const& js,
-    std::function<pareto_set<journey>(query const&)> const& search_backward,
-    std::string_view const label) {
+    result_view const v,
+    std::function<pareto_set<journey>(query const&)> const& search_backward) {
   auto const has_ride = [](journey const& j) {
     return utl::any_of(j.legs_, [](journey::leg const& l) {
       return std::holds_alternative<journey::run_enter_exit>(l.uses_);
@@ -497,7 +506,7 @@ check_result check_backward(
   }
   auto r = check_result{};
   auto by_far_end = std::map<unixtime_t, std::vector<journey const*>>{};
-  for (auto const& j : js) {
+  for (auto const& j : v.journeys_) {
     if (has_ride(j)) {
       by_far_end[j.dest_time_].push_back(&j);
     }
@@ -524,7 +533,7 @@ check_result check_backward(
                        : b.criteria() == x->criteria();
           })) {
         r.problems_.push_back(
-            fmt::format("{}: not found backward: {}", label, *x));
+            fmt::format("{}: not found backward: {}", v.label_, *x));
       }
     }
   }

@@ -128,8 +128,6 @@ struct algo {
                 : std::nullopt};
   }
 
-  bool operator==(algo const&) const = default;
-
   routing::mc_crits crits() const { return mc_.value_or(routing::mc_crits{}); }
 
   bool is_restricted() const {
@@ -642,11 +640,8 @@ void check_valid(context const& ctx,
                check_each(ctx, c, c, qs, dir,
                           [&](query_context const& qc, result_view const x,
                               result_view) {
-                            auto r = check_legs(qc.tt_, ctx.rtt_, qc.q_,
-                                                x.journeys_, c.algo_.crits());
-                            r += check_window(qc.q_, x);
-                            r += check_non_dominated(x, c.algo_.crits());
-                            return r;
+                            return routing::check_valid(qc.tt_, ctx.rtt_, qc.q_,
+                                                        x, c.algo_.crits());
                           })
                    .problems_.size());
   summary.cell(c, "queries: failed", c.n_failed());
@@ -720,7 +715,7 @@ void check_searches(context const& ctx,
               if (ctx.backward_check_) {
                 report(i,
                        check_backward(
-                           ctx.tt_, ctx.rtt_, qs[i].q_, c.res_[i],
+                           ctx.tt_, ctx.rtt_, qs[i].q_, c.at(i),
                            [&](routing::query const& bq) {
                              return utl::get_or_create(
                                  bwd_cache[i],
@@ -728,18 +723,15 @@ void check_searches(context const& ctx,
                                               bq.max_travel_time_,
                                               bq.max_transfers_},
                                  [&] { return search(bq, flip(dir)); });
-                           },
-                           c.label_),
+                           }),
                        missing);
               }
               if (ontrip) {
                 report(i,
-                       check_ontrip(
-                           ctx.tt_, qs[i].q_, dir, c.res_[i],
-                           [&](routing::query const& rq) {
-                             return search(rq, dir);
-                           },
-                           c.label_),
+                       check_ontrip({ctx.tt_, qs[i].q_, dir}, c.at(i),
+                                    [&](routing::query const& rq) {
+                                      return search(rq, dir);
+                                    }),
                        ontrip_problems);
               }
             },
@@ -782,19 +774,11 @@ void check_pair(context const& ctx,
   };
   auto const cx = x.algo_.crits();
   auto const cy = y.algo_.crits();
-  auto const x_range = x.algo_.driver_ == driver::kRange;
-  auto const y_range = y.algo_.driver_ == driver::kRange;
-  if (x.algo_ == y.algo_ || (x_range && y_range && cx == cy)) {
+  if (x.algo_.driver_ == y.algo_.driver_ && cx == cy) {
     compare(x, y, check_exact);
     return;
   }
-  if (cx == mc_crits{} && cy == mc_crits{}) {
-    compare(
-        x, y,
-        [](query_context const& qc, result_view const a, result_view const b) {
-          return check_same_journeys(qc, a, b, false);
-        });
-  }
+  auto const x_range = x.algo_.driver_ == driver::kRange;
   auto const& bm = x_range ? y : x;
   auto const& ref = x_range ? x : y;
   if (bm.algo_.is_restricted() && ref.algo_.driver_ == driver::kRange &&
@@ -805,12 +789,15 @@ void check_pair(context const& ctx,
           return check_restricted_front(qc, a, b, bm.algo_.crits());
         });
   }
+  auto const bc = cx == mc_crits{} && cy == mc_crits{};
   auto const c =
       x.algo_.is_restricted() || y.algo_.is_restricted() ? mc_crits{} : cx & cy;
   compare(
       x, y,
       [&](query_context const& qc, result_view const a, result_view const b) {
-        return check_same_front(qc, a, b, c) += check_no_early_stop(qc, a, b);
+        auto r = bc ? check_same_journeys(qc, a, b, false)
+                    : check_same_front(qc, a, b, c);
+        return r += check_no_early_stop(qc, a, b);
       });
 }
 

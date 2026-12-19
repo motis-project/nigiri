@@ -66,9 +66,8 @@ check_result check_legs(timetable const&,
                         pareto_set<journey> const&,
                         mc_crits);
 
-check_result check_window(query const&, result_view);
-
-check_result check_non_dominated(result_view, mc_crits);
+check_result check_valid(
+    timetable const&, rt_timetable const*, query const&, result_view, mc_crits);
 
 check_result check_same_journeys(query_context const&,
                                  result_view,
@@ -92,19 +91,15 @@ check_result check_no_early_stop(query_context const&,
                                  result_view);
 
 check_result check_ontrip(
-    timetable const&,
-    query const&,
-    direction,
-    pareto_set<journey> const&,
-    std::function<pareto_set<journey>(query const&)> const& search_range,
-    std::string_view label);
+    query_context const&,
+    result_view,
+    std::function<pareto_set<journey>(query const&)> const& search_range);
 
 check_result check_backward(
     timetable const&,
     rt_timetable const*,
     query const&,
-    pareto_set<journey> const&,
-    std::function<pareto_set<journey>(query const&)> const& search_backward,
-    std::string_view label);
+    result_view,
+    std::function<pareto_set<journey>(query const&)> const& search_backward);
 
 }  // namespace nigiri::routing
