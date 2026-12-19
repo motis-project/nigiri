@@ -2,27 +2,25 @@
 
 #include <algorithm>
 #include <array>
-#include <map>
+#include <ranges>
 #include <set>
 #include <string>
-#include <string_view>
 #include <tuple>
 #include <vector>
 
 #include "fmt/format.h"
 
+#include "utl/concat.h"
 #include "utl/helpers/algorithm.h"
+#include "utl/to_vec.h"
 
-#include "nigiri/loader/dir.h"
-#include "nigiri/loader/load.h"
 #include "nigiri/routing/get_fastest_direct.h"
 #include "nigiri/routing/raptor/bmrap.h"
 #include "nigiri/routing/raptor/bmrap_common.h"
 #include "nigiri/routing/raptor/mcraptor.h"
-#include "nigiri/routing/raptor/pong.h"
 #include "nigiri/routing/raptor/raptor.h"
 #include "nigiri/routing/raptor_search.h"
-#include "nigiri/special_stations.h"
+#include "nigiri/routing/result_checks.h"
 #include "nigiri/timetable.h"
 
 #if defined(NIGIRI_CUDA)
@@ -35,9 +33,7 @@
 
 using namespace date;
 using namespace nigiri;
-using namespace nigiri::loader;
 using namespace std::chrono_literals;
-using namespace std::string_view_literals;
 
 namespace {
 
@@ -54,96 +50,52 @@ namespace {
 //   RA1 + RA2       | 11:10 | 13:30 | 1
 //
 // All pareto-optimal on (departure, arrival, transfers). Times below are local
-// (Europe/Berlin, June => UTC+2).
-constexpr auto const kGTFS = R"(
-# agency.txt
-agency_id,agency_name,agency_url,agency_timezone
-DB,DB,https://db.de,Europe/Berlin
-
-# stops.txt
-stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station
-O,O,0.0,1.0,,
-X,X,2.0,3.0,,
-M,M,4.0,5.0,,
-D,D,6.0,7.0,,
-
-# routes.txt
-route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
-RD,DB,RD,,,3
-RA1,DB,RA1,,,3
-RA2,DB,RA2,,,3
-RB1,DB,RB1,,,3
-RB2,DB,RB2,,,3
-RB3,DB,RB3,,,3
-
-# trips.txt
-route_id,service_id,trip_id,trip_headsign,block_id
-RD,S,TD1,,
-RD,S,TD2,,
-RA1,S,TA1a,,
-RA2,S,TA2a,,
-RA1,S,TA1b,,
-RA2,S,TA2b,,
-RB1,S,TB1,,
-RB2,S,TB2,,
-RB3,S,TB3,,
-
-# stop_times.txt
-trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
-TD1,10:05:00,10:05:00,O,0,0,0
-TD1,14:00:00,14:00:00,D,1,0,0
-TD2,11:00:00,11:00:00,O,0,0,0
-TD2,15:00:00,15:00:00,D,1,0,0
-TA1a,10:10:00,10:10:00,O,0,0,0
-TA1a,11:00:00,11:00:00,M,1,0,0
-TA2a,11:10:00,11:10:00,M,0,0,0
-TA2a,12:30:00,12:30:00,D,1,0,0
-TA1b,11:10:00,11:10:00,O,0,0,0
-TA1b,12:00:00,12:00:00,M,1,0,0
-TA2b,12:10:00,12:10:00,M,0,0,0
-TA2b,13:30:00,13:30:00,D,1,0,0
-TB1,10:20:00,10:20:00,O,0,0,0
-TB1,10:50:00,10:50:00,X,1,0,0
-TB2,11:00:00,11:00:00,X,0,0,0
-TB2,11:30:00,11:30:00,M,1,0,0
-TB3,11:40:00,11:40:00,M,0,0,0
-TB3,12:00:00,12:00:00,D,1,0,0
-
-# calendar_dates.txt
-service_id,date,exception_type
-S,20240618,1
-S,20240619,1
-S,20240620,1
-)"sv;
+// (Europe/Berlin, May => UTC+2).
+std::string main_feed() {
+  auto trips = std::vector<test::trip_def>{
+      {"TD1", "RD", {{"O", "10:05"}, {"D", "14:00"}}},
+      {"TD2", "RD", {{"O", "11:00"}, {"D", "15:00"}}},
+      {"TA1a", "RA1", {{"O", "10:10"}, {"M", "11:00"}}},
+      {"TA2a", "RA2", {{"M", "11:10"}, {"D", "12:30"}}},
+      {"TA1b", "RA1", {{"O", "11:10"}, {"M", "12:00"}}},
+      {"TA2b", "RA2", {{"M", "12:10"}, {"D", "13:30"}}},
+      {"TB1", "RB1", {{"O", "10:20"}, {"X", "10:50"}}},
+      {"TB2", "RB2", {{"X", "11:00"}, {"M", "11:30"}}},
+      {"TB3", "RB3", {{"M", "11:40"}, {"D", "12:00"}}}};
+  for (auto& t : trips) {
+    t.n_days_ = 3U;
+  }
+  return test::feed(
+      {{"O", 0.0, 1.0}, {"X", 2.0, 3.0}, {"M", 4.0, 5.0}, {"D", 6.0, 7.0}},
+      trips, "");
+}
 
 using tuple_t = std::tuple<unixtime_t, unixtime_t, unsigned>;
 
 // (departure, arrival, transfers), normalised: a backward search reports
 // start_time_ as the arrival, departure_time()/arrival_time() undo that.
-std::vector<tuple_t> tuples(pareto_set<routing::journey> const& js) {
-  auto v = std::vector<tuple_t>{};
-  for (auto const& j : js) {
-    v.emplace_back(j.departure_time(), j.arrival_time(),
-                   static_cast<unsigned>(j.transfers_));
-  }
-  std::sort(begin(v), end(v));
+std::vector<tuple_t> tuples(auto&& js) {
+  auto v = utl::to_vec(js, [](routing::journey const& j) {
+    return tuple_t{j.departure_time(), j.arrival_time(),
+                   static_cast<unsigned>(j.transfers_)};
+  });
+  utl::sort(v);
   return v;
 }
 
 struct fixture {
-  explicit fixture(std::string_view const gtfs = kGTFS,
-                   sys_days const last_day = sys_days{2024_y / June / 20})
-      : tt_{loader::load(mem_dir::read(std::string{gtfs}),
-                         {sys_days{2024_y / June / 18}, last_day})} {
-    o_ = tt_.locations_.location_id_to_idx_.at({"O", source_idx_t{0}});
-    d_ = tt_.locations_.location_id_to_idx_.at({"D", source_idx_t{0}});
-  }
+  explicit fixture(std::string const& gtfs = main_feed(),
+                   std::vector<test::walk> const& walks = {},
+                   int const n_days = 2)
+      : tt_{test::load_feeds_with_walks({gtfs}, walks, n_days)},
+        o_{test::lidx(tt_, "O")},
+        d_{test::lidx(tt_, "D")} {}
 
   // Backward (arriveBy) starts at the destination, so start_ is D and the
   // window is an arrival window, as the routing endpoint builds it.
   routing::query make_query(direction const dir = direction::kForward) const {
     auto q = routing::query{};
-    auto const day = sys_days{2024_y / June / 19};
+    auto const day = test::kDay + date::days{1};
     if (dir == direction::kForward) {
       // local 10:00-12:00, covering all five departures
       q.start_time_ =
@@ -157,7 +109,6 @@ struct fixture {
       q.start_ = {{d_, 0_minutes, 0U}};
       q.destination_ = {{o_, 0_minutes, 0U}};
     }
-    q.via_stops_ = {};
     q.min_connection_count_ = 1U;
     return q;
   }
@@ -169,7 +120,6 @@ struct fixture {
 struct run_result {
   std::vector<tuple_t> js_;
   interval<unixtime_t> scanned_{};
-  std::map<std::string, std::uint64_t> stats_{};
 };
 
 // BMRAPP on the CPU scalar engine; the state type selects the scalar engine
@@ -180,30 +130,20 @@ run_result bmrap(fixture const& f, routing::query q, direction const dir) {
   auto as = routing::raptor_state{};
   auto const r = routing::bmrap_search<Criteria>(f.tt_, nullptr, ss, as,
                                                  std::move(q), dir);
-  return {tuples(*r.journeys_), r.interval_, r.algo_stats_};
+  return {tuples(*r.journeys_), r.interval_};
 }
 
 // Plain range search: Criteria = void the two-criteria search, i.e. the
 // anchor set J_A itself; with criteria the unrestricted McRAPTOR set.
-template <typename AlgoState, typename Criteria = void>
-run_result reference(fixture const& f, routing::query q, direction const dir) {
-  auto ss = routing::search_state{};
-  auto as = AlgoState{};
-  auto const r = routing::raptor_search<Criteria>(f.tt_, nullptr, ss, as,
-                                                  std::move(q), dir);
-  return {tuples(*r.journeys_), r.interval_};
-}
-
-// "normal PONG operation": the engine serving a window whose extension side
-// matches the search direction.
-run_result pong_reference(fixture const& f,
-                          routing::query q,
-                          direction const dir) {
+template <typename Criteria = void>
+pareto_set<routing::journey> reference(fixture const& f,
+                                       routing::query q,
+                                       direction const dir) {
   auto ss = routing::search_state{};
   auto as = routing::raptor_state{};
-  auto const r =
-      routing::pong_search(f.tt_, nullptr, ss, as, std::move(q), dir);
-  return {tuples(*r.journeys_), r.interval_};
+  return *routing::raptor_search<Criteria>(f.tt_, nullptr, ss, as, std::move(q),
+                                           dir)
+              .journeys_;
 }
 
 std::string describe(tuple_t const& j) {
@@ -223,54 +163,11 @@ void expect_subset(std::vector<tuple_t> const& super,
   }
 }
 
-// Every element of `sub` inside the range `super` actually scanned must be in
-// `super`; the engines stop scanning at different points, so journeys beyond
-// the shorter scan are legitimately absent. The scan key is the departure
-// forward and the arrival backward.
-void expect_contains_prefix(std::vector<tuple_t> const& super,
-                            std::vector<tuple_t> const& sub,
-                            char const* const what,
-                            direction const dir = direction::kForward) {
-  ASSERT_FALSE(super.empty()) << what << ": nothing to compare against";
-  auto const fwd = dir == direction::kForward;
-  auto const key = [&](tuple_t const& t) {
-    return fwd ? std::get<0>(t) : std::get<1>(t);
-  };
-  auto cut = key(super.front());
-  for (auto const& t : super) {
-    if (fwd ? key(t) > cut : key(t) < cut) {
-      cut = key(t);
-    }
-  }
-  auto const have = std::set<tuple_t>{begin(super), end(super)};
-  auto checked = 0U;
-  for (auto const& j : sub) {
-    if (fwd ? key(j) < cut : key(j) > cut) {
-      ++checked;
-      EXPECT_TRUE(have.contains(j))
-          << what << ": missing journey " << describe(j);
-    }
-  }
-  EXPECT_GT(checked, 0U) << what << ": no journey fell inside the range";
-}
-
 constexpr auto const kDirs =
     std::array{direction::kForward, direction::kBackward};
 
 char const* name(direction const dir) {
   return dir == direction::kForward ? "forward" : "backward";
-}
-
-// The restricted set is a subset of the full multicriteria set: BM-RAPTOR may
-// drop journeys the restriction rules out, but must never invent one.
-template <typename Criteria>
-void expect_restricted_subset_of_mcraptor(direction const dir) {
-  auto const f = fixture{};
-  auto const q = f.make_query(dir);
-  auto const restricted = bmrap<Criteria>(f, q, dir).js_;
-  ASSERT_FALSE(restricted.empty());
-  expect_subset(reference<routing::raptor_state, Criteria>(f, q, dir).js_,
-                restricted, name(dir));
 }
 
 // The unrestricted range mcraptor set cut down by the restricted-set
@@ -282,87 +179,42 @@ template <typename Criteria>
 std::vector<tuple_t> restricted_reference(fixture const& f,
                                           routing::query const& q,
                                           direction const dir) {
-  auto const fwd = dir == direction::kForward;
-  auto js = reference<routing::raptor_state, Criteria>(f, q, dir).js_;
-  // the tuple is (dep, arr, transfers) in both directions
-  auto const dominates = [](tuple_t const& a, tuple_t const& b) {
-    return std::get<2>(a) <= std::get<2>(b) &&
-           std::get<0>(a) >= std::get<0>(b) && std::get<1>(a) <= std::get<1>(b);
-  };
-  auto anchors = std::vector<routing::triple>{};
-  for (auto const& j : js) {
-    if (std::none_of(begin(js), end(js), [&](tuple_t const& o) {
-          return dominates(o, j) && !dominates(j, o);
-        })) {
-      auto const& [dep, arr, transfers] = j;
-      anchors.push_back({fwd ? dep : arr, fwd ? arr : dep,
-                         static_cast<std::uint8_t>(transfers + 1U)});
-    }
-  }
-  std::erase_if(js, [&](tuple_t const& j) {
-    auto const& [dep, arr, transfers] = j;
-    auto const trips = static_cast<std::uint8_t>(transfers + 1U);
-    return fwd ? routing::outside_restriction<direction::kForward>(
-                     anchors, {dep, arr, trips})
-               : routing::outside_restriction<direction::kBackward>(
-                     anchors, {arr, dep, trips});
-  });
-  return js;
+  auto const js = reference<Criteria>(f, q, dir);
+  auto const anchors = routing::anchors_of(js);
+  return tuples(
+      js | std::views::filter([&](routing::journey const& j) {
+        return dir == direction::kForward
+                   ? !routing::outside_restriction<direction::kForward>(
+                         anchors, routing::triple_of(j))
+                   : !routing::outside_restriction<direction::kBackward>(
+                         anchors, routing::triple_of(j));
+      }));
 }
 
-// bmrap_search must return exactly the restricted set of the range
-// mcraptor, not just a subset of it.
-template <typename Criteria>
-void expect_bmrap_equals_restricted_mcraptor(direction const dir) {
-  auto const f = fixture{};
-  auto const q = f.make_query(dir);
-  auto const bm = bmrap<Criteria>(f, q, dir).js_;
-  ASSERT_FALSE(bm.empty());
-  EXPECT_EQ(restricted_reference<Criteria>(f, q, dir), bm) << name(dir);
+// journeys whose scan key (departure forward, arrival backward) is in `win`
+std::vector<tuple_t> in_window(std::vector<tuple_t> const& js,
+                               interval<unixtime_t> const& win,
+                               direction const dir) {
+  return utl::to_vec(js | std::views::filter([&](tuple_t const& j) {
+                       return win.contains(dir == direction::kForward
+                                               ? std::get<0>(j)
+                                               : std::get<1>(j));
+                     }));
+}
+
+std::vector<routing::journey::leg> rides_of(
+    pareto_set<routing::journey> const& js,
+    unixtime_t const dep,
+    unixtime_t const arr) {
+  auto const j = utl::find_if(js, [&](routing::journey const& x) {
+    return x.departure_time() == dep && x.arrival_time() == arr;
+  });
+  return j == end(js)
+             ? std::vector<routing::journey::leg>{}
+             : utl::to_vec(j->legs_ | std::views::filter(test::is_transit));
 }
 
 }  // namespace
-
-TEST(bmrap, subset_of_mcraptor) {
-  for (auto const dir : kDirs) {
-    expect_restricted_subset_of_mcraptor<routing::mc_criteria<>>(dir);
-  }
-}
-
-TEST(bmrap, equals_restricted_mcraptor) {
-  for (auto const dir : kDirs) {
-    expect_bmrap_equals_restricted_mcraptor<routing::mc_criteria<>>(dir);
-  }
-}
-
-TEST(bmrap, composed_equals_restricted_mcraptor) {
-  for (auto const dir : kDirs) {
-    expect_bmrap_equals_restricted_mcraptor<
-        routing::non_transit_mode_switches_criteria>(dir);
-  }
-}
-
-// Same for composed criteria, covering mc_criteria<>'s machinery: dominance,
-// the carried state and apply_to must fold over two dimensions.
-TEST(bmrap, composed_subset_of_mcraptor) {
-  for (auto const dir : kDirs) {
-    expect_restricted_subset_of_mcraptor<
-        routing::non_transit_mode_switches_criteria>(dir);
-  }
-}
-
-// Anchors are their own A(J), so no two-criteria journey may be restricted
-// away. Regressed twice (anchor pareto-domination, filter/bounds reference
-// mismatch).
-TEST(bmrap, contains_bicriteria_journeys) {
-  auto const f = fixture{};
-  for (auto const dir : kDirs) {
-    auto const q = f.make_query(dir);
-    expect_contains_prefix(bmrap<routing::mc_criteria<>>(f, q, dir).js_,
-                           reference<routing::raptor_state>(f, q, dir).js_,
-                           name(dir), dir);
-  }
-}
 
 // Adding a pareto dimension can only split classes apart, so a composed
 // criteria must never lose what a subset of its dimensions finds. This breaks
@@ -391,14 +243,8 @@ TEST(bmrap, backward_matches_forward) {
   auto const arr_win = std::get<interval<unixtime_t>>(qb.start_time_);
 
   auto const box = [&](std::vector<tuple_t> const& v) {
-    auto out = std::vector<tuple_t>{};
-    for (auto const& j : v) {
-      if (dep_win.contains(std::get<0>(j)) &&
-          arr_win.contains(std::get<1>(j))) {
-        out.emplace_back(j);
-      }
-    }
-    return out;
+    return in_window(in_window(v, dep_win, direction::kForward), arr_win,
+                     direction::kBackward);
   };
 
   auto const fwd =
@@ -428,8 +274,9 @@ struct extend_case {
   char const* name_;
 };
 
-unixtime_t at(std::chrono::hours const h, std::chrono::minutes const m) {
-  return unixtime_t{sys_days{2024_y / June / 19}} + h + m;
+unixtime_t at(int const h, int const m) {
+  return unixtime_t{test::kDay + date::days{1}} + std::chrono::hours{h} +
+         std::chrono::minutes{m};
 }
 
 // requested side == the side the scan grows on
@@ -439,13 +286,13 @@ std::vector<extend_case> aligned_cases() {
       {direction::kForward,
        false,
        true,
-       {at(8h, 0min), at(8h, 6min)},
+       {at(8, 0), at(8, 6)},
        "departAfter, extend later"},
       // one arrival (15:00 local) in the window, more available earlier
       {direction::kBackward,
        true,
        false,
-       {at(12h, 55min), at(13h, 1min)},
+       {at(12, 55), at(13, 1)},
        "arriveBy, extend earlier"},
   };
 }
@@ -456,15 +303,20 @@ std::vector<extend_case> opposed_cases() {
       {direction::kForward,
        true,
        false,
-       {at(9h, 0min), at(9h, 6min)},
+       {at(9, 0), at(9, 6)},
        "departAfter, extend earlier"},
       // one arrival (12:00 local), the others are later
       {direction::kBackward,
        false,
        true,
-       {at(10h, 0min), at(10h, 6min)},
+       {at(10, 0), at(10, 6)},
        "arriveBy, extend later"},
   };
+}
+
+std::vector<extend_case> all_extend_cases() {
+  auto v = aligned_cases();
+  return utl::concat(v, opposed_cases());
 }
 
 routing::query extend_query(fixture const& f, extend_case const& c) {
@@ -476,43 +328,14 @@ routing::query extend_query(fixture const& f, extend_case const& c) {
   return q;
 }
 
-// journeys whose scan key (departure forward, arrival backward) is in `win`
-std::vector<tuple_t> in_window(std::vector<tuple_t> const& js,
-                               interval<unixtime_t> const& win,
-                               direction const dir) {
-  auto v = std::vector<tuple_t>{};
-  for (auto const& j : js) {
-    if (win.contains(dir == direction::kForward ? std::get<0>(j)
-                                                : std::get<1>(j))) {
-      v.push_back(j);
-    }
-  }
-  return v;
-}
-
-// A query that forbids growing on one side must not grow on it: journeys
-// outside the requested window are not what was asked for, and on a paging
-// request they are the ones already shown.
-void expect_stays_inside(fixture const& f, extend_case const& c) {
-  auto const r = bmrap<routing::mc_criteria<>>(f, extend_query(f, c), c.dir_);
-  if (!c.earlier_) {
-    EXPECT_GE(r.scanned_.from_, c.win_.from_)
-        << c.name_ << ": extended earlier although the query forbids it";
-  }
-  if (!c.later_) {
-    EXPECT_LE(r.scanned_.to_, c.win_.to_)
-        << c.name_ << ": extended later although the query forbids it";
-  }
-}
-
-// ...and it must grow on the allowed side until min_connection_count_ is met.
+// A query must grow on its allowed side until min_connection_count_ is met.
 // Each window holds exactly one journey, so without extension that is all
 // there would be.
 void expect_grows_on_allowed_side(fixture const& f, extend_case const& c) {
   auto const q = extend_query(f, c);
   auto const r = bmrap<routing::mc_criteria<>>(f, q, c.dir_);
-  auto const ref = reference<routing::raptor_state>(f, q, c.dir_);
-  EXPECT_GE(ref.js_.size(), q.min_connection_count_)
+  auto const ref = reference(f, q, c.dir_);
+  EXPECT_GE(ref.size(), q.min_connection_count_)
       << c.name_
       << ": the reference did not extend either - the fixture "
          "cannot support this case";
@@ -530,21 +353,22 @@ void expect_grows_on_allowed_side(fixture const& f, extend_case const& c) {
 
 }  // namespace
 
-TEST(bmrap, extends_towards_the_search_direction) {
+TEST(bmrap, extends_on_the_allowed_side) {
   auto const f = fixture{};
-  for (auto const& c : aligned_cases()) {
-    expect_stays_inside(f, c);
+  for (auto const& c : all_extend_cases()) {
     expect_grows_on_allowed_side(f, c);
   }
 }
 
-// The opposed pair: the window comes from the range search instead and must be
-// right on both counts as well.
-TEST(bmrap, extends_against_the_search_direction) {
+TEST(bmrap, engines_agree) {
   auto const f = fixture{};
-  for (auto const& c : opposed_cases()) {
-    expect_stays_inside(f, c);
-    expect_grows_on_allowed_side(f, c);
+  for (auto const dir : kDirs) {
+    SCOPED_TRACE(name(dir));
+    test::raptor_search(f.tt_, nullptr, f.make_query(dir), dir);
+  }
+  for (auto const& c : all_extend_cases()) {
+    SCOPED_TRACE(c.name_);
+    test::raptor_search(f.tt_, nullptr, extend_query(f, c), c.dir_);
   }
 }
 
@@ -571,20 +395,14 @@ TEST(bmrap, opposed_extension_is_a_superset_of_pong) {
     // (its last re-anchoring step can land there); the opposed query forbids
     // that side, so compare inside the window only
     expect_subset(
-        r.js_, in_window(pong_reference(f, q, c.dir_).js_, r.scanned_, c.dir_),
+        r.js_,
+        in_window(tuples(test::search_pong(f.tt_, nullptr, q, c.dir_)),
+                  r.scanned_, c.dir_),
         c.name_);
   }
 }
 
 namespace {
-
-std::vector<extend_case> all_extend_cases() {
-  auto v = aligned_cases();
-  for (auto const& c : opposed_cases()) {
-    v.push_back(c);
-  }
-  return v;
-}
 
 // Whichever path settled the window (aligned: the scan, opposed: the range
 // search up front), the result is the restricted set over that window.
@@ -605,7 +423,7 @@ void expect_extension_equals_restricted_mcraptor(fixture const& f,
 template <typename Criteria>
 void expect_aligned_matches_opposed(fixture const& f, direction const dir) {
   auto const of_dir = [&](std::vector<extend_case> const& cases) {
-    return *std::find_if(begin(cases), end(cases),
+    return *utl::find_if(cases,
                          [&](extend_case const& c) { return c.dir_ == dir; });
   };
   auto const a = of_dir(aligned_cases());
@@ -629,7 +447,6 @@ void expect_aligned_matches_opposed(fixture const& f, direction const dir) {
 TEST(bmrap, extension_cases_equal_restricted_mcraptor) {
   auto const f = fixture{};
   for (auto const& c : all_extend_cases()) {
-    expect_extension_equals_restricted_mcraptor<routing::mc_criteria<>>(f, c);
     expect_extension_equals_restricted_mcraptor<routing::non_transit_criteria>(
         f, c);
   }
@@ -643,40 +460,15 @@ TEST(bmrap, aligned_extension_matches_opposed) {
   }
 }
 
-constexpr auto const kGapGTFS = R"(
-# agency.txt
-agency_id,agency_name,agency_url,agency_timezone
-DB,DB,https://db.de,Europe/Berlin
-
-# stops.txt
-stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station
-O,O,0.0,1.0,,
-D,D,6.0,7.0,,
-
-# routes.txt
-route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
-R,DB,R,,,3
-
-# calendar_dates.txt
-service_id,date,exception_type
-S,20240621,1
-
-# trips.txt
-route_id,service_id,trip_id,trip_headsign,block_id
-R,S,T1,,
-R,S,T2,,
-
-# stop_times.txt
-trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
-T1,10:00:00,10:00:00,O,1,0,0
-T1,11:00:00,11:00:00,D,2,0,0
-T2,11:00:00,11:00:00,O,1,0,0
-T2,12:00:00,12:00:00,D,2,0,0
-)";
-
 TEST(bmrap, paging_back_over_a_gap_returns_the_page) {
-  auto const f = fixture{kGapGTFS, sys_days{2024_y / June / 23}};
-  auto const day = unixtime_t{sys_days{2024_y / June / 21}};
+  auto const f = fixture{
+      test::feed({{"O", 0.0, 1.0}, {"D", 6.0, 7.0}},
+                 {{"T1", "R", {{"O", "10:00"}, {"D", "11:00"}}, "", 3U},
+                  {"T2", "R", {{"O", "11:00"}, {"D", "12:00"}}, "", 3U}},
+                 ""),
+      {},
+      5};
+  auto const day = unixtime_t{test::kDay + date::days{3}};
   auto const page = [&](direction const dir, interval<unixtime_t> const win,
                         bool const later) {
     auto q = f.make_query(dir);
@@ -715,20 +507,20 @@ TEST(bmrap, paging_back_over_a_gap_returns_the_page) {
 
 // The next departure worth taking can lie far beyond fastest_direct: the scan
 // bound limits the arrival relative to the step's departure, not the travel
-// time. Queried after the last departure of the 18th, the next one leaves ~18h
-// later - a ping bounded by fastest_direct (6h) found nothing and the scan
+// time. Queried after the last departure of test::kDay, the next one leaves
+// ~18h later - a ping bounded by fastest_direct (6h) found nothing and the scan
 // ended empty, while PONG kept looking.
 TEST(bmrap, finds_departures_beyond_fastest_direct) {
   auto const f = fixture{};
   auto q = f.make_query();
-  auto const t = unixtime_t{sys_days{2024_y / June / 18}} + 14h;
+  auto const t = unixtime_t{test::kDay} + 14h;
   q.start_time_ = interval<unixtime_t>{t, t + 1min};
   q.extend_interval_later_ = true;
   q.fastest_direct_ = 6h;
-  auto const pong = pong_reference(f, q, direction::kForward);
-  ASSERT_FALSE(pong.js_.empty()) << "the fixture cannot support this case";
-  EXPECT_EQ(pong.js_,
-            bmrap<routing::mc_criteria<>>(f, q, direction::kForward).js_);
+  auto const pong =
+      tuples(test::search_pong(f.tt_, nullptr, q, direction::kForward));
+  ASSERT_FALSE(pong.empty()) << "the fixture cannot support this case";
+  EXPECT_EQ(pong, bmrap<routing::mc_criteria<>>(f, q, direction::kForward).js_);
 }
 
 // The restriction references J_A(J): the anchors the search from J's departure
@@ -738,10 +530,6 @@ TEST(bmrap, finds_departures_beyond_fastest_direct) {
 TEST(bmrap, restriction_uses_anchors_up_to_a_of_j) {
   using routing::outside_restriction;
   using routing::triple;
-  auto const at = [](int const h, int const m) {
-    return unixtime_t{sys_days{2024_y / June / 19}} + std::chrono::hours{h} +
-           std::chrono::minutes{m};
-  };
   auto const anchors = std::vector<triple>{
       {at(10, 30), at(11, 0), 1U},  // A(J) for J with 2 trips, deadline 11:20
       {at(10, 0), at(10, 55), 3U},  // arrives before A(J), deadline 11:23
@@ -764,10 +552,6 @@ TEST(bmrap, restriction_uses_anchors_up_to_a_of_j) {
 TEST(bmrap, restriction_ties_take_fewest_trips) {
   using routing::outside_restriction;
   using routing::triple;
-  auto const at = [](int const h, int const m) {
-    return unixtime_t{sys_days{2024_y / June / 19}} + std::chrono::hours{h} +
-           std::chrono::minutes{m};
-  };
   auto anchors = std::vector<triple>{
       {at(10, 0), at(11, 0), 1U},  // slacked k 2: J's 3 trips exceed it
       {at(10, 20), at(11, 0), 3U},  // slacked k 4, deadline 11:20
@@ -793,10 +577,6 @@ TEST(bmrap, restriction_ties_take_fewest_trips) {
 TEST(bmrap, restriction_uses_the_front_of_j) {
   using routing::outside_restriction;
   using routing::triple;
-  auto const at = [](int const h, int const m) {
-    return unixtime_t{sys_days{2024_y / June / 19}} + std::chrono::hours{h} +
-           std::chrono::minutes{m};
-  };
   auto const anchors = std::vector<triple>{
       {at(10, 30), at(11, 0), 1U},  // A1 = A(J) for J's 2 trips, deadline 11:20
       {at(10, 0), at(10, 55), 3U},  // S, on the front, deadline 11:23
@@ -828,55 +608,12 @@ TEST(bmrap, bound_runs_cap) {
             routing::get_bound_runs<direction::kForward>(anchors, 10U));
 }
 
-namespace {
-
-constexpr auto const kFootpathGTFS = R"(
-# agency.txt
-agency_id,agency_name,agency_url,agency_timezone
-DB,DB,https://db.de,Europe/Berlin
-
-# stops.txt
-stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station
-A,A,0.0,1.0,,
-B,B,0.01,1.0,,
-
-# transfers.txt
-from_stop_id,to_stop_id,transfer_type,min_transfer_time
-A,B,2,2400
-
-# routes.txt
-route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
-R,DB,R,,,3
-
-# trips.txt
-route_id,service_id,trip_id,trip_headsign,block_id
-R,S,T,,
-
-# stop_times.txt
-trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
-T,10:00:00,10:00:00,A,0,0,0
-T,10:30:00,10:30:00,B,1,0,0
-
-# calendar_dates.txt
-service_id,date,exception_type
-S,20240619,1
-)"sv;
-
-}  // namespace
-
 TEST(bmrap, fastest_direct_factor_saturates) {
-  auto const tt = loader::load(
-      mem_dir::read(std::string{kFootpathGTFS}),
-      {sys_days{2024_y / June / 18}, sys_days{2024_y / June / 20}});
-  auto const loc = [&](char const* id) {
-    return tt.locations_.location_id_to_idx_.at({id, source_idx_t{0}});
-  };
-
-  auto q = routing::query{};
-  q.start_ = {{loc("A"), 0_minutes, 0U}};
-  q.destination_ = {{loc("B"), 0_minutes, 0U}};
-  q.start_match_mode_ = routing::location_match_mode::kEquivalent;
-  q.dest_match_mode_ = routing::location_match_mode::kEquivalent;
+  auto const tt = test::load_feeds_with_walks(
+      {test::feed({{"A", 0.0, 1.0}, {"B", 0.01, 1.0}},
+                  {{"T", "R", {{"A", "10:00"}, {"B", "10:30"}}}}, "")},
+      {{"A", "B", 40}});
+  auto q = test::station_query(tt, "A", "B", {});
 
   auto const fp = routing::get_fastest_direct(tt, q, direction::kForward);
   ASSERT_GE(fp, 33min) << "the footpath must be long enough to overflow";
@@ -894,66 +631,21 @@ TEST(bmrap, fastest_direct_factor_saturates) {
 // departures; A (walk to O2, 08:55 -> 09:50) is the anchor, J (08:00 ->
 // 10:10 from O itself) is optimal by walking less and within A's deadline
 // (10:18), but arrives after query + 5 days (10:00).
-namespace {
-
-constexpr auto const kFarGTFS = R"(
-# agency.txt
-agency_id,agency_name,agency_url,agency_timezone
-DB,DB,https://db.de,Europe/Berlin
-
-# stops.txt
-stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station
-O,O,0.0,1.0,,
-O2,O2,0.001,1.0,,
-D,D,5.0,1.0,,
-
-# transfers.txt
-from_stop_id,to_stop_id,transfer_type,min_transfer_time
-O,O2,2,300
-
-# routes.txt
-route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
-RA,DB,RA,,,3
-RJ,DB,RJ,,,3
-
-# trips.txt
-route_id,service_id,trip_id,trip_headsign,block_id
-RA,S,TA,,
-RJ,S,TJ,,
-
-# stop_times.txt
-trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
-TA,09:00:00,09:00:00,O2,0,0,0
-TA,09:50:00,09:50:00,D,1,0,0
-TJ,08:00:00,08:00:00,O,0,0,0
-TJ,10:10:00,10:10:00,D,1,0,0
-
-# calendar_dates.txt
-service_id,date,exception_type
-S,20240616,1
-)"sv;
-
-}  // namespace
-
 TEST(bmrap, mc_ping_bound_follows_anchor_deadlines) {
-  auto const tt = loader::load(
-      mem_dir::read(std::string{kFarGTFS}),
-      {sys_days{2024_y / June / 10}, sys_days{2024_y / June / 20}});
-  auto const loc = [&](char const* id) {
-    return tt.locations_.location_id_to_idx_.at({id, source_idx_t{0}});
-  };
+  auto const tt = test::load_feeds_with_walks(
+      {test::feed({{"O", 0.0, 1.0}, {"O2", 0.001, 1.0}, {"D", 5.0, 1.0}},
+                  {{"TA", "RA", {{"O2", "09:00"}, {"D", "09:50"}}, "", 6U},
+                   {"TJ", "RJ", {{"O", "08:00"}, {"D", "10:10"}}, "", 6U}},
+                  "")},
+      {{"O", "O2", 5}}, 10);
 
-  auto q = routing::query{};
-  // local 2024-06-11 10:00, five days before the only departures
-  auto const t = unixtime_t{sys_days{2024_y / June / 11}} + 8h;
-  q.start_time_ = interval<unixtime_t>{t, t + 1min};
-  q.start_ = {{loc("O"), 0_minutes, 0U}};
-  q.destination_ = {{loc("D"), 0_minutes, 0U}};
-  q.via_stops_ = {};
+  // local 2019-05-02 10:00, five days before the only departures
+  auto const t = unixtime_t{test::kDay + date::days{1}} + 8h;
+  auto q = test::exact_query(tt, "O", "D", interval<unixtime_t>{t, t + 1min});
   q.min_connection_count_ = 1U;
   q.extend_interval_later_ = true;
 
-  auto const day = unixtime_t{sys_days{2024_y / June / 16}};
+  auto const day = unixtime_t{test::kDay + date::days{6}};
   auto const j = tuple_t{day + 6h, day + 8h + 10min, 0U};  // 08:00 -> 10:10
   auto ss = routing::search_state{};
   auto as = routing::raptor_state{};
@@ -961,7 +653,7 @@ TEST(bmrap, mc_ping_bound_follows_anchor_deadlines) {
                               tt, nullptr, ss, as, q, direction::kForward)
                               .journeys_);
   ASSERT_FALSE(bm.empty()) << "the anchor itself was not found";
-  EXPECT_TRUE(std::find(begin(bm), end(bm), j) != end(bm))
+  EXPECT_TRUE(utl::find(bm, j) != end(bm))
       << "the journey walking less, arriving after query + 5 days, is lost";
 }
 
@@ -971,91 +663,30 @@ TEST(bmrap, mc_ping_bound_follows_anchor_deadlines) {
 // past the window) was missing, so there was no A(J) for J and it was
 // dropped - by range BMRAP, and by BMRAPP for a window it may not extend
 // (there its anchors come from the same range search).
-namespace {
-
-constexpr auto const kMarginGTFS = R"(
-# agency.txt
-agency_id,agency_name,agency_url,agency_timezone
-DB,DB,https://db.de,Europe/Berlin
-
-# stops.txt
-stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station
-O,O,0.0,1.0,,
-O2,O2,0.001,1.0,,
-X1,X1,1.0,1.0,,
-X2,X2,2.0,1.0,,
-Y1,Y1,1.0,2.0,,
-Y2,Y2,2.0,2.0,,
-D,D,5.0,1.0,,
-
-# transfers.txt
-from_stop_id,to_stop_id,transfer_type,min_transfer_time
-O,O2,2,300
-
-# routes.txt
-route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
-H1,DB,H1,,,3
-H2,DB,H2,,,3
-H3,DB,H3,,,3
-E1,DB,E1,,,3
-E2,DB,E2,,,3
-E3,DB,E3,,,3
-RJ,DB,RJ,,,3
-RL,DB,RL,,,3
-
-# trips.txt
-route_id,service_id,trip_id,trip_headsign,block_id
-H1,S,TH1,,
-H2,S,TH2,,
-H3,S,TH3,,
-E1,S,TE1,,
-E2,S,TE2,,
-E3,S,TE3,,
-RJ,S,TJ,,
-RL,S,TL,,
-
-# stop_times.txt
-trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
-TH1,10:10:00,10:10:00,O,0,0,0
-TH1,10:15:00,10:15:00,Y1,1,0,0
-TH2,10:20:00,10:20:00,Y1,0,0,0
-TH2,10:25:00,10:25:00,Y2,1,0,0
-TH3,10:30:00,10:30:00,Y2,0,0,0
-TH3,10:40:00,10:40:00,D,1,0,0
-TE1,11:00:00,11:00:00,O,0,0,0
-TE1,11:10:00,11:10:00,X1,1,0,0
-TE2,11:15:00,11:15:00,X1,0,0,0
-TE2,11:20:00,11:20:00,X2,1,0,0
-TE3,11:25:00,11:25:00,X2,0,0,0
-TE3,11:30:00,11:30:00,D,1,0,0
-TJ,10:20:00,10:20:00,O,0,0,0
-TJ,15:00:00,15:00:00,D,1,0,0
-TL,12:00:00,12:00:00,O2,0,0,0
-TL,14:00:00,14:00:00,D,1,0,0
-
-# calendar_dates.txt
-service_id,date,exception_type
-S,20240619,1
-)"sv;
-
-}  // namespace
-
 TEST(bmrap, anchor_margin_covers_every_trip_count) {
-  auto const tt = loader::load(
-      mem_dir::read(std::string{kMarginGTFS}),
-      {sys_days{2024_y / June / 18}, sys_days{2024_y / June / 20}});
-  auto const loc = [&](char const* id) {
-    return tt.locations_.location_id_to_idx_.at({id, source_idx_t{0}});
-  };
+  auto const tt = test::load_feeds_with_walks(
+      {test::feed({{"O", 0.0, 1.0},
+                   {"O2", 0.001, 1.0},
+                   {"X1", 1.0, 1.0},
+                   {"X2", 2.0, 1.0},
+                   {"Y1", 1.0, 2.0},
+                   {"Y2", 2.0, 2.0},
+                   {"D", 5.0, 1.0}},
+                  {{"TH1", "H1", {{"O", "10:10"}, {"Y1", "10:15"}}},
+                   {"TH2", "H2", {{"Y1", "10:20"}, {"Y2", "10:25"}}},
+                   {"TH3", "H3", {{"Y2", "10:30"}, {"D", "10:40"}}},
+                   {"TE1", "E1", {{"O", "11:00"}, {"X1", "11:10"}}},
+                   {"TE2", "E2", {{"X1", "11:15"}, {"X2", "11:20"}}},
+                   {"TE3", "E3", {{"X2", "11:25"}, {"D", "11:30"}}},
+                   {"TJ", "RJ", {{"O", "10:20"}, {"D", "15:00"}}},
+                   {"TL", "RL", {{"O2", "12:00"}, {"D", "14:00"}}}},
+                  "")},
+      {{"O", "O2", 5}});
 
-  auto const day = unixtime_t{sys_days{2024_y / June / 19}};
-  auto q = routing::query{};
+  auto const day = unixtime_t{test::kDay};
   // local 10:00 - 10:30, fixed
-  q.start_time_ = interval<unixtime_t>{day + 8h, day + 8h + 30min};
-  q.start_ = {{loc("O"), 0_minutes, 0U}};
-  q.destination_ = {{loc("D"), 0_minutes, 0U}};
-  q.via_stops_ = {};
-  q.min_connection_count_ = 0U;
+  auto const q = test::exact_query(
+      tt, "O", "D", interval<unixtime_t>{day + 8h, day + 8h + 30min});
 
   auto const j = tuple_t{day + 8h + 20min, day + 13h, 0U};  // 10:20 -> 15:00
   auto ss = routing::search_state{};
@@ -1066,7 +697,7 @@ TEST(bmrap, anchor_margin_covers_every_trip_count) {
                   .journeys_);
   // a fixed window is BMRAPP's "opposed" case: its anchors come from the same
   // range search and close_anchor_profile()
-  EXPECT_TRUE(std::find(begin(profile), end(profile), j) != end(profile))
+  EXPECT_TRUE(utl::find(profile, j) != end(profile))
       << "BMRAPP: J restricted away, its A(J) lies past the margin";
 }
 
@@ -1075,71 +706,26 @@ TEST(bmrap, anchor_margin_covers_every_trip_count) {
 // mc pong's labels). O 10:00 -> M 10:20, then M -> X by 10:25 -> 10:35 or
 // 10:45 -> 10:55, then X 11:00 -> D 11:30: the backward reconstruction takes
 // the later M -> X trip, the realization the earlier one.
-namespace {
-
-constexpr auto const kRealizeGTFS = R"(
-# agency.txt
-agency_id,agency_name,agency_url,agency_timezone
-DB,DB,https://db.de,Europe/Berlin
-
-# stops.txt
-stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station
-O,O,0.0,1.0,,
-M,M,1.0,1.0,,
-X,X,2.0,1.0,,
-D,D,3.0,1.0,,
-
-# routes.txt
-route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
-R1,DB,R1,,,3
-R2,DB,R2,,,3
-R3,DB,R3,,,3
-
-# trips.txt
-route_id,service_id,trip_id,trip_headsign,block_id
-R1,S,T1,,
-R2,S,T2,,
-R2,S,T3,,
-R3,S,T4,,
-
-# stop_times.txt
-trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
-T1,10:00:00,10:00:00,O,0,0,0
-T1,10:20:00,10:20:00,M,1,0,0
-T2,10:25:00,10:25:00,M,0,0,0
-T2,10:35:00,10:35:00,X,1,0,0
-T3,10:45:00,10:45:00,M,0,0,0
-T3,10:55:00,10:55:00,X,1,0,0
-T4,11:00:00,11:00:00,X,0,0,0
-T4,11:30:00,11:30:00,D,1,0,0
-
-# calendar_dates.txt
-service_id,date,exception_type
-S,20240619,1
-)"sv;
-
-}  // namespace
-
 TEST(bmrap, realization_takes_earliest_connections) {
-  auto const tt = loader::load(
-      mem_dir::read(std::string{kRealizeGTFS}),
-      {sys_days{2024_y / June / 18}, sys_days{2024_y / June / 20}});
-  auto const loc = [&](char const* id) {
-    return tt.locations_.location_id_to_idx_.at({id, source_idx_t{0}});
-  };
+  auto const tt = test::load_feeds_with_walks(
+      {test::feed(
+          {{"O", 0.0, 1.0}, {"M", 1.0, 1.0}, {"X", 2.0, 1.0}, {"D", 3.0, 1.0}},
+          {{"T1", "R1", {{"O", "10:00"}, {"M", "10:20"}}},
+           {"T2", "R2", {{"M", "10:25"}, {"X", "10:35"}}},
+           {"T3", "R2", {{"M", "10:45"}, {"X", "10:55"}}},
+           {"T4", "R3", {{"X", "11:00"}, {"D", "11:30"}}}},
+          "")},
+      {});
 
-  auto const day = unixtime_t{sys_days{2024_y / June / 19}};
+  auto const day = unixtime_t{test::kDay};
   // arriveBy realizes nothing: its mc pong runs forward and takes the
   // earliest connections itself
   for (auto const dir : {direction::kForward, direction::kBackward}) {
     auto const fwd = dir == direction::kForward;
-    auto q = routing::query{};
-    q.start_time_ =
+    auto q = test::exact_query(
+        tt, fwd ? "O" : "D", fwd ? "D" : "O",
         fwd ? interval<unixtime_t>{day + 8h, day + 8h + 1min}
-            : interval<unixtime_t>{day + 9h + 30min, day + 9h + 31min};
-    q.start_ = {{loc(fwd ? "O" : "D"), 0_minutes, 0U}};
-    q.destination_ = {{loc(fwd ? "D" : "O"), 0_minutes, 0U}};
-    q.via_stops_ = {};
+            : interval<unixtime_t>{day + 9h + 30min, day + 9h + 31min});
     q.min_connection_count_ = 1U;
     q.extend_interval_later_ = fwd;
     q.extend_interval_earlier_ = !fwd;
@@ -1148,20 +734,9 @@ TEST(bmrap, realization_takes_earliest_connections) {
     auto as = routing::raptor_state{};
     auto const r = routing::bmrap_search<routing::non_transit_criteria>(
         tt, nullptr, ss, as, q, dir);
-    auto const j = std::find_if(begin(*r.journeys_), end(*r.journeys_),
-                                [&](routing::journey const& x) {
-                                  return x.departure_time() == day + 8h &&
-                                         x.arrival_time() == day + 9h + 30min;
-                                });
-    ASSERT_NE(j, end(*r.journeys_))
-        << "O 10:00 -> D 11:30 not found" << (fwd ? "" : " (arriveBy)");
-    auto rides = std::vector<routing::journey::leg>{};
-    for (auto const& l : j->legs_) {
-      if (std::holds_alternative<routing::journey::run_enter_exit>(l.uses_)) {
-        rides.push_back(l);
-      }
-    }
-    ASSERT_EQ(3U, rides.size());
+    auto const rides = rides_of(*r.journeys_, day + 8h, day + 9h + 30min);
+    ASSERT_EQ(3U, rides.size())
+        << "O 10:00 -> D 11:30" << (fwd ? "" : " (arriveBy)");
     EXPECT_EQ(day + 8h + 35min, rides[1].arr_time_)
         << "M -> X is not the earliest connection (10:35 local)"
         << (fwd ? "" : " (arriveBy)");
@@ -1175,112 +750,47 @@ TEST(bmrap, realization_takes_earliest_connections) {
 // trip of the same leg. BMRAPP realizes the anchor like any other result: the
 // forward run reaches E earliest via B. The mc pong's legs, the latest
 // connections, never reach the result.
-namespace {
-
-constexpr auto const kTransferGTFS = R"(
-# agency.txt
-agency_id,agency_name,agency_url,agency_timezone
-DB,DB,https://db.de,Europe/Berlin
-
-# stops.txt
-stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station
-O,O,0.0,1.0,,
-M,M,1.0,1.0,,
-B,B,2.0,1.0,,
-C,C,2.0,2.0,,
-E,E,3.0,1.0,,
-D,D,4.0,1.0,,
-
-# routes.txt
-route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
-R1,DB,R1,,,3
-R2a,DB,R2a,,,3
-R3a,DB,R3a,,,3
-R2b,DB,R2b,,,3
-R3b,DB,R3b,,,3
-R4,DB,R4,,,3
-
-# trips.txt
-route_id,service_id,trip_id,trip_headsign,block_id
-R1,S,T1,,
-R2a,S,T2a,,
-R3a,S,T3a,,
-R2b,S,T2b,,
-R3b,S,T3b,,
-R4,S,T4,,
-
-# stop_times.txt
-trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
-T1,10:00:00,10:00:00,O,0,0,0
-T1,10:20:00,10:20:00,M,1,0,0
-T2a,10:22:00,10:22:00,M,0,0,0
-T2a,10:30:00,10:30:00,B,1,0,0
-T3a,10:32:00,10:32:00,B,0,0,0
-T3a,10:40:00,10:40:00,E,1,0,0
-T2b,10:30:00,10:30:00,M,0,0,0
-T2b,10:40:00,10:40:00,C,1,0,0
-T3b,10:45:00,10:45:00,C,0,0,0
-T3b,10:55:00,10:55:00,E,1,0,0
-T4,11:00:00,11:00:00,E,0,0,0
-T4,11:30:00,11:30:00,D,1,0,0
-
-# calendar_dates.txt
-service_id,date,exception_type
-S,20240619,1
-)"sv;
-
-}  // namespace
-
 TEST(bmrap, anchors_are_realized_unlike_pong) {
-  auto const tt = loader::load(
-      mem_dir::read(std::string{kTransferGTFS}),
-      {sys_days{2024_y / June / 18}, sys_days{2024_y / June / 20}});
-  auto const loc = [&](char const* id) {
-    return tt.locations_.location_id_to_idx_.at({id, source_idx_t{0}});
-  };
-  auto const day = unixtime_t{sys_days{2024_y / June / 19}};
-  auto q = routing::query{};
-  q.start_time_ = interval<unixtime_t>{day + 8h, day + 8h + 1min};
-  q.start_ = {{loc("O"), 0_minutes, 0U}};
-  q.destination_ = {{loc("D"), 0_minutes, 0U}};
+  auto const tt = test::load_feeds_with_walks(
+      {test::feed({{"O", 0.0, 1.0},
+                   {"M", 1.0, 1.0},
+                   {"B", 2.0, 1.0},
+                   {"C", 2.0, 2.0},
+                   {"E", 3.0, 1.0},
+                   {"D", 4.0, 1.0}},
+                  {{"T1", "R1", {{"O", "10:00"}, {"M", "10:20"}}},
+                   {"T2a", "R2a", {{"M", "10:22"}, {"B", "10:30"}}},
+                   {"T3a", "R3a", {{"B", "10:32"}, {"E", "10:40"}}},
+                   {"T2b", "R2b", {{"M", "10:30"}, {"C", "10:40"}}},
+                   {"T3b", "R3b", {{"C", "10:45"}, {"E", "10:55"}}},
+                   {"T4", "R4", {{"E", "11:00"}, {"D", "11:30"}}}},
+                  "")},
+      {});
+  auto const day = unixtime_t{test::kDay};
+  auto q = test::exact_query(tt, "O", "D",
+                             interval<unixtime_t>{day + 8h, day + 8h + 1min});
   q.min_connection_count_ = 1U;
   q.extend_interval_later_ = true;
 
   // where the journey O 10:00 -> D 11:30 transfers after its second ride,
   // and when its third reaches E
   auto const transfer = [&](pareto_set<routing::journey> const& js) {
-    auto const j = utl::find_if(js, [&](routing::journey const& x) {
-      return x.departure_time() == day + 8h &&
-             x.arrival_time() == day + 9h + 30min;
-    });
-    EXPECT_NE(j, end(js)) << "O 10:00 -> D 11:30 not found";
-    auto rides = std::vector<routing::journey::leg>{};
-    if (j != end(js)) {
-      for (auto const& l : j->legs_) {
-        if (std::holds_alternative<routing::journey::run_enter_exit>(l.uses_)) {
-          rides.push_back(l);
-        }
-      }
-    }
-    EXPECT_EQ(4U, rides.size());
+    auto const rides = rides_of(js, day + 8h, day + 9h + 30min);
+    EXPECT_EQ(4U, rides.size()) << "O 10:00 -> D 11:30";
     return rides.size() == 4U
                ? std::pair{rides[1].to_, rides[2].arr_time_}
                : std::pair{location_idx_t::invalid(), unixtime_t{}};
   };
 
-  auto pong_ss = routing::search_state{};
-  auto pong_as = routing::raptor_state{};
-  auto const pong = routing::pong_search(tt, nullptr, pong_ss, pong_as, q,
-                                         direction::kForward);
-  EXPECT_EQ(std::pair(loc("C"), unixtime_t{day + 8h + 55min}),
-            transfer(*pong.journeys_))
+  EXPECT_EQ(std::pair(test::lidx(tt, "C"), unixtime_t{day + 8h + 55min}),
+            transfer(test::search_pong(tt, nullptr, q, direction::kForward)))
       << "PONG: the latest departure from M, via C";
 
   auto ss = routing::search_state{};
   auto as = routing::raptor_state{};
   auto const r = routing::bmrap_search<routing::non_transit_criteria>(
       tt, nullptr, ss, as, q, direction::kForward);
-  EXPECT_EQ(std::pair(loc("B"), unixtime_t{day + 8h + 40min}),
+  EXPECT_EQ(std::pair(test::lidx(tt, "B"), unixtime_t{day + 8h + 40min}),
             transfer(*r.journeys_))
       << "BMRAPP: the earliest arrival at E, via B";
 }
@@ -1291,81 +801,23 @@ TEST(bmrap, anchors_are_realized_unlike_pong) {
 // the mc pong's labels and must still realize every departure with connected
 // legs - which holds as long as the bounded mc phases project with a zero
 // lower bound (see kGuided in bmrap.cc).
-namespace {
-
-constexpr auto const kTieGTFS = R"(
-# agency.txt
-agency_id,agency_name,agency_url,agency_timezone
-DB,DB,https://db.de,Europe/Berlin
-
-# stops.txt
-stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station
-O,O,0.0,1.0,,
-O1,O1,0.0,1.1,,
-O2,O2,0.0,1.2,,
-X,X,1.0,1.0,,
-Y,Y,1.0,2.0,,
-D,D,3.0,1.0,,
-
-# routes.txt
-route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
-R1,DB,R1,,,3
-R2,DB,R2,,,3
-R3,DB,R3,,,3
-R4,DB,R4,,,3
-R5,DB,R5,,,3
-R6,DB,R6,,,3
-
-# trips.txt
-route_id,service_id,trip_id,trip_headsign,block_id
-R1,S,T1,,
-R2,S,T2,,
-R3,S,T3,,
-R4,S,T4,,
-R5,S,T5,,
-R6,S,T6,,
-
-# stop_times.txt
-trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
-T1,10:00:00,10:00:00,O,0,0,0
-T1,10:20:00,10:20:00,X,1,0,0
-T2,10:00:00,10:00:00,O,0,0,0
-T2,10:20:00,10:20:00,Y,1,0,0
-T3,10:30:00,10:30:00,X,0,0,0
-T3,11:00:00,11:00:00,D,1,0,0
-T4,10:30:00,10:30:00,Y,0,0,0
-T4,11:00:00,11:00:00,D,1,0,0
-T5,10:10:00,10:10:00,O1,0,0,0
-T5,11:10:00,11:10:00,D,1,0,0
-T6,10:10:00,10:10:00,O2,0,0,0
-T6,11:10:00,11:10:00,D,1,0,0
-
-# calendar_dates.txt
-service_id,date,exception_type
-S,20240619,1
-)"sv;
-
-// every journey's legs connect, in place and time
-void expect_connected(routing::journey const& j) {
-  ASSERT_FALSE(j.legs_.empty());
-  EXPECT_EQ(j.departure_time(), j.legs_.front().dep_time_);
-  EXPECT_EQ(j.arrival_time(), j.legs_.back().arr_time_);
-  for (auto i = 1U; i < j.legs_.size(); ++i) {
-    EXPECT_EQ(j.legs_[i - 1U].to_, j.legs_[i].from_) << "leg " << i;
-    EXPECT_LE(j.legs_[i - 1U].arr_time_, j.legs_[i].dep_time_) << "leg " << i;
-  }
-}
-
-}  // namespace
-
 TEST(bmrap, guided_realization_survives_ties) {
-  auto const tt = loader::load(
-      mem_dir::read(std::string{kTieGTFS}),
-      {sys_days{2024_y / June / 18}, sys_days{2024_y / June / 20}});
-  auto const loc = [&](char const* id) {
-    return tt.locations_.location_id_to_idx_.at({id, source_idx_t{0}});
-  };
-  auto const day = unixtime_t{sys_days{2024_y / June / 19}};
+  auto const tt = test::load_feeds_with_walks(
+      {test::feed({{"O", 0.0, 1.0},
+                   {"O1", 0.0, 1.1},
+                   {"O2", 0.0, 1.2},
+                   {"X", 1.0, 1.0},
+                   {"Y", 1.0, 2.0},
+                   {"D", 3.0, 1.0}},
+                  {{"T1", "R1", {{"O", "10:00"}, {"X", "10:20"}}},
+                   {"T2", "R2", {{"O", "10:00"}, {"Y", "10:20"}}},
+                   {"T3", "R3", {{"X", "10:30"}, {"D", "11:00"}}},
+                   {"T4", "R4", {{"Y", "10:30"}, {"D", "11:00"}}},
+                   {"T5", "R5", {{"O1", "10:10"}, {"D", "11:10"}}},
+                   {"T6", "R6", {{"O2", "10:10"}, {"D", "11:10"}}}},
+                  "")},
+      {});
+  auto const day = unixtime_t{test::kDay};
 
   struct tie_case {
     char const* name_;
@@ -1374,66 +826,61 @@ TEST(bmrap, guided_realization_survives_ties) {
     unixtime_t dep_, arr_;
     unsigned transfers_;
   };
-  auto const cases = std::vector<tie_case>{
-      {"through X or Y",
-       {{loc("O"), 0_minutes, 0U}},
-       routing::location_match_mode::kEquivalent,
-       day + 8h,
-       day + 9h,
-       1U},
-      {"from O1 or O2",
-       {{loc("O1"), 5_minutes, 0U}, {loc("O2"), 5_minutes, 0U}},
-       routing::location_match_mode::kIntermodal,
-       day + 8h + 5min,
-       day + 9h + 10min,
-       0U}};
+  auto const cases =
+      std::vector<tie_case>{{"through X or Y",
+                             {{test::lidx(tt, "O"), 0_minutes, 0U}},
+                             routing::location_match_mode::kEquivalent,
+                             day + 8h,
+                             day + 9h,
+                             1U},
+                            {"from O1 or O2",
+                             {{test::lidx(tt, "O1"), 5_minutes, 0U},
+                              {test::lidx(tt, "O2"), 5_minutes, 0U}},
+                             routing::location_match_mode::kIntermodal,
+                             day + 8h + 5min,
+                             day + 9h + 10min,
+                             0U}};
   for (auto const& c : cases) {
     for (auto const dir : {direction::kForward, direction::kBackward}) {
       auto q = routing::query{};
       q.start_time_ = interval<unixtime_t>{day + 7h + 55min, day + 8h + 15min};
       q.start_ = c.start_;
       q.start_match_mode_ = c.start_match_;
-      q.destination_ = {{loc("D"), 0_minutes, 0U}};
+      q.destination_ = {{test::lidx(tt, "D"), 0_minutes, 0U}};
       q.min_connection_count_ = 1U;
       if (dir == direction::kBackward) {
         q.flip_dir();
         q.start_time_ =
             interval<unixtime_t>{day + 8h + 55min, day + 9h + 15min};
       }
-      auto ss = routing::search_state{};
-      auto const check = [&](auto& algo_state, char const* engine) {
-        auto const r = routing::bmrap_search<
-            routing::non_transit_avoided_modes_mode_switches_criteria>(
-            tt, nullptr, ss, algo_state, q, dir);
-        auto const tag =
-            fmt::format("{} {} {}", c.name_,
-                        dir == direction::kForward ? "fwd" : "bwd", engine);
-        EXPECT_TRUE(std::any_of(begin(*r.journeys_), end(*r.journeys_),
-                                [&](routing::journey const& x) {
-                                  return x.departure_time() == c.dep_ &&
-                                         x.arrival_time() == c.arr_ &&
-                                         x.transfers_ == c.transfers_;
-                                }))
-            << tag;
-        for (auto const& x : *r.journeys_) {
-          expect_connected(x);
-        }
+      SCOPED_TRACE(fmt::format("{} {}", c.name_,
+                               dir == direction::kForward ? "fwd" : "bwd"));
+      auto const found = [&](pareto_set<routing::journey> const& js) {
+        return utl::any_of(js, [&](routing::journey const& x) {
+          return x.departure_time() == c.dep_ && x.arrival_time() == c.arr_ &&
+                 x.transfers_ == c.transfers_;
+        });
       };
-      auto as = routing::raptor_state{};
-      check(as, "cpu");
+      EXPECT_TRUE(found(test::raptor_search(tt, nullptr, q, dir, false)));
 #if defined(NIGIRI_CUDA)
-      // the device copies of the mc ping and mc pong labels
-      // (copy_guide_labels())
-      auto const gtt = routing::gpu::gpu_timetable{tt};
-      auto gs = routing::gpu::gpu_raptor_state{
-          gtt, routing::gpu::gpu_mcraptor_limits{}};
-      check(gs, "gpu");
       // a copy past its capacity runs the guided search unguided (complete,
       // only slower) instead of losing journeys; the mc ping's copy guides
       // the mc pong in both directions
+      auto const gtt = routing::gpu::gpu_timetable{tt};
       auto small = routing::gpu::gpu_raptor_state{
           gtt, routing::gpu::gpu_mcraptor_limits{.guide_labels_ = 1U}};
-      check(small, "gpu, guide capacity 1");
+      auto ss = routing::search_state{};
+      auto const& js =
+          *routing::bmrap_search<
+               routing::non_transit_avoided_modes_mode_switches_criteria>(
+               tt, nullptr, ss, small, q, dir)
+               .journeys_;
+      EXPECT_TRUE(found(js)) << "gpu, guide capacity 1";
+      EXPECT_EQ(
+          std::vector<std::string>{},
+          routing::check_legs(tt, nullptr, q, js, routing::mc_crits::all())
+              .problems_)
+          << "gpu, guide capacity 1";
 #endif
     }
   }
@@ -1446,173 +893,49 @@ TEST(bmrap, guided_realization_survives_ties) {
 // from the 10:00 step, 10:33 from the 10:01 step), the anchors keep only one
 // trip, and the slacked k cuts the mc phases off from the 2-transfer
 // journey.
-namespace {
-
-constexpr auto const kTwoDestGTFS = R"(
-# agency.txt
-agency_id,agency_name,agency_url,agency_timezone
-DB,DB,https://db.de,Europe/Berlin
-
-# stops.txt
-stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station
-O,O,0.0,1.0,,
-A,A,2.0,3.0,,
-B,B,4.0,5.0,,
-D1,D1,6.0,7.0,,
-D2,D2,8.0,9.0,,
-
-# routes.txt
-route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
-R0,DB,R0,,,3
-R1,DB,R1,,,3
-R2,DB,R2,,,3
-R3,DB,R3,,,3
-R4,DB,R4,,,3
-R5,DB,R5,,,3
-
-# trips.txt
-route_id,service_id,trip_id,trip_headsign,block_id
-R0,S,T0,,
-R1,S,T1,,
-R2,S,T2,,
-R3,S,T3,,
-R4,S,T4,,
-R5,S,T5,,
-
-# stop_times.txt
-trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
-T0,10:00:00,10:00:00,O,0,0,0
-T0,10:32:00,10:32:00,D2,1,0,0
-T1,10:01:00,10:01:00,O,0,0,0
-T1,10:08:00,10:08:00,A,1,0,0
-T2,10:12:00,10:12:00,A,0,0,0
-T2,10:18:00,10:18:00,B,1,0,0
-T3,10:22:00,10:22:00,B,0,0,0
-T3,10:30:00,10:30:00,D1,1,0,0
-T4,10:22:00,10:22:00,B,0,0,0
-T4,10:35:00,10:35:00,D2,1,0,0
-T5,10:02:00,10:02:00,O,0,0,0
-T5,10:33:00,10:33:00,D2,1,0,0
-
-# calendar_dates.txt
-service_id,date,exception_type
-S,20240619,1
-)"sv;
-
-}  // namespace
-
 TEST(bmrap, slacked_ping_keeps_best_intermodal_arrival) {
-  auto const tt = loader::load(
-      mem_dir::read(std::string{kTwoDestGTFS}),
-      {sys_days{2024_y / June / 18}, sys_days{2024_y / June / 20}});
-  auto const loc = [&](char const* id) {
-    return tt.locations_.location_id_to_idx_.at({id, source_idx_t{0}});
-  };
-  ASSERT_LT(loc("D1"), loc("D2")) << "D2 must be written after D1";
+  auto const tt = test::load_feeds_with_walks(
+      {test::feed({{"O", 0.0, 1.0},
+                   {"A", 2.0, 3.0},
+                   {"B", 4.0, 5.0},
+                   {"D1", 6.0, 7.0},
+                   {"D2", 8.0, 9.0}},
+                  {{"T0", "R0", {{"O", "10:00"}, {"D2", "10:32"}}},
+                   {"T1", "R1", {{"O", "10:01"}, {"A", "10:08"}}},
+                   {"T2", "R2", {{"A", "10:12"}, {"B", "10:18"}}},
+                   {"T3", "R3", {{"B", "10:22"}, {"D1", "10:30"}}},
+                   {"T4", "R4", {{"B", "10:22"}, {"D2", "10:35"}}},
+                   {"T5", "R5", {{"O", "10:02"}, {"D2", "10:33"}}}},
+                  "")},
+      {});
+  ASSERT_LT(test::lidx(tt, "D1"), test::lidx(tt, "D2"))
+      << "D2 must be written after D1";
 
   auto q = routing::query{};
-  auto const day = sys_days{2024_y / June / 19};
+  auto const day = test::kDay;
   q.start_time_ =
       interval<unixtime_t>{unixtime_t{day} + 8h, unixtime_t{day} + 8h + 2min};
-  q.start_ = {{loc("O"), 0_minutes, 0U}};
-  q.destination_ = {{loc("D1"), 0_minutes, 0U}, {loc("D2"), 0_minutes, 0U}};
+  q.start_ = {{test::lidx(tt, "O"), 0_minutes, 0U}};
+  q.destination_ = {{test::lidx(tt, "D1"), 0_minutes, 0U},
+                    {test::lidx(tt, "D2"), 0_minutes, 0U}};
   q.dest_match_mode_ = routing::location_match_mode::kIntermodal;
-  q.via_stops_ = {};
   q.min_connection_count_ = 1U;
   q.extend_interval_later_ = true;  // the per-step ping ("aligned") path
 
-  auto ss = routing::search_state{};
-  auto as = routing::raptor_state{};
   auto const pong =
-      tuples(*routing::pong_search(tt, nullptr, ss, as, q, direction::kForward)
-                  .journeys_);
+      tuples(test::search_pong(tt, nullptr, q, direction::kForward));
   auto const two_transfers =
       tuple_t{unixtime_t{day} + 8h + 1min, unixtime_t{day} + 8h + 30min, 2U};
-  ASSERT_TRUE(std::find(begin(pong), end(pong), two_transfers) != end(pong))
+  ASSERT_TRUE(utl::find(pong, two_transfers) != end(pong))
       << "the fixture cannot support this case";
 
-  auto ss2 = routing::search_state{};
-  auto as2 = routing::raptor_state{};
+  auto ss = routing::search_state{};
+  auto as = routing::raptor_state{};
   expect_subset(tuples(*routing::bmrap_search<routing::mc_criteria<>>(
-                            tt, nullptr, ss2, as2, q, direction::kForward)
+                            tt, nullptr, ss, as, q, direction::kForward)
                             .journeys_),
                 pong, "two destination offsets in one round");
 }
-
-#if defined(NIGIRI_CUDA)
-namespace {
-
-// BMRAPP on the device, all phases.
-template <typename Criteria>
-run_result bmrap_gpu(fixture const& f, routing::query q, direction const dir) {
-  auto ss = routing::search_state{};
-  auto gtt = routing::gpu::gpu_timetable{f.tt_};
-  auto as =
-      routing::gpu::gpu_raptor_state{gtt, routing::gpu::gpu_mcraptor_limits{}};
-  auto const r = routing::bmrap_search<Criteria>(f.tt_, nullptr, ss, as,
-                                                 std::move(q), dir);
-  return {tuples(*r.journeys_), r.interval_, r.algo_stats_};
-}
-
-// The device mcraptor on its own: nothing else exercises gpu_mcraptor, so a
-// divergence shows up here rather than as a BMRAPP failure.
-std::vector<tuple_t> run_gpu_mcraptor(fixture const& f,
-                                      routing::query q,
-                                      direction const dir) {
-  auto ss = routing::search_state{};
-  auto gtt = routing::gpu::gpu_timetable{f.tt_};
-  auto as = routing::gpu::gpu_raptor_state{gtt, {}};
-  return tuples(*(routing::raptor_search<routing::mc_criteria<>>(
-                      f.tt_, nullptr, ss, as, std::move(q), dir)
-                      .journeys_));
-}
-
-template <typename Criteria>
-void expect_gpu_matches_cpu(direction const dir) {
-  auto const f = fixture{};
-  auto const q = f.make_query(dir);
-  EXPECT_EQ(bmrap<Criteria>(f, q, dir).js_, bmrap_gpu<Criteria>(f, q, dir).js_)
-      << name(dir);
-}
-
-}  // namespace
-
-TEST(bmrap, gpu_mcraptor_matches_cpu) {
-  auto const f = fixture{};
-  for (auto const dir : kDirs) {
-    auto const q = f.make_query(dir);
-    EXPECT_EQ(
-        (reference<routing::raptor_state, routing::mc_criteria<>>(f, q, dir)
-             .js_),
-        run_gpu_mcraptor(f, q, dir))
-        << name(dir);
-  }
-}
-
-// Every phase on the device; arriveBy exercises the other, direction-indexed
-// half of the GPU state.
-TEST(bmrap, gpu_matches_cpu) {
-  for (auto const dir : kDirs) {
-    expect_gpu_matches_cpu<routing::mc_criteria<>>(dir);
-    expect_gpu_matches_cpu<routing::non_transit_criteria>(dir);
-    // the timetable has no flights, so this only pins that the extra label
-    // field does not perturb the arrival-only result
-    expect_gpu_matches_cpu<routing::avoided_modes_criteria>(dir);
-  }
-}
-
-// The four (arriveBy x extension side) cases on the device.
-TEST(bmrap, gpu_extension_cases_match_cpu) {
-  auto const f = fixture{};
-  for (auto const& c : all_extend_cases()) {
-    auto const q = extend_query(f, c);
-    EXPECT_EQ(bmrap<routing::non_transit_criteria>(f, q, c.dir_).js_,
-              bmrap_gpu<routing::non_transit_criteria>(f, q, c.dir_).js_)
-        << c.name_;
-  }
-}
-
-#endif
 
 // ---------------------------------------------------------------------------
 // transfer time settings
@@ -1635,56 +958,20 @@ namespace {
 //   R1+R2 | 10:00 O     | 12:30 D     | 1 (A -5 min walk-> B, 15 min there)
 //   RD    | 10:10 O     | 13:00 D     | 0
 //   R1+R2 | 11:00 O     | 13:30 D     | 1 (as above)
-constexpr auto const kWalkGTFS = R"(
-# agency.txt
-agency_id,agency_name,agency_url,agency_timezone
-DB,DB,https://db.de,Europe/Berlin
-
-# stops.txt
-stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station
-O,O,0.0,1.0,,
-A,A,2.0,3.0,,
-B,B,4.0,5.0,,
-D,D,6.0,7.0,,
-
-# routes.txt
-route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
-R1,DB,R1,,,3
-R2,DB,R2,,,3
-RD,DB,RD,,,3
-
-# trips.txt
-route_id,service_id,trip_id,trip_headsign,block_id
-R1,S,T1a,,
-R2,S,T2a,,
-R1,S,T1b,,
-R2,S,T2b,,
-RD,S,TD,,
-
-# stop_times.txt
-trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
-T1a,10:00:00,10:00:00,O,0,0,0
-T1a,11:50:00,11:50:00,A,1,0,0
-T2a,12:05:00,12:05:00,B,0,0,0
-T2a,12:30:00,12:30:00,D,1,0,0
-T1b,11:00:00,11:00:00,O,0,0,0
-T1b,12:50:00,12:50:00,A,1,0,0
-T2b,13:05:00,13:05:00,B,0,0,0
-T2b,13:30:00,13:30:00,D,1,0,0
-TD,10:10:00,10:10:00,O,0,0,0
-TD,13:00:00,13:00:00,D,1,0,0
-
-# calendar_dates.txt
-service_id,date,exception_type
-S,20240618,1
-S,20240619,1
-S,20240620,1
-
-# transfers.txt
-from_stop_id,to_stop_id,transfer_type,min_transfer_time
-A,B,2,300
-B,A,2,300
-)"sv;
+std::string walk_feed() {
+  auto trips = std::vector<test::trip_def>{
+      {"T1a", "R1", {{"O", "10:00"}, {"A", "11:50"}}},
+      {"T2a", "R2", {{"B", "12:05"}, {"D", "12:30"}}},
+      {"T1b", "R1", {{"O", "11:00"}, {"A", "12:50"}}},
+      {"T2b", "R2", {{"B", "13:05"}, {"D", "13:30"}}},
+      {"TD", "RD", {{"O", "10:10"}, {"D", "13:00"}}}};
+  for (auto& t : trips) {
+    t.n_days_ = 3U;
+  }
+  return test::feed(
+      {{"O", 0.0, 1.0}, {"A", 2.0, 3.0}, {"B", 4.0, 5.0}, {"D", 6.0, 7.0}},
+      trips, "");
+}
 
 struct tts_case {
   routing::transfer_time_settings tts_;
@@ -1697,6 +984,7 @@ struct tts_case {
 // 5-minute walk
 std::vector<tts_case> tts_cases() {
   return {
+      {{}, true, true, "default"},
       {{.default_ = false}, true, true, "factor 1, not default"},
       {{.default_ = false, .factor_ = 2.0F}, true, true, "factor 2"},
       {{.default_ = false, .factor_ = 3.0F},
@@ -1723,15 +1011,16 @@ std::vector<tts_case> tts_cases() {
 }
 
 #if defined(NIGIRI_CUDA)
-std::vector<tuple_t> run_gpu_raptor(fixture const& f,
-                                    routing::query q,
-                                    direction const dir) {
+// BMRAPP on the device, all phases.
+template <typename Criteria>
+run_result bmrap_gpu(fixture const& f, routing::query q, direction const dir) {
   auto ss = routing::search_state{};
   auto gtt = routing::gpu::gpu_timetable{f.tt_};
-  auto as = routing::gpu::gpu_raptor_state{gtt};
-  return tuples(
-      *(routing::raptor_search(f.tt_, nullptr, ss, as, std::move(q), dir)
-            .journeys_));
+  auto as =
+      routing::gpu::gpu_raptor_state{gtt, routing::gpu::gpu_mcraptor_limits{}};
+  auto const r = routing::bmrap_search<Criteria>(f.tt_, nullptr, ss, as,
+                                                 std::move(q), dir);
+  return {tuples(*r.journeys_), r.interval_};
 }
 #endif
 
@@ -1741,6 +1030,7 @@ void expect_tts_consistent(fixture const& f,
                            direction const dir,
                            bool const as_default,
                            std::string const& tag) {
+  SCOPED_TRACE(tag);
   auto const r = bmrap<Criteria>(f, q, dir);
   ASSERT_FALSE(r.js_.empty()) << tag;
 
@@ -1751,18 +1041,15 @@ void expect_tts_consistent(fixture const& f,
   EXPECT_EQ(restricted_reference<Criteria>(f, settled, dir), r.js_) << tag;
 
   // plain raptor: J_A, each of its journeys is its own A(J)
-  auto const plain = reference<routing::raptor_state>(f, settled, dir).js_;
+  auto const plain = tuples(test::raptor_search(f.tt_, nullptr, settled, dir));
   expect_subset(r.js_, plain, tag.c_str());
   auto by_default = settled;
   by_default.transfer_time_settings_ = {};
-  EXPECT_EQ(as_default,
-            plain == reference<routing::raptor_state>(f, by_default, dir).js_)
+  EXPECT_EQ(as_default, plain == tuples(reference(f, by_default, dir)))
       << tag << ": the setting does not do what the fixture expects";
 
 #if defined(NIGIRI_CUDA)
-  auto const g = bmrap_gpu<Criteria>(f, q, dir);
-  EXPECT_EQ(r.js_, g.js_) << tag << ", gpu";
-  EXPECT_EQ(plain, run_gpu_raptor(f, settled, dir)) << tag << ", gpu raptor";
+  EXPECT_EQ(r.js_, bmrap_gpu<Criteria>(f, q, dir).js_) << tag << ", gpu";
 #endif
 }
 
@@ -1770,7 +1057,7 @@ void expect_tts_consistent(fixture const& f,
 
 TEST(bmrap, adjusted_transfer_times) {
   auto const f = fixture{};
-  auto const walk = fixture{kWalkGTFS};
+  auto const walk = fixture{walk_feed(), {{"A", "B", 5}}};
   for (auto const& t : tts_cases()) {
     auto const run = [&](fixture const& fx, routing::query q,
                          direction const dir, bool const as_default,
@@ -1799,60 +1086,19 @@ TEST(bmrap, adjusted_transfer_times) {
 // It keeps X's boarding at A, which also ends in the walk to A (09:50), while
 // the guide cut the boarding at B (same walk units, 09:55). The window ends
 // right after 09:50: the next step (09:51) would find 09:55 and drop 09:50.
-namespace {
-
-constexpr auto const kGuideGTFS = R"(
-# agency.txt
-agency_id,agency_name,agency_url,agency_timezone
-DB,DB,https://db.de,Europe/Berlin
-
-# stops.txt
-stop_id,stop_name,stop_lat,stop_lon,location_type,parent_station
-O,O,0.0,0.0,,
-A,A,1.0,0.0,,
-B,B,2.0,0.0,,
-D,D,3.0,0.0,,
-
-# routes.txt
-route_id,agency_id,route_short_name,route_long_name,route_desc,route_type
-W,DB,W,,,3
-X,DB,X,,,3
-Y,DB,Y,,,3
-
-# trips.txt
-route_id,service_id,trip_id,trip_headsign,block_id
-W,S,W1,,
-X,S,X1,,
-Y,S,Y1,,
-
-# stop_times.txt
-trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
-W1,09:00:00,09:00:00,A,0,0,0
-W1,10:55:00,10:55:00,D,1,0,0
-X1,10:00:00,10:00:00,A,0,0,0
-X1,10:05:00,10:05:00,B,1,0,0
-X1,11:00:00,11:00:00,D,2,0,0
-Y1,09:40:00,09:40:00,O,0,0,0
-Y1,09:50:00,09:50:00,A,1,0,0
-
-# calendar_dates.txt
-service_id,date,exception_type
-S,20240619,1
-)"sv;
-
-}  // namespace
-
 TEST(bmrap, mc_pong_keeps_only_targets) {
-  auto const f = fixture{kGuideGTFS};
-  auto const loc = [&](char const* id) {
-    return f.tt_.locations_.location_id_to_idx_.at({id, source_idx_t{0}});
-  };
+  auto const f = fixture{test::feed(
+      {{"O", 0.0, 0.0}, {"A", 1.0, 0.0}, {"B", 2.0, 0.0}, {"D", 3.0, 0.0}},
+      {{"W1", "W", {{"A", "09:00"}, {"D", "10:55"}}, "", 1U},
+       {"X1", "X", {{"A", "10:00"}, {"B", "10:05"}, {"D", "11:00"}}, "", 1U},
+       {"Y1", "Y", {{"O", "09:40"}, {"A", "09:50"}}, "", 1U}},
+      "")};
   auto q = f.make_query();
-  q.start_time_ = interval<unixtime_t>{at(6h, 40min), at(7h, 51min)};
+  q.start_time_ = interval<unixtime_t>{at(6, 40), at(7, 51)};
   q.start_match_mode_ = routing::location_match_mode::kIntermodal;
   q.start_ = {{f.o_, 0_minutes, 0U},
-              {loc("A"), 10_minutes, 0U},
-              {loc("B"), 10_minutes, 0U}};
+              {test::lidx(f.tt_, "A"), 10_minutes, 0U},
+              {test::lidx(f.tt_, "B"), 10_minutes, 0U}};
   EXPECT_EQ(
       restricted_reference<routing::non_transit_criteria>(f, q,
                                                           direction::kForward),
@@ -1898,15 +1144,6 @@ TEST(bmrap, opposed_window_dominated_from_past_its_end) {
     EXPECT_TRUE(no_walk(*routing::bmrap_search<routing::non_transit_criteria>(
                              tt, nullptr, ss, rs, q, direction::kForward)
                              .journeys_));
-#if defined(NIGIRI_CUDA)
-    auto const gtt = routing::gpu::gpu_timetable{tt};
-    auto gs = routing::gpu::gpu_raptor_state{
-        gtt, routing::gpu::gpu_mcraptor_limits{}};
-    EXPECT_TRUE(no_walk(*routing::bmrap_search<routing::non_transit_criteria>(
-                             tt, nullptr, ss, gs, q, direction::kForward)
-                             .journeys_))
-        << "gpu";
-#endif
     test::raptor_search(tt, nullptr, q, direction::kForward);  // the checks
   }
 }

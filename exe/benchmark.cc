@@ -525,8 +525,8 @@ struct context {
   std::vector<unsigned> const& threads_;
   std::vector<unsigned> const& gpu_states_;
   std::ofstream& stats_out_;
-  bool check_backward_;
-  bool check_ontrip_;
+  bool backward_check_;
+  bool ontrip_check_;
   bool paging_validation_;
 #if defined(NIGIRI_CUDA)
   std::optional<routing::gpu::gpu_timetable> const& gpu_tt_;
@@ -680,8 +680,8 @@ void check_searches(context const& ctx,
                     direction const dir,
                     backward_cache& bwd_cache,
                     check_summary& summary) {
-  auto const ontrip = ctx.check_ontrip_ && c.algo_.driver_ == driver::kRange;
-  if (!ctx.check_backward_ && !ontrip) {
+  auto const ontrip = ctx.ontrip_check_ && c.algo_.driver_ == driver::kRange;
+  if (!ctx.backward_check_ && !ontrip) {
     return;
   }
 
@@ -717,7 +717,7 @@ void check_searches(context const& ctx,
                                   .journeys_;
                     });
               };
-              if (ctx.check_backward_) {
+              if (ctx.backward_check_) {
                 report(i,
                        check_backward(
                            ctx.tt_, ctx.rtt_, qs[i].q_, c.res_[i],
@@ -747,7 +747,7 @@ void check_searches(context const& ctx,
             utl::parallel_error_strategy::QUIT_EXEC,
             std::ranges::max(n_parallel));
       });
-  if (ctx.check_backward_) {
+  if (ctx.backward_check_) {
     summary.cell(c, "backward: missing", missing.load());
   }
   if (ontrip) {
@@ -880,8 +880,8 @@ int main(int argc, char* argv[]) {
   auto qa_path = std::filesystem::path{};
   auto stats_path = std::filesystem::path{};
   auto paging_validation = false;
-  auto check_backward = false;
-  auto check_ontrip = false;
+  auto backward_check = false;
+  auto ontrip_check = false;
   auto rt_dump = std::filesystem::path{};
   auto rt_config = std::filesystem::path{};
   auto rt_now_str = std::string{};
@@ -1024,12 +1024,12 @@ int main(int argc, char* argv[]) {
        "bmrap its opposed path): it must return exactly the same journeys "
        "and interval")  //
       ("check_backward",
-       bpo::value(&check_backward)->default_value(check_backward),
+       bpo::value(&backward_check)->default_value(backward_check),
        "per cell, run a backward McRAPTOR (the cell's criteria; GPU if the run "
        "has GPU cells, else CPU) from the arrival of every journey with a "
        "ride: it must find the same criteria (on-trip: one at least as good; "
        "one search per distinct arrival)")  //
-      ("check_ontrip", bpo::value(&check_ontrip)->default_value(check_ontrip),
+      ("check_ontrip", bpo::value(&ontrip_check)->default_value(ontrip_check),
        "per on-trip cell (not bmrap), run a range search with the cell's "
        "criteria over the start times reachable from the query time t within "
        "the travel time limit (GPU if the run has GPU cells, else CPU): as "
@@ -1203,8 +1203,8 @@ int main(int argc, char* argv[]) {
                            .threads_ = threads_v,
                            .gpu_states_ = gpu_states_v,
                            .stats_out_ = stats_out,
-                           .check_backward_ = check_backward,
-                           .check_ontrip_ = check_ontrip,
+                           .backward_check_ = backward_check,
+                           .ontrip_check_ = ontrip_check,
                            .paging_validation_ = paging_validation,
 #if defined(NIGIRI_CUDA)
                            .gpu_tt_ = gpu_tt,

@@ -5,8 +5,6 @@
 #include "nigiri/loader/dir.h"
 #include "nigiri/loader/load.h"
 
-#include "nigiri/routing/raptor/bmrap.h"
-#include "nigiri/routing/raptor/mcraptor.h"
 #include "nigiri/routing/raptor/pong.h"
 #include "nigiri/special_stations.h"
 #include "nigiri/timetable.h"
@@ -185,29 +183,22 @@ TEST(routing, pong_steps_no_further_than_the_ping_covers) {
     });
   };
 
-  auto ss = routing::search_state{};
-  auto rs = routing::raptor_state{};
   for (auto const dir : {direction::kForward, direction::kBackward}) {
     auto const fwd = dir == direction::kForward;
     auto const from = day(fwd ? 0U : 9U, "10:00");
-    auto const q = routing::query{
-        .start_time_ = interval<unixtime_t>{from, from + 1h},
-        .start_ = {{test::lidx(tt, fwd ? "A" : "C"), 0_minutes, 0U}},
-        .destination_ = {{test::lidx(tt, fwd ? "C" : "A"), 0_minutes, 0U}},
-        .min_connection_count_ = 2U,
-        .extend_interval_earlier_ = !fwd,
-        .extend_interval_later_ = fwd};
-    auto const check = [&](pareto_set<routing::journey> const& js,
-                           char const* algo) {
-      EXPECT_TRUE(has(js, day(4, "09:00"), day(5, "12:00"), 0U))
-          << algo << " J " << (fwd ? "fwd" : "bwd");
-      EXPECT_TRUE(has(js, day(4, "12:00"), day(4, "18:00"), 1U))
-          << algo << " K " << (fwd ? "fwd" : "bwd");
-    };
-    check(*routing::pong_search(tt, nullptr, ss, rs, q, dir).journeys_, "pong");
-    check(*routing::bmrap_search<routing::mc_criteria<>>(tt, nullptr, ss, rs, q,
-                                                         dir)
-               .journeys_,
-          "bmrap");
+    auto const js = test::raptor_search(
+        tt, nullptr,
+        routing::query{
+            .start_time_ = interval<unixtime_t>{from, from + 1h},
+            .start_ = {{test::lidx(tt, fwd ? "A" : "C"), 0_minutes, 0U}},
+            .destination_ = {{test::lidx(tt, fwd ? "C" : "A"), 0_minutes, 0U}},
+            .min_connection_count_ = 2U,
+            .extend_interval_earlier_ = !fwd,
+            .extend_interval_later_ = fwd},
+        dir);
+    EXPECT_TRUE(has(js, day(4, "09:00"), day(5, "12:00"), 0U))
+        << "J " << (fwd ? "fwd" : "bwd");
+    EXPECT_TRUE(has(js, day(4, "12:00"), day(4, "18:00"), 1U))
+        << "K " << (fwd ? "fwd" : "bwd");
   }
 }

@@ -2,14 +2,15 @@
 
 #include "gtest/gtest.h"
 
-#include <algorithm>
 #include <numeric>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <vector>
 
 #include "fmt/format.h"
+
+#include "utl/helpers/algorithm.h"
+#include "utl/to_vec.h"
 
 #include "nigiri/loader/dir.h"
 #include "nigiri/loader/load.h"
@@ -128,26 +129,18 @@ struct fixture {
   timetable tt_;
 };
 
-using criteria_t =
-    std::tuple<unixtime_t, unixtime_t, std::uint8_t, std::uint16_t>;
-
 template <typename State>
-std::vector<criteria_t> run(timetable const& tt,
-                            routing::query const& q,
-                            State& state) {
+auto run(timetable const& tt, routing::query const& q, State& state) {
   auto ss = routing::search_state{};
-  auto v = std::vector<criteria_t>{};
-  for (auto const& j : *routing::raptor_search<routing::non_transit_criteria>(
+  auto v = utl::to_vec(*routing::raptor_search<routing::non_transit_criteria>(
                             tt, nullptr, ss, state, q, direction::kForward)
-                            .journeys_) {
-    v.emplace_back(j.start_time_, j.dest_time_, j.transfers_,
-                   j.non_transit_minutes_);
-  }
-  std::sort(begin(v), end(v));
+                            .journeys_,
+                       [](routing::journey const& j) { return j.criteria(); });
+  utl::sort(v);
   return v;
 }
 
-std::vector<criteria_t> run_cpu(timetable const& tt, routing::query const& q) {
+auto run_cpu(timetable const& tt, routing::query const& q) {
   auto state = routing::raptor_state{};
   return run(tt, q, state);
 }

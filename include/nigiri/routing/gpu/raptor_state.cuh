@@ -109,6 +109,11 @@ struct gpu_raptor_state::impl {
     if (mc != nullptr) {
       bounds_dev_[1].ensure(n_locations * kNRounds, stream_);
     }
+    auto const n_max_locations = n_locations + kRtLocationCapacity;
+    for (auto& dq : query_) {
+      dq.is_dest_.reserve((n_max_locations + 63U) / 64U, stream_);
+      dq.dist_to_dest_.reserve(n_max_locations, stream_);
+    }
 
     // ==== RAPTOR ====
     round_touched_stride_ = n_loc_words;
@@ -118,6 +123,13 @@ struct gpu_raptor_state::impl {
 
     // ==== McRAPTOR ====
     if (mc != nullptr) {
+      for (auto& dq : query_) {
+        dq.lb_.reserve(n_max_locations, stream_);
+        dq.lb_host_.reserve(n_max_locations);
+      }
+      no_dest_.is_dest_.reserve((n_max_locations + 63U) / 64U, stream_);
+      large_routes_.resize(tt_.n_routes_);
+
       auto const boardings = mc->boardings_.value_or(kBoardingMax);
       utl::verify(boardings <= (1U << board_ref::kFirstBits),
                   "gpu mcraptor: {} boardings exceed the board ref", boardings);
@@ -172,6 +184,9 @@ struct gpu_raptor_state::impl {
   // grown (rt updates) since the last query on this state
   void resize_rt(unsigned const n_rt_transports) {
     rt_transport_mark_.ensure(n_bitvec_words(n_rt_transports), stream_);
+    if (!breadcrumbs_.empty()) {
+      large_routes_.resize(tt_.n_routes_ + n_rt_transports);
+    }
   }
 
   gpu_timetable const* gtt_;

@@ -193,8 +193,6 @@ gpu_mcraptor<SearchDir, Criteria>::gpu_mcraptor(timetable const& tt,
               "gpu mcraptor: state without mc buffers (gpu_mcraptor_limits)");
   auto& s = *state_.impl_;
   s.resize_rt(rtt == nullptr ? 0U : rtt->n_rt_transports());
-  s.large_routes_.resize(s.tt_.n_routes_ +
-                         (rtt == nullptr ? 0U : rtt->n_rt_transports()));
   reset_arrivals();
   async_byte_fill(s.guide_[kDirIdx].count_, 0, s.stream_);
   if (fill_dest) {

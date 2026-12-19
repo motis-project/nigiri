@@ -50,6 +50,11 @@ struct staged_buffer {
     return pin_.download_async(dev_, n, stream);
   }
 
+  void reserve(std::size_t const n, cudaStream_t const stream) {
+    dev_.ensure(n, stream);
+    pin_.ensure(n);
+  }
+
   device_buffer<T> dev_;
   pinned_host_buffer<T> pin_;
 };
@@ -163,11 +168,11 @@ struct device_query {
 
     td_dest_.upload_async(q.td_dest_, stream);
 
-    auto lb = std::vector<std::uint16_t>{};
+    lb_host_.clear();
     if (with_lb) {
-      dijkstra(tt, rtt, q, dir, lb);
+      dijkstra(tt, rtt, q, dir, lb_host_);
     }
-    lb_.upload_async(lb, stream);  // empty: no lower bounds
+    lb_.upload_async(lb_host_, stream);  // empty: no lower bounds
   }
 
   bool is_intermodal_dest_{false};
@@ -175,6 +180,7 @@ struct device_query {
   staged_buffer<std::uint16_t> dist_to_dest_;
   staged_buffer<location_idx_t> dest_locs_;  // dense is_dest_
   staged_buffer<std::uint16_t> lb_;
+  std::vector<std::uint16_t> lb_host_;
   td_dest_buffers td_dest_;  // no locations: no td offsets
 };
 

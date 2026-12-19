@@ -269,30 +269,23 @@ void add_starts_in_interval(direction const search_dir,
   }
 }
 
-void get_starts(
-    direction const search_dir,
-    timetable const& tt,
-    rt_timetable const* rtt,
-    start_time_t const& start_time,
-    std::vector<offset> const& start_offsets,
-    hash_map<location_idx_t, std::vector<td_offset>> const& start_td_offsets,
-    std::vector<via_stop> const& via_stops,
-    duration_t const max_start_offset,
-    location_match_mode const mode,
-    std::vector<start>& starts,
-    bool const add_ontrip,
-    profile_idx_t const prf_idx,
-    transfer_time_settings const& tts) {
+void get_starts(direction const search_dir,
+                timetable const& tt,
+                rt_timetable const* rtt,
+                start_time_t const& start_time,
+                query const& q,
+                std::vector<start>& starts,
+                bool const add_ontrip) {
   // A via at the start holds wherever the search counts it (see
   // collect_via_destinations).
   auto start_via = hash_set<location_idx_t>{};
-  if (!via_stops.empty()) {
+  if (!q.via_stops_.empty()) {
     for_each_meta(tt, nullptr, location_match_mode::kEquivalent,
-                  via_stops.front().location_,
+                  q.via_stops_.front().location_,
                   [&](location_idx_t const l) { start_via.emplace(l); });
   }
 
-  auto const virt_rtt = rt_virts(rtt, prf_idx);
+  auto const virt_rtt = rt_virts(rtt, q.prf_idx_);
   auto shortest_start = std::array<hash_map<location_idx_t, duration_t>, 2>{};
   auto at_start = std::array<hash_map<location_idx_t, duration_t>, 2>{};
   auto const update_min = [&](via_offset_t const v, location_idx_t const l,
@@ -316,22 +309,23 @@ void get_starts(
       update_min(0U, l, offset, is_walked);
       return;
     }
-    update_min(1U, l, offset + via_stops.front().stay_, is_walked);
-    if (via_stops.front().stay_ != 0_minutes) {
+    update_min(1U, l, offset + q.via_stops_.front().stay_, is_walked);
+    if (q.via_stops_.front().stay_ != 0_minutes) {
       update_min(0U, l, offset, is_walked);
     }
   };
 
   auto const fwd = search_dir == direction::kForward;
-  for (auto const& o : start_offsets) {
-    for_each_meta(tt, virt_rtt, mode, o.target(), [&](location_idx_t const l) {
-      update(l, o.duration(), false);
-    });
+  for (auto const& o : q.start_) {
+    for_each_meta(
+        tt, virt_rtt, q.start_match_mode_, o.target(),
+        [&](location_idx_t const l) { update(l, o.duration(), false); });
   }
-  if (mode != location_match_mode::kIntermodal) {
-    for (auto const& o : start_offsets) {
+  if (q.start_match_mode_ != location_match_mode::kIntermodal) {
+    for (auto const& o : q.start_) {
       for_each_meta(
-          tt, virt_rtt, mode, o.target(), [&](location_idx_t const l) {
+          tt, virt_rtt, q.start_match_mode_, o.target(),
+          [&](location_idx_t const l) {
             // A walk leaves a start stop from the stop: the walks of its
             // virtual locations hold for the trips stopping there.
             if (tt.locations_.is_virt(l) &&
@@ -342,10 +336,12 @@ void get_starts(
             }
             auto const is_via = start_via.contains(rt::static_location(rtt, l));
             for (auto const fp :
-                 get_transfers(tt, rtt, prf_idx, search_dir, l)) {
-              update(fp.target(),
-                     o.duration() + adjusted_transfer_time(tts, fp.duration()),
-                     true, is_via);
+                 get_transfers(tt, rtt, q.prf_idx_, search_dir, l)) {
+              update(
+                  fp.target(),
+                  o.duration() + adjusted_transfer_time(
+                                     q.transfer_time_settings_, fp.duration()),
+                  true, is_via);
             }
           });
     }
@@ -357,7 +353,7 @@ void get_starts(
           start_time,
           [&](interval<unixtime_t> const interval) {
             add_starts_in_interval(search_dir, tt, rtt, interval, l, o, v,
-                                   max_start_offset, prf_idx, starts,
+                                   q.max_start_offset_, q.prf_idx_, starts,
                                    add_ontrip);
           },
           [&](unixtime_t const t) {
@@ -369,7 +365,7 @@ void get_starts(
     }
   }
 
-  for (auto const& [stop, offsets] : start_td_offsets) {
+  for (auto const& [stop, offsets] : q.td_start_) {
     auto const v = static_cast<via_offset_t>(
         start_via.contains(rt::static_location(rtt, stop)) ? 1U : 0U);
     utl::visit(
@@ -377,7 +373,8 @@ void get_starts(
         [&](interval<unixtime_t> const interval) {
           add_starts_in_interval(search_dir, tt, rtt, interval, stop,
                                  location_offset_t{std::span{offsets}}, v,
-                                 max_start_offset, prf_idx, starts, add_ontrip);
+                                 q.max_start_offset_, q.prf_idx_, starts,
+                                 add_ontrip);
         },
         [&](unixtime_t const t) {
           auto const d = get_duration(search_dir, t, offsets, false);
@@ -389,18 +386,6 @@ void get_starts(
           }
         });
   }
-}
-
-void get_starts(direction const search_dir,
-                timetable const& tt,
-                rt_timetable const* rtt,
-                start_time_t const& start_time,
-                query const& q,
-                std::vector<start>& starts,
-                bool const add_ontrip) {
-  get_starts(search_dir, tt, rtt, start_time, q.start_, q.td_start_,
-             q.via_stops_, q.max_start_offset_, q.start_match_mode_, starts,
-             add_ontrip, q.prf_idx_, q.transfer_time_settings_);
 }
 
 void expand_td_offsets(timetable const& tt, rt_timetable const* rtt, query& q) {

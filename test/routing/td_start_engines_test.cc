@@ -1,14 +1,9 @@
 #include "gtest/gtest.h"
 
-#include <tuple>
 #include <vector>
 
 #include "nigiri/loader/dir.h"
 #include "nigiri/loader/load.h"
-#include "nigiri/routing/raptor/bmrap.h"
-#include "nigiri/routing/raptor/mcraptor.h"
-#include "nigiri/routing/raptor/pong.h"
-#include "nigiri/routing/raptor_search.h"
 #include "nigiri/special_stations.h"
 #include "nigiri/timetable.h"
 
@@ -53,17 +48,6 @@ T1,11:00:00,11:00:00,B,2,0,0
 )");
 }
 
-using tuple_t = std::tuple<unixtime_t, unixtime_t, std::uint8_t>;
-
-std::vector<tuple_t> tuples(pareto_set<routing::journey> const& js) {
-  auto v = std::vector<tuple_t>{};
-  for (auto const& j : js) {
-    v.emplace_back(j.start_time_, j.dest_time_, j.transfers_);
-  }
-  std::sort(begin(v), end(v));
-  return v;
-}
-
 struct fixture {
   fixture()
       : tt_{loader::load(test_files(),
@@ -89,42 +73,11 @@ struct fixture {
   location_idx_t a_, b_;
 };
 
-template <typename AlgoState, typename Criteria = void>
-std::vector<tuple_t> range_search(fixture const& f, routing::query q) {
-  auto ss = routing::search_state{};
-  auto as = AlgoState{};
-  return tuples(*routing::raptor_search<Criteria>(
-                     f.tt_, nullptr, ss, as, std::move(q), direction::kForward)
-                     .journeys_);
-}
-
-template <typename AlgoState>
-std::vector<tuple_t> pong(fixture const& f, routing::query q) {
-  auto ss = routing::search_state{};
-  auto as = AlgoState{};
-  return tuples(*routing::pong_search(f.tt_, nullptr, ss, as, std::move(q),
-                                      direction::kForward)
-                     .journeys_);
-}
-
-std::vector<tuple_t> bmrap(fixture const& f, routing::query q) {
-  auto ss = routing::search_state{};
-  auto as = routing::raptor_state{};
-  return tuples(*routing::bmrap_search<routing::mc_criteria<>>(
-                     f.tt_, nullptr, ss, as, std::move(q), direction::kForward)
-                     .journeys_);
-}
-
 // every engine must agree with the plain rRAPTOR reference
 void expect_all_engines_agree(fixture const& f, routing::query const& q) {
-  auto const ref = range_search<routing::raptor_state>(f, q);
-  ASSERT_FALSE(ref.empty()) << "reference found no journey";
-  EXPECT_EQ(ref,
-            (range_search<routing::raptor_state, routing::mc_criteria<>>(f, q)))
-      << "mcraptor";
-  EXPECT_EQ(ref, pong<routing::raptor_state>(f, q)) << "pong (scalar)";
-  EXPECT_EQ(ref, bmrap(f, q)) << "bmrap";
-  test::raptor_search(f.tt_, nullptr, q, direction::kForward);  // adds the GPU
+  EXPECT_FALSE(
+      test::raptor_search(f.tt_, nullptr, q, direction::kForward).empty())
+      << "reference found no journey";
 }
 
 }  // namespace

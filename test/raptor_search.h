@@ -47,7 +47,8 @@ pareto_set<routing::journey> raptor_search(timetable const&,
                                            rt_timetable const*,
                                            routing::query,
                                            direction = direction::kForward,
-                                           bool mc_same_legs = true);
+                                           bool mc_same_legs = true,
+                                           routing::mc_crits = {});
 
 pareto_set<routing::journey> raptor_search(timetable const& tt,
                                            rt_timetable const* rtt,
