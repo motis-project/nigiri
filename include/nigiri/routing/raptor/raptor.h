@@ -127,7 +127,11 @@ struct raptor {
     auto const n = static_cast<std::size_t>(s.n_locations_);
 
     auto const src = std::as_const(s).template get_round_times<Vias>();
-    auto dst = s.template get_bounds<Vias>(slot);
+    auto* const data = s.bounds_storage_[slot].data();
+    auto dst = flat_matrix_view<std::array<delta_t, Vias + 1>>{
+        {reinterpret_cast<std::array<delta_t, Vias + 1>*>(data), n * kNRounds},
+        kNRounds,
+        n};
 
     // Copy k=0 verbatim (rest is folded from here).
     for (auto x = std::size_t{0U}; x != n; ++x) {
@@ -183,7 +187,7 @@ struct raptor {
       }
     }
 
-    return {.data_ = s.bounds_storage_[slot].data(),
+    return {.data_ = data,
             .n_locations_ = static_cast<std::uint32_t>(n),
             .max_k_ = static_cast<std::uint8_t>(n_rows - 1U)};
   }

@@ -83,26 +83,6 @@ struct raptor_state {
             n_locations_};
   }
 
-  template <via_offset_t Vias>
-  flat_matrix_view<std::array<delta_t, Vias + 1>> get_bounds(
-      unsigned const slot) {
-    return {{reinterpret_cast<std::array<delta_t, Vias + 1>*>(
-                 bounds_storage_[slot].data()),
-             n_locations_ * (kMaxTransfers + 2)},
-            kMaxTransfers + 2U,
-            n_locations_};
-  }
-
-  template <via_offset_t Vias>
-  flat_matrix_view<std::array<delta_t, Vias + 1> const> get_bounds(
-      unsigned const slot) const {
-    return {{reinterpret_cast<std::array<delta_t, Vias + 1> const*>(
-                 bounds_storage_[slot].data()),
-             n_locations_ * (kMaxTransfers + 2)},
-            kMaxTransfers + 2U,
-            n_locations_};
-  }
-
   bool skip_optimize_footpaths_{false};
 
   std::array<destinations, 2U> dest_;
