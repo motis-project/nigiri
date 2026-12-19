@@ -12,6 +12,7 @@
 #include "nigiri/timetable.h"
 #include "nigiri/types.h"
 
+#include "../raptor_search.h"
 #include "../transfer_rules_util.h"
 
 using namespace date;
@@ -197,9 +198,6 @@ TEST(routing, pong_steps_no_further_than_the_ping_covers) {
           << algo << " K " << (fwd ? "fwd" : "bwd");
     };
     check(*routing::pong_search(tt, nullptr, ss, rs, q, dir).journeys_, "pong");
-    check(*routing::bmrap_search<routing::mc_criteria<>>(tt, nullptr, ss, rs, q,
-                                                         dir)
-               .journeys_,
-          "bmrap");
+    check(test::search_bmrap(tt, nullptr, q, dir).journeys_, "bmrap");
   }
 }

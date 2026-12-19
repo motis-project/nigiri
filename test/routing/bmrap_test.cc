@@ -123,14 +123,13 @@ struct run_result {
 };
 
 // BMRAPP on the CPU scalar engine; the state type selects the scalar engine
-// (see bmrap_algo_for), so the GPU variant below runs the same assertions.
+// (see kGpu in bmrap.cc).
 template <typename Criteria>
-run_result bmrap(fixture const& f, routing::query q, direction const dir) {
-  auto ss = routing::search_state{};
-  auto as = routing::raptor_state{};
-  auto const r = routing::bmrap_search<Criteria>(f.tt_, nullptr, ss, as,
-                                                 std::move(q), dir);
-  return {tuples(*r.journeys_), r.interval_};
+run_result bmrap(fixture const& f,
+                 routing::query const& q,
+                 direction const dir) {
+  auto const r = test::search_bmrap<Criteria>(f.tt_, nullptr, q, dir);
+  return {tuples(r.journeys_), r.interval_};
 }
 
 // Plain range search: Criteria = void the two-criteria search, i.e. the
@@ -587,11 +586,9 @@ TEST(bmrap, mc_ping_bound_follows_anchor_deadlines) {
 
   auto const day = unixtime_t{test::kDay + date::days{6}};
   auto const j = tuple_t{day + 6h, day + 8h + 10min, 0U};  // 08:00 -> 10:10
-  auto ss = routing::search_state{};
-  auto as = routing::raptor_state{};
-  auto const bm = tuples(*routing::bmrap_search<routing::non_transit_criteria>(
-                              tt, nullptr, ss, as, q, direction::kForward)
-                              .journeys_);
+  auto const bm =
+      tuples(test::search_bmrap<routing::non_transit_criteria>(tt, nullptr, q)
+                 .journeys_);
   ASSERT_FALSE(bm.empty()) << "the anchor itself was not found";
   EXPECT_TRUE(utl::find(bm, j) != end(bm))
       << "the journey walking less, arriving after query + 5 days, is lost";
@@ -629,12 +626,9 @@ TEST(bmrap, anchor_margin_covers_every_trip_count) {
       tt, "O", "D", interval<unixtime_t>{day + 8h, day + 8h + 30min});
 
   auto const j = tuple_t{day + 8h + 20min, day + 13h, 0U};  // 10:20 -> 15:00
-  auto ss = routing::search_state{};
-  auto as = routing::raptor_state{};
   auto const profile =
-      tuples(*routing::bmrap_search<routing::non_transit_criteria>(
-                  tt, nullptr, ss, as, q, direction::kForward)
-                  .journeys_);
+      tuples(test::search_bmrap<routing::non_transit_criteria>(tt, nullptr, q)
+                 .journeys_);
   // a fixed window is BMRAPP's "opposed" case: its anchors come from the same
   // range search and close_anchor_profile()
   EXPECT_TRUE(utl::find(profile, j) != end(profile))
@@ -670,11 +664,9 @@ TEST(bmrap, realization_takes_earliest_connections) {
     q.extend_interval_later_ = fwd;
     q.extend_interval_earlier_ = !fwd;
 
-    auto ss = routing::search_state{};
-    auto as = routing::raptor_state{};
-    auto const r = routing::bmrap_search<routing::non_transit_criteria>(
-        tt, nullptr, ss, as, q, dir);
-    auto const rides = rides_of(*r.journeys_, day + 8h, day + 9h + 30min);
+    auto const r =
+        test::search_bmrap<routing::non_transit_criteria>(tt, nullptr, q, dir);
+    auto const rides = rides_of(r.journeys_, day + 8h, day + 9h + 30min);
     ASSERT_EQ(3U, rides.size())
         << "O 10:00 -> D 11:30" << (fwd ? "" : " (arriveBy)");
     EXPECT_EQ(day + 8h + 35min, rides[1].arr_time_)
@@ -726,12 +718,10 @@ TEST(bmrap, anchors_are_realized_unlike_pong) {
             transfer(test::search_pong(tt, nullptr, q, direction::kForward)))
       << "PONG: the latest departure from M, via C";
 
-  auto ss = routing::search_state{};
-  auto as = routing::raptor_state{};
-  auto const r = routing::bmrap_search<routing::non_transit_criteria>(
-      tt, nullptr, ss, as, q, direction::kForward);
+  auto const r =
+      test::search_bmrap<routing::non_transit_criteria>(tt, nullptr, q);
   EXPECT_EQ(std::pair(test::lidx(tt, "B"), unixtime_t{day + 8h + 40min}),
-            transfer(*r.journeys_))
+            transfer(r.journeys_))
       << "BMRAPP: the earliest arrival at E, via B";
 }
 
@@ -869,12 +859,8 @@ TEST(bmrap, slacked_ping_keeps_best_intermodal_arrival) {
   ASSERT_TRUE(utl::find(pong, two_transfers) != end(pong))
       << "the fixture cannot support this case";
 
-  auto ss = routing::search_state{};
-  auto as = routing::raptor_state{};
-  expect_subset(tuples(*routing::bmrap_search<routing::mc_criteria<>>(
-                            tt, nullptr, ss, as, q, direction::kForward)
-                            .journeys_),
-                pong, "two destination offsets in one round");
+  expect_subset(tuples(test::search_bmrap(tt, nullptr, q).journeys_), pong,
+                "two destination offsets in one round");
 }
 
 // ---------------------------------------------------------------------------
@@ -1042,11 +1028,9 @@ TEST(bmrap, opposed_window_dominated_from_past_its_end) {
                j.non_transit_minutes_ == 0U;
       });
     };
-    auto ss = routing::search_state{};
-    auto rs = routing::raptor_state{};
-    EXPECT_TRUE(no_walk(*routing::bmrap_search<routing::non_transit_criteria>(
-                             tt, nullptr, ss, rs, q, direction::kForward)
-                             .journeys_));
+    EXPECT_TRUE(no_walk(
+        test::search_bmrap<routing::non_transit_criteria>(tt, nullptr, q)
+            .journeys_));
     test::raptor_search(tt, nullptr, q, direction::kForward);  // the checks
   }
 }

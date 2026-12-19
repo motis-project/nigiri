@@ -46,40 +46,8 @@ std::string print_results(timetable const& tt,
 
 namespace {
 
-struct range_result {
-  pareto_set<routing::journey> journeys_;
-  interval<unixtime_t> interval_;
-  pareto_set<routing::journey> last_ontrip_{};
-  std::vector<routing::triple> anchors_{};
-};
-
 routing::result_view view(range_result const& r, std::string_view const label) {
   return {r.journeys_, r.last_ontrip_, r.anchors_, r.interval_, label};
-}
-
-enum class engine : std::uint8_t { kRange, kBmrap };
-
-template <typename State,
-          typename Criteria = void,
-          engine E = engine::kRange,
-          typename... StateArgs>
-range_result run_search(timetable const& tt,
-                        rt_timetable const* rtt,
-                        routing::query const& q,
-                        direction const search_dir,
-                        StateArgs&&... state_args) {
-  auto search_state = routing::search_state{};
-  auto state = State{std::forward<StateArgs>(state_args)...};
-  auto const r = [&]() {
-    if constexpr (E == engine::kBmrap) {
-      return routing::bmrap_search<Criteria>(tt, rtt, search_state, state, q,
-                                             search_dir);
-    } else {
-      return routing::raptor_search<Criteria>(tt, rtt, search_state, state, q,
-                                              search_dir);
-    }
-  }();
-  return {*r.journeys_, r.interval_, {}, r.anchors_};
 }
 
 template <typename Criteria = void, engine E = engine::kRange>
