@@ -127,7 +127,6 @@ struct gpu_raptor_state::impl {
         dq.lb_.reserve(n_max_locations, stream_);
         dq.lb_host_.reserve(n_max_locations);
       }
-      no_dest_.is_dest_.reserve((n_max_locations + 63U) / 64U, stream_);
       large_routes_.resize(tt_.n_routes_);
 
       auto const boardings = mc->boardings_.value_or(kBoardingMax);

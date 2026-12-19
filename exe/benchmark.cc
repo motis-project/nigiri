@@ -1,5 +1,4 @@
 #include <cmath>
-#include <compare>
 #include <cstdio>
 #include <algorithm>
 #include <array>
@@ -24,6 +23,8 @@
 #include "date/date.h"
 
 #include "yaml-cpp/yaml.h"
+
+#include "cista/reflection/comparable.h"
 
 #include "utl/get_or_create.h"
 #include "utl/helpers/algorithm.h"
@@ -223,7 +224,7 @@ queries_t generate_queries(std::uint32_t const n_queries,
 }
 
 struct backward_key {
-  std::strong_ordering operator<=>(backward_key const&) const = default;
+  CISTA_FRIEND_COMPARABLE(backward_key)
 
   routing::mc_crits crits_;
   routing::start_time_t start_time_;

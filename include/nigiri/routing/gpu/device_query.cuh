@@ -52,6 +52,7 @@ struct staged_buffer {
 
   void reserve(std::size_t const n, cudaStream_t const stream) {
     dev_.ensure(n, stream);
+    dev_.clear();
     pin_.ensure(n);
   }
 
