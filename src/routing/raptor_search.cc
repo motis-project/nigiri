@@ -56,16 +56,15 @@ routing_result raptor_search_with_vias(timetable const& tt,
                                        AlgoState& r_state,
                                        query q) {
   auto const run = [&]<bool Rt>() {
+    // Criteria = void: raptor, else McRAPTOR (on the state's mc buffers)
+    constexpr auto const kGpu =
+        std::is_same_v<AlgoState, gpu::gpu_raptor_state>;
     using algo_t = std::conditional_t<
-        std::is_same_v<AlgoState, mcraptor_state>,
-        basic_mcraptor<SearchDir, Criteria>,
-        std::conditional_t<
-            std::is_same_v<AlgoState, gpu::gpu_mcraptor_state>,
-            gpu::gpu_mcraptor<SearchDir, Criteria>,
-            std::conditional_t<
-                std::is_same_v<AlgoState, gpu::gpu_raptor_state>,
-                gpu::gpu_raptor<SearchDir, false>,
-                raptor<SearchDir, Rt, Vias, search_mode::kOneToOne>>>>;
+        std::is_void_v<Criteria>,
+        std::conditional_t<kGpu, gpu::gpu_raptor<SearchDir, false>,
+                           raptor<SearchDir, Rt, Vias>>,
+        std::conditional_t<kGpu, gpu::gpu_mcraptor<SearchDir, Criteria>,
+                           mcraptor<SearchDir, Criteria>>>;
     return search<SearchDir, algo_t>{tt, rtt, s_state, r_state, std::move(q)}
         .execute();
   };
@@ -194,11 +193,11 @@ routing_result raptor_search(timetable const& tt,
   NIGIRI_RAPTOR_SEARCH_INSTANTIATE(                                         \
       S, non_transit_avoided_modes_mode_switches_criteria)
 
-NIGIRI_RAPTOR_SEARCH_INSTANTIATE(raptor_state, mc_criteria<>)
-NIGIRI_MCRAPTOR_SEARCH_INSTANTIATE(mcraptor_state)
+NIGIRI_RAPTOR_SEARCH_INSTANTIATE(raptor_state, void)
+NIGIRI_MCRAPTOR_SEARCH_INSTANTIATE(raptor_state)
 #if defined(NIGIRI_CUDA)
-NIGIRI_RAPTOR_SEARCH_INSTANTIATE(gpu::gpu_raptor_state, mc_criteria<>)
-NIGIRI_MCRAPTOR_SEARCH_INSTANTIATE(gpu::gpu_mcraptor_state)
+NIGIRI_RAPTOR_SEARCH_INSTANTIATE(gpu::gpu_raptor_state, void)
+NIGIRI_MCRAPTOR_SEARCH_INSTANTIATE(gpu::gpu_raptor_state)
 #endif
 
 #undef NIGIRI_MCRAPTOR_SEARCH_INSTANTIATE

@@ -1,34 +1,11 @@
 #include "gtest/gtest.h"
 
-#include "nigiri/routing/raptor/mcraptor.h"
-#include "nigiri/routing/raptor_search.h"
-#include "nigiri/routing/search.h"
-
-#if defined(NIGIRI_CUDA)
-#include "nigiri/routing/gpu/mcraptor.h"
-#endif
-
 #include "../raptor_search.h"
 #include "../transfer_rules_util.h"
 
 using namespace nigiri;
 using namespace nigiri::test;
 using namespace std::chrono_literals;
-
-namespace {
-
-template <typename State, typename Criteria, typename... StateArgs>
-pareto_set<routing::journey> mc_search(timetable const& tt,
-                                       routing::query const& q,
-                                       StateArgs&&... state_args) {
-  auto ss = routing::search_state{};
-  auto state = State{std::forward<StateArgs>(state_args)...};
-  return *routing::raptor_search<Criteria>(tt, nullptr, ss, state, q,
-                                           direction::kForward)
-              .journeys_;
-}
-
-}  // namespace
 
 // No changing vehicles at Q: X1 arrives there by transport (10:30) and cannot
 // go on, X2's walk from P arrives later but may board Y. The arrival by
@@ -48,6 +25,13 @@ TEST(mcraptor_transfer_rules, banned_stop_keeps_walk_ins) {
                        "Q,Q,3,,,,,\n")});
   // the harness also runs every mcraptor engine and expects raptor's journeys
   EXPECT_EQ(at("11:00"), arrival_at(tt, "A", "D", "10:00"));
+
+  // Over a departure interval as well: test::raptor_search runs BMRAPP there,
+  // whose bounds must not prune the walk-in at Q.
+  EXPECT_EQ(1U, raptor_search(tt, nullptr,
+                              exact_query(tt, "A", "D",
+                                          interval{at("09:55"), at("10:05")}))
+                    .size());
 }
 
 // S takes 6 min to change (S,S row), R1 -> R2 15 min: R1 cannot share a
@@ -73,21 +57,11 @@ TEST(mcraptor_transfer_rules, change_within_stop_is_no_walk) {
 
   for (auto const& [to, arr] :
        {std::pair{"D", at("11:10")}, std::pair{"E", at("10:50")}}) {
-    auto const q = exact_query(tt, "A", to, at("10:00"));
-    auto const check = [&](pareto_set<routing::journey> const& js,
-                           char const* engine) {
-      ASSERT_EQ(1U, js.size()) << to << " " << engine;
-      EXPECT_EQ(arr, begin(js)->arrival_time()) << to << " " << engine;
-      EXPECT_EQ(0U, begin(js)->non_transit_minutes_) << to << " " << engine;
-    };
-    check(mc_search<routing::mcraptor_state, routing::non_transit_criteria>(tt,
-                                                                            q),
-          "cpu");
-#if defined(NIGIRI_CUDA)
-    auto const gtt = routing::gpu::gpu_timetable{tt};
-    check(mc_search<routing::gpu::gpu_mcraptor_state,
-                    routing::non_transit_criteria>(tt, q, gtt),
-          "gpu");
-#endif
+    auto const js =
+        raptor_search(tt, nullptr, exact_query(tt, "A", to, at("10:00")),
+                      direction::kForward, true, {.non_transit_ = true});
+    ASSERT_EQ(1U, js.size()) << to;
+    EXPECT_EQ(arr, begin(js)->arrival_time()) << to;
+    EXPECT_EQ(0U, begin(js)->non_transit_minutes_) << to;
   }
 }

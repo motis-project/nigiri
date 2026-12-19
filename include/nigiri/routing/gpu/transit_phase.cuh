@@ -6,8 +6,6 @@
 #include "nigiri/routing/gpu/device_timetable.cuh"
 #include "nigiri/routing/gpu/stride.cuh"
 
-// The transit phase's preparation, shared by GPU raptor (raptor_impl.cuh) and
-// McRAPTOR (mcraptor_impl.cuh).
 namespace nigiri::routing::gpu {
 
 // fn(w, bits) is called by the whole warp (all lanes, same arguments)
@@ -44,25 +42,34 @@ __device__ __forceinline__ void for_each_marked_bit(
   });
 }
 
-// The routes / rt transports (lists) at the stations improved last round into
-// marks: a warp per mark word, long lists by the whole warp. any_marked: set
-// once a marked station has any (none: the search converged, as CPU raptor).
-// keep(location, item): mark item for this location
-template <typename Lists, typename Keep>
+using nigiri::for_each_set_bit;
+
+template <typename Fn>
+__device__ __forceinline__ void for_each_set_bit(
+    device_bitvec<std::uint32_t> const& v, Fn&& f) {
+  for_each_marked_word(
+      v.blocks_, [&](unsigned const w, std::uint32_t const bits) {
+        for_each_set_bit(bits, [&](unsigned const b) { f(w * kWarpSize + b); });
+      });
+}
+
+// convert station marks -> route / rt_transport marks
+// keep(): skips marking if !keep(transport)
+template <typename Lists>
 __device__ void mark_from_locations(
-    device_bitvec<std::uint32_t> const& stations,
-    Lists const& lists,
-    device_bitvec<std::uint32_t>& marks,
+    device_bitvec<std::uint32_t> const& station_mark,
+    Lists const& location_transports,
+    device_bitvec<std::uint32_t>& transport_marks,
     std::uint32_t* const any_marked,
-    Keep&& keep) {
+    auto&& keep) {
   constexpr auto const kInline = 8U;
   auto const lane = get_lane_id();
-  for_each_marked_word(stations.blocks_, [&](unsigned const w,
-                                             std::uint32_t const bits) {
+  for_each_marked_word(station_mark.blocks_, [&](unsigned const w,
+                                                 std::uint32_t const bits) {
     auto const my_i = w * kWarpSize + lane;
     auto n = 0U;
-    if (test_bit(&bits, lane) && my_i < lists.size()) {
-      auto const list = lists[location_idx_t{my_i}];
+    if (test_bit(&bits, lane) && my_i < location_transports.size()) {
+      auto const list = location_transports[location_idx_t{my_i}];
       n = static_cast<unsigned>(list.size());
       if (n != 0U && !*any_marked) {
         atomicOr(any_marked, 1U);
@@ -70,19 +77,20 @@ __device__ void mark_from_locations(
       if (n <= kInline) {
         for (auto j = 0U; j != n; ++j) {
           if (keep(my_i, list[j])) {
-            marks.mark(to_idx(list[j]));
+            transport_marks.mark(to_idx(list[j]));
           }
         }
         n = 0U;  // done on this lane
       }
     }
+
     for_each_set_bit(__ballot_sync(kAllLanes, n != 0U), [&](unsigned const b) {
       auto const src_i = __shfl_sync(kAllLanes, my_i, static_cast<int>(b));
       auto const cnt = __shfl_sync(kAllLanes, n, static_cast<int>(b));
-      auto const list = lists[location_idx_t{src_i}];
+      auto const list = location_transports[location_idx_t{src_i}];
       for (auto j = lane; j < cnt; j += kWarpSize) {
         if (keep(src_i, list[j])) {
-          marks.mark(to_idx(list[j]));
+          transport_marks.mark(to_idx(list[j]));
         }
       }
     });

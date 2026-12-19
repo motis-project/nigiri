@@ -19,6 +19,8 @@ jobs:
       CUDACXX: /usr/local/cuda/bin/nvcc
       CLICOLOR_FORCE: 1
       LD_LIBRARY_PATH: /usr/local/cuda/lib64
+      MC_LIMITS: --mc_breadcrumbs 56000000 --mc_bag_pool_blocks 3000000
+      RT: --rt_dump /home/runner/ci-data/eu/dump_rt --rt_config /home/runner/ci-data/eu/config_europe.yml --rt_now 2026-07-24T14:17
     steps:
       - uses: actions/checkout@v4
 
@@ -37,47 +39,155 @@ jobs:
       - name: nigiri-test
         run: ./build/cuda/nigiri-test
 
+      - name: Configure (CUDA 12.9, Pascal)
+        run: |
+          cmake --preset cuda -B build/cuda-12.9 \
+            -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.9/bin/nvcc \
+            -DCMAKE_CUDA_ARCHITECTURES=61
+
+      - name: Build (CUDA 12.9, Pascal)
+        run: cmake --build build/cuda-12.9 --target nigiri-test
+
+      - name: nigiri-test (CUDA 12.9, Pascal)
+        run: ./build/cuda-12.9/nigiri-test
+
       - name: Save deps
         if: always()
         run: mv deps ~
 
       - name: Import Germany
         run: |
-          ./build/cuda/nigiri-import -r --ignore -i "$HOME/ci-data/ger" \
+          mkdir -p de && ln -sf "$HOME"/ci-data/eu/de_*.gtfs.zip de/
+          ./build/cuda/nigiri-import -r --ignore -i de \
             -o tt.bin \
-            -s 2026-07-01 -n 14 \
+            -s 2026-07-23 -n 14 \
             --link_stop_distance 100 \
             --merge_dupes_intra_source true \
             --merge_dupes_inter_source true \
             --adjust_footpaths true \
             --max_footpath_length 12
 
+      - name: Validate Germany (on-trip, CPU + GPU)
+        run: |
+          ./build/cuda/nigiri-benchmark -p tt.bin \
+            --algo \
+              range:bc \
+              bmrap:mc \
+              bmrap:mc+nt \
+              bmrap:mc+am \
+              bmrap:mc+ms \
+              bmrap:mc+nt+am \
+              bmrap:mc+nt+ms \
+              bmrap:mc+am+ms \
+              bmrap:mc+nt+am+ms \
+              range:mc+nt+am+ms@gpu \
+            --modes s2s c2c \
+            --dirs fwd bwd \
+            --interval_size 0 \
+            --threads 8 \
+            $MC_LIMITS \
+            -n 25
+
+      - name: Validate Germany (bmrap, CPU + GPU)
+        run: |
+          ./build/cuda/nigiri-benchmark -p tt.bin \
+            --algo \
+              range:bc \
+              pong:bc \
+              bmrap:mc+nt+am+ms \
+              range:mc+nt+am+ms@gpu \
+            --modes s2s c2c \
+            --dirs fwd bwd \
+            $MC_LIMITS \
+            --paging_validation true \
+            $RT \
+            -n 25
+
+      - name: Validate Germany (all criteria, opposed, CPU + GPU)
+        run: |
+          ./build/cuda/nigiri-benchmark -p tt.bin \
+            --algo \
+              range:bc \
+              bmrap:mc+nt+am+ms \
+              range:mc+nt+am+ms \
+            --modes s2s c2c \
+            --dirs fwd-opp bwd-opp \
+            --threads 8 \
+            $MC_LIMITS \
+            -n 10
+
+      - name: Validate Germany (all criteria sets, CPU + GPU)
+        run: |
+          ./build/cuda/nigiri-benchmark -p tt.bin \
+            --algo \
+              bmrap:mc \
+              bmrap:mc+nt \
+              bmrap:mc+am \
+              bmrap:mc+ms \
+              bmrap:mc+nt+am \
+              bmrap:mc+nt+ms \
+              bmrap:mc+am+ms \
+              bmrap:mc+nt+am+ms \
+              range:mc+nt+am+ms@gpu \
+            --modes s2s c2c \
+            --dirs fwd bwd \
+            --threads 8 \
+            $MC_LIMITS \
+            -n 5
+
+      - name: Validate Germany (settings, CPU + GPU)
+        run: |
+          # disallow trains: high speed | long distance | night
+          ./build/cuda/nigiri-benchmark -p tt.bin \
+            --algo \
+              range:bc \
+              pong:bc \
+              bmrap:mc+nt+am+ms \
+              range:mc+nt+am+ms@gpu \
+            --modes s2s c2c \
+            --dirs fwd bwd \
+            --allowed_claszes 65513 \
+            --min_transfer_time 5 \
+            --transfer_time_factor 1.5 \
+            --threads 8 \
+            $MC_LIMITS \
+            -n 5
+
+      - name: CUDA Compute Sanitize
+        run: |
+          for tool in memcheck "initcheck --check-api-memory-access no"; do
+            for rt in "" "$RT"; do
+              /usr/local/cuda/bin/compute-sanitizer --tool $tool \
+                --error-exitcode 1 \
+                ./build/cuda/nigiri-benchmark -p tt.bin \
+                --algo \
+                  range:bc@gpu \
+                  bmrap:mc+nt+am+ms@gpu \
+                --modes c2c \
+                --dirs fwd bwd \
+                --gpu_states 1 \
+                $MC_LIMITS \
+                -n 10 $rt
+            done
+          done
+
       - name: Validate Germany (vias=0, CPU + GPU)
         run: |
           ./build/cuda/nigiri-benchmark -p tt.bin \
-            --engines cpu gpu \
-            --algo range pong mcraptor \
+            --algo \
+              range:bc \
+              pong:bc \
+              range:mc \
             --modes s2s c2c s2c c2s \
             --dirs fwd bwd \
             -n 25
 
-      - name: Validate Germany (all criteria, CPU + GPU)
-        run: |
-          ./build/cuda/nigiri-benchmark -p tt.bin \
-            --engines cpu gpu \
-            --algo mcraptor+nt+am+ms \
-            --modes s2s c2c \
-            --dirs fwd bwd \
-            --threads 8 \
-            --mc_breadcrumbs 56000000 \
-            --mc_bag_pool_blocks 3000000 \
-            -n 10
-
       - name: Validate Germany (vias=1, CPU)
         run: |
           ./build/cuda/nigiri-benchmark -p tt.bin \
-            --engines cpu \
-            --algo range pong \
+            --algo \
+              range:bc@cpu \
+              pong:bc@cpu \
             --modes s2s c2c \
             --dirs fwd bwd \
             --vias 1 \
@@ -86,8 +196,9 @@ jobs:
       - name: Validate Germany (vias=2, CPU)
         run: |
           ./build/cuda/nigiri-benchmark -p tt.bin \
-            --engines cpu \
-            --algo range pong \
+            --algo \
+              range:bc@cpu \
+              pong:bc@cpu \
             --modes s2s c2c \
             --dirs fwd bwd \
             --vias 2 \

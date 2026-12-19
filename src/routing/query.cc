@@ -1,5 +1,7 @@
 #include "nigiri/routing/query.h"
 
+#include <algorithm>
+
 #include "utl/verify.h"
 #include "utl/visit.h"
 
@@ -56,6 +58,18 @@ void sanitize_via_stops(timetable const& tt, query& q) {
   }
 }
 
+bool query::is_aligned(direction const search_dir) const {
+  return is_ontrip() ||
+         (search_dir == direction::kForward ? extend_interval_later_
+                                            : extend_interval_earlier_);
+}
+
+query query::flip() const {
+  auto f = *this;
+  f.flip_dir();
+  return f;
+}
+
 void query::flip_dir() {
   std::swap(start_, destination_);
   std::swap(td_start_, td_dest_);
@@ -67,6 +81,7 @@ query& query::sanitize(timetable const& tt) {
   if (max_travel_time_.count() < 0 || max_travel_time_ > kMaxTravelTime) {
     max_travel_time_ = kMaxTravelTime;
   }
+  max_transfers_ = std::min(max_transfers_, kMaxTransfers);
   sanitize_via_stops(tt, *this);
   utl::verify(via_stops_.size() <= kMaxVias,
               "too many via stops: {}, limit: {}", via_stops_.size(), kMaxVias);

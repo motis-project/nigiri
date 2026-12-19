@@ -1,27 +1,25 @@
 #include "./raptor_search.h"
 
-#include <algorithm>
+#include <array>
 #include <iostream>
 #include <optional>
 #include <sstream>
 #include <string_view>
-#include <tuple>
-#include <type_traits>
 #include <vector>
 
 #include "gtest/gtest.h"
 
-#include "utl/helpers/algorithm.h"
-#include "utl/to_vec.h"
-#include "utl/visit.h"
+#include "fmt/ranges.h"
 
 #include "nigiri/common/parse_time.h"
 #include "nigiri/routing/limits.h"
 #include "nigiri/routing/mc_criteria.h"
+#include "nigiri/routing/raptor/bmrap.h"
 #include "nigiri/routing/raptor/mcraptor.h"
 #include "nigiri/routing/raptor/pong.h"
 #include "nigiri/routing/raptor/raptor.h"
 #include "nigiri/routing/raptor_search.h"
+#include "nigiri/routing/result_checks.h"
 #include "nigiri/routing/search.h"
 #include "nigiri/rt/rt_timetable.h"
 #include "nigiri/rt/rt_transfer_rules.h"
@@ -46,231 +44,213 @@ std::string print_results(timetable const& tt,
   return ss.str();
 }
 
-// The barrier: a journey that leaves a search names stops, never the virtual
-// locations the transfer rules are stored at.
-void expect_no_virts(timetable const& tt,
-                     rt_timetable const* rtt,
-                     pareto_set<routing::journey> const& results) {
-  for (auto const& j : results) {
-    for (auto const& l : j.legs_) {
-      EXPECT_EQ(rt::base(tt, rtt, l.from_), l.from_);
-      EXPECT_EQ(rt::base(tt, rtt, l.to_), l.to_);
-      if (auto const* fp = std::get_if<footpath>(&l.uses_); fp != nullptr) {
-        EXPECT_EQ(rt::base(tt, rtt, fp->target()), fp->target());
-      }
-    }
-  }
-}
-
 namespace {
 
-using tuple_t = std::tuple<unixtime_t, unixtime_t, std::uint8_t>;
-
-// what every engine must agree on, whichever equal-value legs it reports
-std::vector<tuple_t> journey_tuples(pareto_set<routing::journey> const& js) {
-  auto v = std::vector<tuple_t>{};
-  for (auto const& j : js) {
-    v.emplace_back(j.start_time_, j.dest_time_, j.transfers_);
-  }
-  std::sort(begin(v), end(v));
-  return v;
+routing::result_view view(range_result const& r, std::string_view const label) {
+  return {r.journeys_, r.last_ontrip_, r.anchors_, r.interval_, label};
 }
 
-#if defined(NIGIRI_CUDA)
-// ... plus the McRAPTOR criteria, for engines optimizing the same ones
-auto criteria(pareto_set<routing::journey> const& js) {
-  auto v = utl::to_vec(js, [](auto const& j) { return j.criteria(); });
-  utl::sort(v);
-  return v;
-}
-#endif
-
-template <typename State,
-          typename Criteria = routing::mc_criteria<>,
-          typename... StateArgs>
-pareto_set<routing::journey> run_search(timetable const& tt,
-                                        rt_timetable const* rtt,
-                                        routing::query const& q,
-                                        direction const search_dir,
-                                        StateArgs&&... state_args) {
-  auto search_state = routing::search_state{};
-  auto state = State{std::forward<StateArgs>(state_args)...};
-  return *routing::raptor_search<Criteria>(tt, rtt, search_state, state, q,
-                                           search_dir)
-              .journeys_;
+template <typename Criteria = void, engine E = engine::kRange>
+auto searcher(timetable const& tt,
+              rt_timetable const* rtt,
+              direction const search_dir) {
+  return [&tt, rtt, search_dir](routing::query const& q) {
+    return run_search<routing::raptor_state, Criteria, E>(tt, rtt, q,
+                                                          search_dir)
+        .journeys_;
+  };
 }
 
 using routing::mc_crits;
-using msd = routing::mode_switches_dim;
-using ntd = routing::non_transit_dim;
 
-// The legs of a McRAPTOR journey reproduce the criteria it was optimized for:
-// each walk (offset, footpath between stops - not the same-stop transfer)
-// adds its non-transit units, the classes of the rides give the avoided-modes
-// and the mode switches.
-void expect_legs_match_criteria(timetable const& tt,
-                                rt_timetable const* rtt,
-                                pareto_set<routing::journey> const& js,
-                                routing::clasz_mask_t const avoided_claszes,
-                                mc_crits const c,
-                                std::string_view const config) {
-  using namespace routing;
-  expect_no_virts(tt, rtt, js);
-  // Between two trips at a stop with transfers.txt rules, the reported walk
-  // is the rule's (fix_transfer_durations); the search counted the footpath it
-  // took (between virtual locations), which the legs then no longer show.
-  auto const rule_sets_walk = [&](journey const& j) {
-    auto const& is_rule_location = tt.transfer_rules_.is_rule_location_;
-    auto const rule_at = [&](location_idx_t const l) {
-      return to_idx(l) < is_rule_location.size() && is_rule_location.test(l);
-    };
-    for (auto i = 1U; i + 1U < j.legs_.size(); ++i) {
-      auto const& l = j.legs_[i];
-      if (std::holds_alternative<footpath>(l.uses_) &&
-          j.legs_[i - 1U].get_run().has_value() &&
-          j.legs_[i + 1U].get_run().has_value() &&
-          (rule_at(l.from_) || rule_at(l.to_))) {
-        return true;
-      }
-    }
-    return false;
-  };
-  for (auto const& j : js) {
-    auto units = 0U;
-    auto avoided = false;
-    auto group = msd::kNoGroup;
-    auto switches = 0U;
-    auto rides = 0U;
-    for (auto const& l : j.legs_) {
-      utl::visit(
-          l.uses_,
-          [&](offset const& o) {
-            units = ntd::add(units,
-                             static_cast<std::uint32_t>(o.duration().count()));
-          },
-          [&](footpath const&) {
-            // the leg spans the walk as adjusted by the transfer time
-            // settings (its footpath holds the raw duration)
-            if (l.from_ != l.to_) {
-              units = ntd::add(units, static_cast<std::uint32_t>(
-                                          (l.arr_time_ - l.dep_time_).count()));
-            }
-          },
-          [&](journey::run_enter_exit const& ree) {
-            ++rides;
-            auto const cl =
-                ree.r_.is_rt()
-                    ? rtt->rt_transport_section_clasz_[ree.r_.rt_][0]
-                    : tt.route_clasz_[tt.transport_route_[ree.r_.t_.t_idx_]];
-            avoided = avoided || is_allowed(avoided_claszes, cl);
-            auto const g = msd::group(cl);
-            switches = std::min(
-                switches + (group != msd::kNoGroup && group != g ? 1U : 0U),
-                msd::kMaxSwitches);
-            group = g;
-          });
-    }
-    auto ss = std::stringstream{};
-    ss << config << ": " << j.departure_time() << " -> " << j.arrival_time();
-    EXPECT_EQ(rides == 0U ? 0U : rides - 1U, unsigned{j.transfers_})
-        << ss.str();
-    if (!rule_sets_walk(j)) {
-      EXPECT_EQ(c.non_transit_ ? units * ntd::kBin : 0U,
-                unsigned{j.non_transit_minutes_})
-          << ss.str();
-    }
-    EXPECT_EQ(c.avoided_modes_ && avoided, j.uses_avoided_mode_) << ss.str();
-    EXPECT_EQ(c.mode_switches_ ? switches : 0U, unsigned{j.mode_switches_})
-        << ss.str();
+void expect_no_problems(routing::check_result const& d,
+                        std::string_view const config) {
+  EXPECT_TRUE(d.problems_.empty())
+      << config << ": " << fmt::format("{}", fmt::join(d.problems_, "; "));
+}
+
+void expect_valid(timetable const& tt,
+                  rt_timetable const* rtt,
+                  routing::query const& q,
+                  range_result const& r,
+                  mc_crits const c,
+                  std::string_view const config) {
+  expect_no_problems(routing::check_valid(tt, rtt, q, view(r, config), c),
+                     config);
+}
+
+void expect_same(timetable const& tt,
+                 routing::query const& q,
+                 direction const search_dir,
+                 range_result const& a,
+                 range_result const& b,
+                 bool const with_legs,
+                 std::string_view const a_label,
+                 std::string_view const b_label) {
+  auto const x = view(a, a_label);
+  auto const y = view(b, b_label);
+  auto const label = fmt::format("{} vs {}", a_label, b_label);
+  expect_no_problems(
+      routing::check_same_journeys({tt, q, search_dir}, x, y, with_legs),
+      label);
+  expect_no_problems(routing::check_same_interval(x, y), label);
+}
+
+template <typename Criteria>
+void expect_found_backward(timetable const& tt,
+                           rt_timetable const* rtt,
+                           routing::query const& q,
+                           direction const search_dir,
+                           range_result const& r,
+                           std::string_view const config) {
+  expect_no_problems(
+      routing::check_backward(tt, rtt, q, view(r, config),
+                              searcher<Criteria>(tt, rtt, flip(search_dir))),
+      config);
+}
+
+template <typename Criteria = void, engine E = engine::kRange>
+void expect_repeat(timetable const& tt,
+                   rt_timetable const* rtt,
+                   routing::query const& q,
+                   direction const search_dir,
+                   range_result const& r,
+                   mc_crits const c,
+                   std::string_view const config) {
+  if (q.is_ontrip()) {
+    return;
   }
+  auto const rq = routing::repeat_query(q, r.interval_, search_dir);
+  auto const repeat =
+      run_search<routing::raptor_state, Criteria, E>(tt, rtt, rq, search_dir);
+  expect_valid(tt, rtt, rq, repeat, c, fmt::format("{} repeat", config));
+  expect_same(tt, q, search_dir, r, repeat, false, config, "repeat");
+}
+
+template <typename Criteria>
+void expect_ontrip(timetable const& tt,
+                   rt_timetable const* rtt,
+                   routing::query const& q,
+                   direction const search_dir,
+                   range_result const& r,
+                   std::string_view const config) {
+  expect_no_problems(
+      routing::check_ontrip({tt, q, search_dir}, view(r, config),
+                            searcher<Criteria>(tt, rtt, search_dir)),
+      fmt::format("{} from a fixed time vs range", config));
+}
+
+mc_crits crits_of(unsigned const bits) {
+  return {.non_transit_ = (bits & 1U) != 0U,
+          .avoided_modes_ = (bits & 2U) != 0U,
+          .mode_switches_ = (bits & 4U) != 0U};
+}
+
+unsigned bits_of(mc_crits const c) {
+  return (c.non_transit_ ? 1U : 0U) | (c.avoided_modes_ ? 2U : 0U) |
+         (c.mode_switches_ ? 4U : 0U);
 }
 
 // McRAPTOR criteria keep every raptor journey (or a variant of it)
 template <typename Criteria>
-pareto_set<routing::journey> expect_superset(timetable const& tt,
-                                             rt_timetable const* rtt,
-                                             routing::query const& q,
-                                             direction const search_dir,
-                                             std::vector<tuple_t> const& base,
-                                             mc_crits const crits,
-                                             std::string_view const config) {
-  auto mc =
-      run_search<routing::mcraptor_state, Criteria>(tt, rtt, q, search_dir);
-  expect_legs_match_criteria(tt, rtt, mc, q.avoided_claszes_, crits, config);
-  auto const mc_tuples = journey_tuples(mc);
-  for (auto const& t : base) {
-    EXPECT_TRUE(std::binary_search(begin(mc_tuples), end(mc_tuples), t))
-        << "raptor journey missing in mcraptor (" << config << ")";
+range_result expect_superset(timetable const& tt,
+                             rt_timetable const* rtt,
+                             routing::query const& q,
+                             direction const search_dir,
+                             std::array<range_result, 8U>& fronts,
+                             unsigned const bits,
+                             std::string_view const config) {
+  auto mc = run_search<routing::raptor_state, Criteria>(tt, rtt, q, search_dir);
+  mc.last_ontrip_ = routing::last_ontrip(
+      q, mc.interval_, search_dir, searcher<Criteria>(tt, rtt, search_dir));
+  for (auto k = 0U; k != bits; ++k) {
+    if ((k & bits) == k) {
+      expect_no_problems(routing::check_same_front(
+                             {tt, q, search_dir}, view(fronts[k], "subset"),
+                             view(mc, "mcraptor"), crits_of(k)),
+                         fmt::format("{} vs subset {}", config, k));
+    }
   }
+  fronts[bits] = mc;
+  expect_valid(tt, rtt, q, mc, crits_of(bits), config);
+
+  expect_ontrip<Criteria>(tt, rtt, q, search_dir, mc,
+                          fmt::format("mcraptor ({})", config));
+  expect_repeat<Criteria>(tt, rtt, q, search_dir, mc, crits_of(bits), config);
   return mc;
 }
 
-#if defined(NIGIRI_CUDA)
-// Compared on values, not legs: racing device inserts may pick other trips of
-// equal value.
 template <typename Criteria>
-void expect_gpu_equal(timetable const& tt,
-                      rt_timetable const* rtt,
-                      routing::query const& q,
-                      direction const search_dir,
-                      routing::gpu::gpu_timetable const& gpu_tt,
-                      pareto_set<routing::journey> const& cpu,
-                      mc_crits const crits,
-                      std::string_view const config) {
-  auto const gpu = run_search<routing::gpu::gpu_mcraptor_state, Criteria>(
-      tt, rtt, q, search_dir, gpu_tt);
-  EXPECT_EQ(criteria(cpu), criteria(gpu)) << "gpu mcraptor (" << config << ")";
-  expect_legs_match_criteria(tt, rtt, gpu, q.avoided_claszes_, crits,
-                             fmt::format("gpu {}", config));
+range_result expect_bmrap(timetable const& tt,
+                          rt_timetable const* rtt,
+                          routing::query const& q,
+                          direction const search_dir,
+                          range_result const& bicrit,
+                          range_result const& mc,
+                          mc_crits const crits,
+                          std::string_view const config) {
+  auto bm = run_search<routing::raptor_state, Criteria, engine::kBmrap>(
+      tt, rtt, q, search_dir);
+  bm.last_ontrip_ = routing::last_ontrip(
+      q, bm.interval_, search_dir,
+      searcher<Criteria, engine::kBmrap>(tt, rtt, search_dir));
+  expect_valid(tt, rtt, q, bm, crits, fmt::format("bmrap {}", config));
+  expect_no_problems(
+      routing::check_same_front({tt, q, search_dir}, view(bm, "bmrap"),
+                                view(bicrit, "raptor"), {}) +=
+      routing::check_no_early_stop({tt, q, search_dir}, view(bm, "bmrap"),
+                                   view(bicrit, "raptor"), {}),
+      config);
+  expect_no_problems(
+      routing::check_restricted_front({tt, q, search_dir}, view(bm, "bmrap"),
+                                      view(mc, "mcraptor"), crits),
+      config);
+  expect_repeat<Criteria, engine::kBmrap>(tt, rtt, q, search_dir, bm, crits,
+                                          fmt::format("bmrap {}", config));
+  return bm;
+}
+
+#if defined(NIGIRI_CUDA)
+std::optional<routing::gpu::gpu_timetable> make_gpu_tt(
+    timetable const& tt, rt_timetable const* rtt, routing::query const& q) {
+  // is_gpu_supported(q, rtt) needs the rtt upload below: its capacity by hand
+  if (!routing::gpu::is_gpu_supported(q) ||
+      (rtt != nullptr &&
+       rtt->n_rt_locations() > routing::gpu::kRtLocationCapacity)) {
+    return std::nullopt;
+  }
+  if (rtt != nullptr) {
+    // Re-upload every call: tests mutate rtt between searches.
+    const_cast<rt_timetable&>(*rtt).gpu_rtt_.ptr_ =
+        routing::gpu::make_gpu_rtt(tt, *rtt);
+  }
+  return std::optional<routing::gpu::gpu_timetable>{std::in_place, tt};
 }
 #endif
 
 }  // namespace
 
-struct range_result {
-  pareto_set<routing::journey> journeys_;
-  interval<unixtime_t> interval_;
-};
-
-static range_result search_range(timetable const& tt,
-                                 rt_timetable const* rtt,
-                                 routing::query q,
-                                 direction const search_dir,
-                                 bool const mc_same_legs) {
-  auto search_state = routing::search_state{};
-  auto algo_state = routing::raptor_state{};
-  auto const result =
-      routing::raptor_search(tt, rtt, search_state, algo_state, q, search_dir);
-  auto results = *result.journeys_;
-  auto const delivered = result.interval_;
-  expect_no_virts(tt, rtt, results);
-  auto const base_tuples = journey_tuples(results);
+static std::array<range_result, 8U> search_range(timetable const& tt,
+                                                 rt_timetable const* rtt,
+                                                 routing::query q,
+                                                 direction const search_dir,
+                                                 bool const mc_same_legs) {
+  auto raptor = run_search<routing::raptor_state>(tt, rtt, q, search_dir);
+  expect_valid(tt, rtt, q, raptor, {}, "raptor");
+  expect_repeat(tt, rtt, q, search_dir, raptor, {}, "raptor");
+  expect_ontrip<void>(tt, rtt, q, search_dir, raptor, "raptor");
   auto const mc = routing::mcraptor_supported(q, rtt);
+  auto fronts = std::array<range_result, 8U>{raptor};
 
 #if defined(NIGIRI_CUDA)
-  // no gpu_available() gate: a CUDA build without a device should fail
-  auto gpu_tt = std::optional<routing::gpu::gpu_timetable>{};
-  if (routing::gpu::is_gpu_supported(q, rtt)) {
-    gpu_tt.emplace(tt);
-    if (rtt != nullptr) {
-      // Re-upload every call: tests mutate rtt between searches.
-      const_cast<rt_timetable&>(*rtt).gpu_rtt_.ptr_ =
-          routing::gpu::make_gpu_rtt(tt, *rtt);
-    }
+  // no device check: a CUDA build without a device should fail
+  auto gpu_tt = make_gpu_tt(tt, rtt, q);
+  if (gpu_tt.has_value()) {
     auto const gpu_results = run_search<routing::gpu::gpu_raptor_state>(
         tt, rtt, q, search_dir, *gpu_tt);
-    expect_no_virts(tt, rtt, gpu_results);
-
-    EXPECT_EQ(print_results(tt, rtt, results),
-              print_results(tt, rtt, gpu_results));
-
-    if (mc) {
-      auto const gpu_plain = run_search<routing::gpu::gpu_mcraptor_state>(
-          tt, rtt, q, search_dir, *gpu_tt);
-      EXPECT_EQ(base_tuples, journey_tuples(gpu_plain)) << "gpu mcraptor";
-      expect_legs_match_criteria(tt, rtt, gpu_plain, q.avoided_claszes_, {},
-                                 "gpu mcraptor");
-    }
+    expect_valid(tt, rtt, q, gpu_results, {}, "gpu raptor");
+    expect_same(tt, q, search_dir, raptor, gpu_results, true, "raptor",
+                "gpu raptor");
   }
 #else
   [[maybe_unused]] static auto const warn_no_cuda_once = [&] {
@@ -284,49 +264,76 @@ static range_result search_range(timetable const& tt,
     // without McRAPTOR criteria, mcraptor is raptor - down to the legs (as
     // found: mcraptor does not run optimize_footpaths)
     auto const mc_plain =
-        run_search<routing::mcraptor_state>(tt, rtt, q, search_dir);
+        run_search<routing::raptor_state, routing::mc_criteria<>>(tt, rtt, q,
+                                                                  search_dir);
     if (mc_same_legs) {
       auto as_found_state = routing::raptor_state{};
       as_found_state.skip_optimize_footpaths_ = true;
       auto as_found_search_state = routing::search_state{};
-      EXPECT_EQ(
-          print_results(tt, rtt,
-                        *routing::raptor_search(tt, rtt, as_found_search_state,
-                                                as_found_state, q, search_dir)
-                             .journeys_),
-          print_results(tt, rtt, mc_plain))
-          << "mcraptor";
+      auto const as_found = routing::raptor_search(
+          tt, rtt, as_found_search_state, as_found_state, q, search_dir);
+      expect_same(tt, q, search_dir,
+                  range_result{*as_found.journeys_, as_found.interval_},
+                  mc_plain, true, "raptor as found", "mcraptor");
     } else {
-      EXPECT_EQ(base_tuples, journey_tuples(mc_plain)) << "mcraptor";
+      expect_same(tt, q, search_dir, raptor, mc_plain, false, "raptor",
+                  "mcraptor");
     }
-    expect_legs_match_criteria(tt, rtt, mc_plain, q.avoided_claszes_, {},
-                               "mcraptor");
+    expect_valid(tt, rtt, q, mc_plain, {}, "mcraptor");
 
     // every set of McRAPTOR criteria: the CPU, then the GPU on its values
-    for (auto i = 1U; i != 8U; ++i) {
-      auto const c = mc_crits{.non_transit_ = (i & 1U) != 0U,
-                              .avoided_modes_ = (i & 2U) != 0U,
-                              .mode_switches_ = (i & 4U) != 0U};
+    auto bms = std::array<range_result, 8U>{};
+    for (auto i = 0U; i != 8U; ++i) {
+      auto const c = crits_of(i);
       auto const name =
           fmt::format("non_transit={} avoided_modes={} mode_switches={}",
                       c.non_transit_, c.avoided_modes_, c.mode_switches_);
       routing::with_mc_criteria(c, [&]<typename Criteria>(Criteria) {
-        [[maybe_unused]] auto const cpu = expect_superset<Criteria>(
-            tt, rtt, q, search_dir, base_tuples, c, name);
-#if defined(NIGIRI_CUDA)
-        // the plain one runs above
-        if constexpr (!std::is_same_v<Criteria, routing::mc_criteria<>>) {
-          if (gpu_tt.has_value()) {
-            expect_gpu_equal<Criteria>(tt, rtt, q, search_dir, *gpu_tt, cpu, c,
-                                       name);
+        auto const cpu = i == 0U ? mc_plain
+                                 : expect_superset<Criteria>(
+                                       tt, rtt, q, search_dir, fronts, i, name);
+        [[maybe_unused]] auto const bm = expect_bmrap<Criteria>(
+            tt, rtt, q, search_dir, raptor, cpu, c, name);
+        for (auto k = 0U; k != i; ++k) {
+          if ((k & i) == k) {
+            expect_no_problems(routing::check_restricted_front(
+                                   {tt, q, search_dir}, view(bms[k], "bmrap"),
+                                   view(cpu, "mcraptor"), crits_of(k)),
+                               fmt::format("{} vs bmrap subset {}", name, k));
           }
+        }
+        bms[i] = bm;
+        expect_found_backward<Criteria>(tt, rtt, q, search_dir,
+                                        i == 0U ? raptor : cpu, name);
+        expect_found_backward<Criteria>(tt, rtt, q, search_dir, bm,
+                                        fmt::format("bmrap {}", name));
+#if defined(NIGIRI_CUDA)
+        if (gpu_tt.has_value()) {
+          // Compared on values, not legs: racing device inserts may pick
+          // other trips of equal value.
+          auto const gpu = run_search<routing::gpu::gpu_raptor_state, Criteria>(
+              tt, rtt, q, search_dir, *gpu_tt,
+              routing::gpu::gpu_mcraptor_limits{});
+          expect_same(tt, q, search_dir, cpu, gpu, false,
+                      fmt::format("mcraptor {}", name),
+                      fmt::format("gpu mcraptor {}", name));
+          expect_valid(tt, rtt, q, gpu, c, fmt::format("gpu {}", name));
+          auto const gpu_bm = run_search<routing::gpu::gpu_raptor_state,
+                                         Criteria, engine::kBmrap>(
+              tt, rtt, q, search_dir, *gpu_tt,
+              routing::gpu::gpu_mcraptor_limits{.guide_labels_ = 1U << 16U});
+          expect_same(tt, q, search_dir, bm, gpu_bm, false,
+                      fmt::format("bmrap {}", name),
+                      fmt::format("gpu bmrap {}", name));
+          expect_valid(tt, rtt, q, gpu_bm, c,
+                       fmt::format("gpu bmrap {}", name));
         }
 #endif
       });
     }
   }
 
-  return {std::move(results), delivered};
+  return fronts;
 }
 
 pareto_set<routing::journey> raptor_search(timetable const& tt,
@@ -422,72 +429,68 @@ pareto_set<routing::journey> raptor_intermodal_search(
   return raptor_search(tt, rtt, std::move(q), search_dir, mc_same_legs);
 }
 
-pareto_set<routing::journey> search_pong(timetable const& tt,
-                                         rt_timetable const* rtt,
-                                         routing::query q,
-                                         direction const search_dir) {
+static range_result pong_range(timetable const& tt,
+                               rt_timetable const* rtt,
+                               routing::query const& q,
+                               direction const search_dir) {
   auto search_state = routing::search_state{};
   auto algo_state = routing::raptor_state{};
-  auto results =
-      *(routing::pong_search(tt, rtt, search_state, algo_state, q, search_dir)
-            .journeys_);
-  expect_no_virts(tt, rtt, results);
+  auto const r =
+      routing::pong_search(tt, rtt, search_state, algo_state, q, search_dir);
+  auto results = range_result{*r.journeys_, r.interval_};
+  results.last_ontrip_ = routing::last_ontrip(q, r.interval_, search_dir,
+                                              searcher(tt, rtt, search_dir));
+  expect_valid(tt, rtt, q, results, {}, "pong");
 
 #if defined(NIGIRI_CUDA)
-  if (routing::gpu::is_gpu_supported(q, rtt)) {
+  if (auto const gpu_tt = make_gpu_tt(tt, rtt, q); gpu_tt.has_value()) {
     auto gpu_search_state = routing::search_state{};
-    auto gpu_timetable = routing::gpu::gpu_timetable{tt};
-    auto gpu_state = routing::gpu::gpu_raptor_state{gpu_timetable};
-    if (rtt != nullptr) {
-      // Re-upload every call: tests mutate rtt between searches.
-      const_cast<rt_timetable&>(*rtt).gpu_rtt_.ptr_ =
-          routing::gpu::make_gpu_rtt(tt, *rtt);
-    }
-    auto gpu_results = *(routing::pong_search(tt, rtt, gpu_search_state,
-                                              gpu_state, q, search_dir)
-                             .journeys_);
-    expect_no_virts(tt, rtt, gpu_results);
-
-    EXPECT_EQ(print_results(tt, rtt, results),
-              print_results(tt, rtt, gpu_results));
+    auto gpu_state = routing::gpu::gpu_raptor_state{*gpu_tt};
+    auto const g = routing::pong_search(tt, rtt, gpu_search_state, gpu_state, q,
+                                        search_dir);
+    auto const gpu_results = range_result{*g.journeys_, g.interval_};
+    expect_valid(tt, rtt, q, gpu_results, {}, "gpu pong");
+    expect_same(tt, q, search_dir, results, gpu_results, true, "pong",
+                "gpu pong");
   }
 #endif
 
   return results;
 }
 
+pareto_set<routing::journey> search_pong(timetable const& tt,
+                                         rt_timetable const* rtt,
+                                         routing::query q,
+                                         direction const search_dir) {
+  return pong_range(tt, rtt, q, search_dir).journeys_;
+}
+
 pareto_set<routing::journey> raptor_search(timetable const& tt,
                                            rt_timetable const* rtt,
                                            routing::query q,
                                            direction const search_dir,
-                                           bool const mc_same_legs) {
-  auto [results, delivered] =
-      search_range(tt, rtt, q, search_dir, mc_same_legs);
-  if (std::holds_alternative<interval<unixtime_t>>(q.start_time_)) {
-    auto const pong_results = search_pong(tt, rtt, q, search_dir);
-    auto const iv = std::get<interval<unixtime_t>>(q.start_time_);
-    auto const in_window = [&](pareto_set<routing::journey> const& set) {
-      auto filtered = pareto_set<routing::journey>{};
-      for (auto const& j : set) {
-        auto const anchor = search_dir == direction::kForward
-                                ? j.departure_time()
-                                : j.arrival_time();
-        if (!q.extend_interval_earlier_) {
-          EXPECT_GE(anchor, iv.from_);
-        }
-        if (!q.extend_interval_later_) {
-          EXPECT_LT(anchor, iv.to_);
-        }
-        if (iv.contains(anchor)) {
-          filtered.add(routing::journey{j});
-        }
-      }
-      return filtered;
-    };
-    EXPECT_EQ(print_results(tt, rtt, in_window(results)),
-              print_results(tt, rtt, in_window(pong_results)));
+                                           bool const mc_same_legs,
+                                           mc_crits const c) {
+  auto const fronts = search_range(tt, rtt, q, search_dir, mc_same_legs);
+  auto const& range = fronts[0];
+  if (!q.is_ontrip() &&
+      (q.is_aligned(search_dir) ||
+       (!q.extend_interval_earlier_ && !q.extend_interval_later_))) {
+    auto const pong = pong_range(tt, rtt, q, search_dir);
+    expect_repeat(tt, rtt, q, search_dir, pong, {}, "pong");
+    if (routing::mcraptor_supported(q, rtt)) {
+      expect_found_backward<routing::mc_criteria<>>(tt, rtt, q, search_dir,
+                                                    pong, "pong");
+    }
+    expect_no_problems(
+        routing::check_same_journeys({tt, q, search_dir}, view(range, "raptor"),
+                                     view(pong, "pong"), true) +=
+        routing::check_no_early_stop({tt, q, search_dir}, view(range, "raptor"),
+                                     view(pong, "pong"), {}),
+        "pong vs raptor");
   }
-  return results;
+  EXPECT_TRUE(bits_of(c) == 0U || routing::mcraptor_supported(q, rtt));
+  return fronts[bits_of(c)].journeys_;
 }
 
 }  // namespace nigiri::test

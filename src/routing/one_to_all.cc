@@ -10,6 +10,7 @@
 
 #include "nigiri/for_each_meta.h"
 #include "nigiri/routing/raptor/raptor.h"
+#include "nigiri/routing/search_location.h"
 #include "nigiri/routing/start_times.h"
 
 namespace nigiri::routing {
@@ -32,14 +33,19 @@ void run_raptor(raptor<SearchDir, Rt, kVias, search_mode::kOneToAll>&& algo,
                 query const& q) {
   auto results = pareto_set<journey>{};
   algo.next_start_time();
+  auto starts = std::vector<start>{};
   for (auto const& s : q.start_) {
     auto const t = SearchDir == direction::kForward ? start_time + s.duration()
                                                     : start_time - s.duration();
     trace("init: time_at_stop={} at {}\n", t, location_idx_t{s.target()});
     nigiri::routing::for_each_meta(
         tt, rt_virts(rtt, q.prf_idx_), q.start_match_mode_, s.target(),
-        [&](nigiri::location_idx_t const l) { algo.add_start(l, t); });
+        [&](nigiri::location_idx_t const l) {
+          starts.push_back(
+              {.time_at_start_ = start_time, .time_at_stop_ = t, .stop_ = l});
+        });
   }
+  algo.add_starts(starts);
 
   auto worst = std::array<unixtime_t, kMaxTransfers + 2U>{};
   worst.fill(worst_time_at_dest);
@@ -75,8 +81,7 @@ template <direction SearchDir, bool Rt>
 raptor_state one_to_all(timetable const& tt,
                         rt_timetable const* rtt,
                         query const& q) {
-  utl::verify(std::holds_alternative<unixtime_t>(q.start_time_),
-              "Start-time must be a time point (unixtime_t)");
+  utl::verify(q.is_ontrip(), "Start-time must be a time point (unixtime_t)");
   utl::verify(q.via_stops_.empty(),
               "One-to-All search not supported with vias");
   auto const& start_time = std::get<unixtime_t>(q.start_time_);
@@ -97,9 +102,8 @@ raptor_state one_to_all(timetable const& tt,
 }
 
 template <direction SearchDir>
-raptor_state one_to_all(timetable const& tt,
-                        rt_timetable const* rtt,
-                        query const& q) {
+raptor_state one_to_all(timetable const& tt, rt_timetable const* rtt, query q) {
+  q.sanitize(tt);
   if (rtt == nullptr) {
     return one_to_all<SearchDir, false>(tt, rtt, q);
   } else {
@@ -159,9 +163,9 @@ void for_each_one_to_all_round_time(
 
 template raptor_state one_to_all<direction::kForward>(timetable const&,
                                                       rt_timetable const*,
-                                                      query const&);
+                                                      query);
 template raptor_state one_to_all<direction::kBackward>(timetable const&,
                                                        rt_timetable const*,
-                                                       query const&);
+                                                       query);
 
 }  // namespace nigiri::routing

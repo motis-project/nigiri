@@ -25,8 +25,6 @@
 #include "nigiri/routing/leg_alternatives.h"
 #include "nigiri/routing/one_to_all.h"
 #include "nigiri/routing/query.h"
-#include "nigiri/routing/raptor/mcraptor.h"
-#include "nigiri/routing/raptor_search.h"
 #include "nigiri/routing/search.h"
 #include "nigiri/rt/create_rt_timetable.h"
 #include "nigiri/rt/frun.h"
@@ -34,11 +32,6 @@
 #include "nigiri/rt/rt_timetable.h"
 #include "nigiri/rt/rt_transfer_rules.h"
 #include "nigiri/timetable.h"
-
-#if defined(NIGIRI_CUDA)
-#include "nigiri/routing/gpu/mcraptor.h"
-#include "nigiri/routing/gpu/raptor.h"
-#endif
 
 #include "../raptor_search.h"
 #include "../transfer_rules_util.h"
@@ -1407,33 +1400,16 @@ TEST(gtfsrt_transfer_rules, banned_departure_keeps_walks_from_neighbours) {
   EXPECT_EQ(at("10:45"), arrival(tt, &rtt, std::pair{"A2", "B"}, "09:00"));
 }
 
-// The journeys from -> to (departing at hhmm) of mcraptor with the walking
-// criterion, on the CPU and, in CUDA builds, the GPU. test::raptor_search only
-// checks them against raptor's departure, arrival and transfers.
-std::vector<std::pair<char const*, pareto_set<routing::journey>>> walk_journeys(
-    timetable const& tt,
-    rt_timetable& rtt,
-    char const* from,
-    char const* to,
-    std::string_view const hhmm) {
-  auto const q = station_query(tt, from, to, at(hhmm));
-  auto const run = [&](auto& state) {
-    auto ss = routing::search_state{};
-    return *routing::raptor_search<routing::non_transit_criteria>(
-                tt, &rtt, ss, state, q, direction::kForward)
-                .journeys_;
-  };
-  auto res =
-      std::vector<std::pair<char const*, pareto_set<routing::journey>>>{};
-  auto cpu = routing::mcraptor_state{};
-  res.emplace_back("cpu", run(cpu));
-#if defined(NIGIRI_CUDA)
-  rtt.gpu_rtt_.ptr_ = routing::gpu::make_gpu_rtt(tt, rtt);
-  auto const gtt = routing::gpu::gpu_timetable{tt};
-  auto gpu = routing::gpu::gpu_mcraptor_state{gtt};
-  res.emplace_back("gpu", run(gpu));
-#endif
-  return res;
+pareto_set<routing::journey> walk_journeys(timetable const& tt,
+                                           rt_timetable const& rtt,
+                                           char const* from,
+                                           char const* to,
+                                           std::string_view const hhmm) {
+  test::raptor_search(
+      tt, &rtt,
+      station_query(tt, from, to, interval{at(hhmm), at(hhmm) + 10_minutes}));
+  return test::raptor_search(tt, &rtt, station_query(tt, from, to, at(hhmm)),
+                             direction::kForward, true, {.non_transit_ = true});
 }
 
 // F has 15 min to change at S3 (other arrivals 6 min) and moves there: it
@@ -1450,13 +1426,10 @@ TEST(gtfsrt_transfer_rules, change_at_real_time_location_is_no_walk) {
   update(tt, rtt, {{"F", {{.seq_ = 2U, .stop_id_ = "S1", .assigned_ = "S3"}}}});
   ASSERT_LT(0U, rtt.n_rt_locations());
   EXPECT_EQ(at("11:20"), arrival(tt, &rtt, kAtoC));
-  for (auto const& [engine, js] : walk_journeys(tt, rtt, "A", "C", "10:00")) {
-    EXPECT_EQ(1U, js.size()) << engine;
-    for (auto const& j : js) {
-      EXPECT_EQ(at("11:20"), j.arrival_time()) << engine;
-      EXPECT_EQ(0U, j.non_transit_minutes_) << engine;
-    }
-  }
+  auto const js = walk_journeys(tt, rtt, "A", "C", "10:00");
+  ASSERT_EQ(1U, js.size());
+  EXPECT_EQ(at("11:20"), begin(js)->arrival_time());
+  EXPECT_EQ(0U, begin(js)->non_transit_minutes_);
 }
 
 // Y moves onto S4, where no arrival may change to it: all changes at S4 are
@@ -1480,14 +1453,12 @@ TEST(gtfsrt_transfer_rules, track_change_onto_banned_platform_keeps_walk_ins) {
     ASSERT_EQ("S4", stop_id_at(tt, rtt, "Y", 0U)) << rules;
     ASSERT_EQ(n_rt_locations, rtt.n_rt_locations()) << rules;
     EXPECT_EQ(at("11:00"), arrival(tt, &rtt, std::pair{"O", "E"})) << rules;
-    for (auto const& [engine, js] : walk_journeys(tt, rtt, "O", "E", "10:00")) {
-      EXPECT_EQ(1U, js.size()) << rules << ", " << engine;
-      for (auto const& j : js) {
-        auto const first = utl::find_if(j.legs_, test::is_transit);
-        ASSERT_NE(end(j.legs_), first) << rules << ", " << engine;
-        EXPECT_EQ(at("10:05"), first->dep_time_) << rules << ", " << engine;
-      }
-    }
+    auto const js = walk_journeys(tt, rtt, "O", "E", "10:00");
+    ASSERT_EQ(1U, js.size()) << rules;
+    auto const& legs = begin(js)->legs_;
+    auto const first = utl::find_if(legs, test::is_transit);
+    ASSERT_NE(end(legs), first) << rules;
+    EXPECT_EQ(at("10:05"), first->dep_time_) << rules;
   }
 }
 

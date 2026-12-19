@@ -490,6 +490,11 @@ constexpr direction flip(direction const dir) {
   return Dir == direction::kForward ? dir : flip(dir);
 }
 
+template <direction Dir>
+constexpr bool is_better(auto const a, auto const b) {
+  return Dir == direction::kForward ? a < b : a > b;
+}
+
 inline std::string_view to_str(direction const d) {
   return d == direction::kForward ? "FWD" : "BWD";
 }

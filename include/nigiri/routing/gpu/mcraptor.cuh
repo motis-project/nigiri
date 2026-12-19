@@ -3,6 +3,7 @@
 #include "nigiri/routing/gpu/mcraptor.h"
 
 #include <algorithm>
+#include <array>
 #include <numeric>
 #include <ranges>
 #include <tuple>
@@ -22,6 +23,7 @@
 #include "nigiri/routing/gpu/launch.cuh"
 #include "nigiri/routing/gpu/mcraptor_impl.cuh"
 #include "nigiri/routing/gpu/pinned_host_buffer.cuh"
+#include "nigiri/routing/gpu/raptor_state.cuh"
 #include "nigiri/routing/gpu/timetable_impl.cuh"
 #include "nigiri/routing/raptor/mc_reconstruct.h"
 #include "nigiri/routing/raptor/mcraptor.h"
@@ -31,159 +33,7 @@
 
 namespace nigiri::routing::gpu {
 
-struct gpu_mcraptor_state::impl {
-  impl(gpu_timetable const& gtt, gpu_mcraptor_limits const& limits)
-      : tt_{gtt.impl_->to_device_timetable()} {
-    auto const boardings = limits.boardings_.value_or(kBoardingMax);
-    utl::verify(boardings <= (1U << board_ref::kFirstBits),
-                "gpu mcraptor: {} boardings exceed the board ref", boardings);
-    cudaStreamCreate(&stream_);
-
-    auto const n_locations = tt_.n_locations_;
-
-    bags_.resize(static_cast<std::size_t>(n_locations) * kBagInlineSize);
-    async_byte_fill(bags_, 0xFF, stream_);
-
-    bag_pool_cap_ = limits.bag_pool_blocks_.value_or(
-        std::clamp(n_locations / 2U, kBagPoolMin, kBagPoolMax));
-    bag_pool_.resize(static_cast<std::size_t>(bag_pool_cap_) *
-                     kBagPoolBlockSize);
-    async_byte_fill(bag_pool_, 0xFF, stream_);
-
-    bag_chain_next_.resize(bag_pool_cap_);
-    async_byte_fill(bag_chain_next_, 0xFF /* kNoIdx */, stream_);
-
-    bag_chain_head_.resize(n_locations);
-    async_byte_fill(bag_chain_head_, 0xFF /* kNoIdx */, stream_);
-
-    bag_locks_.resize(n_locations);
-    bag_n_slots_.resize(n_locations);
-    for (auto d = 0U; d != 2U; ++d) {
-      dest_bag_[d].resize(kDestBagSize);
-      dest_best_key_[d].resize(kMaxTransfers + 2U);
-      dest_best_total_[d].resize(kMaxTransfers + 2U);
-      dest_lock_[d].resize(1U);
-    }
-
-    auto const arena_cap =
-        limits.breadcrumbs_.has_value()
-            ? std::size_t{*limits.breadcrumbs_}
-            : std::clamp(static_cast<std::size_t>(n_locations) *
-                             kArenaSizeLocationFactorHeuristic,
-                         std::size_t{kArenaMin}, std::size_t{kArenaMax});
-    utl::verify(arena_cap < mc_label::kDemoted,
-                "gpu mcraptor: {} breadcrumbs exceed the label's {}-bit index",
-                arena_cap, mc_label::kBreadcrumbBits);
-    breadcrumbs_.resize(arena_cap);
-
-    touched_.resize(n_bitvec_words(n_locations));
-    station_mark_.resize(n_bitvec_words(n_locations));
-    prev_station_mark_.resize(n_bitvec_words(n_locations));
-    route_mark_.resize(n_bitvec_words(tt_.n_routes_));
-
-    route_list_.resize(tt_.n_routes_);
-    route_list_count_.resize(1U);
-    large_routes_.resize(tt_.n_routes_);
-    large_route_count_.resize(1U);
-    huge_route_count_.resize(1U);
-
-    auto const n_route_stops = tt_.route_of_stop_.data_.size();
-    et_task_list_.resize(std::min<std::size_t>(
-        n_route_stops, limits.et_tasks_.value_or(kEtTaskMax)));
-
-    et_task_count_.resize(1U);
-    board_used_size_.resize(1U);
-    any_marked_.resize(1U);
-    done_.resize(1U);
-    counters_.resize(kNCounters);
-
-    board_ref_.resize(n_route_stops);
-    auto const n_boardings =
-        std::min<std::size_t>(n_route_stops * kSmallRouteBagSize, boardings);
-    board_trips_.resize(n_boardings);
-    board_parents_.resize(n_boardings);
-    board_criteria_.resize(n_boardings);
-
-    // a buffer per resident warp (the grids are resident)
-    auto device = 0;
-    auto n_sms = 0;
-    auto sm_threads = 0;
-    cudaGetDevice(&device);
-    cudaDeviceGetAttribute(&n_sms, cudaDevAttrMultiProcessorCount, device);
-    cudaDeviceGetAttribute(&sm_threads, cudaDevAttrMaxThreadsPerMultiProcessor,
-                           device);
-    pairwise_.resize(static_cast<std::size_t>(n_sms * sm_threads) / kWarpSize *
-                     kPairwiseBufferSize);
-  }
-
-  ~impl() {
-    // finish work before cudaFree() in member dtors
-    cudaStreamSynchronize(stream_);
-    cudaStreamDestroy(stream_);
-  }
-
-  void resize_rt(unsigned const n_rt_transports) {
-    // per query: the rt timetable may be absent or have grown
-    rt_transport_mark_.ensure(n_bitvec_words(n_rt_transports), stream_);
-  }
-
-  device_timetable tt_;
-
-  thrust::device_vector<mc_label_t> bags_;
-  thrust::device_vector<mc_label_t> bag_pool_;
-  thrust::device_vector<std::uint32_t> bag_chain_next_;
-  thrust::device_vector<std::uint32_t> bag_chain_head_;
-  std::uint32_t bag_pool_cap_;
-  thrust::device_vector<std::uint32_t> bag_locks_;
-  thrust::device_vector<bag_n_slots_t> bag_n_slots_;
-  thrust::device_vector<mc_label_t> dest_bag_[2];
-  thrust::device_vector<std::uint32_t> dest_lock_[2];
-  thrust::device_vector<std::uint32_t> dest_best_key_[2];
-  thrust::device_vector<std::uint32_t> dest_best_total_[2];
-  thrust::device_vector<mc_breadcrumb> breadcrumbs_;
-
-  thrust::device_vector<std::uint32_t> touched_;
-  thrust::device_vector<std::uint32_t> station_mark_;
-  thrust::device_vector<std::uint32_t> prev_station_mark_;
-  thrust::device_vector<std::uint32_t> route_mark_;
-  device_buffer<std::uint32_t> rt_transport_mark_;  // zeroed by next_start_time
-
-  thrust::device_vector<std::uint32_t> route_list_;
-  thrust::device_vector<std::uint32_t> route_list_count_;
-  thrust::device_vector<std::uint32_t> large_routes_;
-  thrust::device_vector<std::uint32_t> large_route_count_;
-  thrust::device_vector<std::uint32_t> huge_route_count_;
-
-  thrust::device_vector<route_stop_idx_t> et_task_list_;
-  thrust::device_vector<std::uint32_t> et_task_count_;
-
-  thrust::device_vector<board_ref> board_ref_;
-  thrust::device_vector<packed_trip_t> board_trips_;
-  thrust::device_vector<breadcrumb_idx_t> board_parents_;
-  thrust::device_vector<stored_criteria_t> board_criteria_;
-  thrust::device_vector<pairwise_boarding> pairwise_;
-
-  thrust::device_vector<std::uint32_t> board_used_size_;
-  thrust::device_vector<std::uint32_t> any_marked_;
-  thrust::device_vector<std::uint32_t> done_;
-  pinned_host_buffer<std::uint32_t> done_pin_;
-  thrust::device_vector<std::uint32_t> counters_;
-
-  device_query query_[2];
-
-  pinned_host_buffer<mc_start_label> starts_pin_;
-  device_buffer<mc_start_label> starts_dev_;
-
-  device_buffer<gpu_mc_journey> rec_out_;
-  pinned_host_buffer<gpu_mc_journey> rec_host_out_;
-  pinned_host_buffer<std::uint32_t> counters_pin_;
-  device_buffer<std::uint32_t> rec_count_;
-  pinned_host_buffer<std::uint32_t> rec_count_pin_;
-
-  cudaStream_t stream_;
-};
-
-// ---- kernels ----------------------------------------------------------------
+// ---- kernels ----
 
 template <direction SearchDir, typename Criteria>
 __global__ void mc_init_arrivals_kernel(mcraptor_impl<SearchDir, Criteria> r) {
@@ -284,6 +134,12 @@ __global__ void mc_demote_bags_kernel(mcraptor_impl<SearchDir, Criteria> r) {
   r.demote_bags();
 }
 
+template <direction SearchDir, typename Criteria>
+__global__ void mc_copy_guide_labels_kernel(
+    mcraptor_impl<SearchDir, Criteria> r) {
+  r.copy_guide_labels();
+}
+
 // one thread per destination bag slot; the journeys are packed at the front
 template <direction SearchDir, typename Criteria>
 __global__ void mc_reconstruct_kernel(location_idx_t const* const dest_list,
@@ -305,13 +161,14 @@ __global__ void mc_reconstruct_kernel(location_idx_t const* const dest_list,
   r.collect_chain(dest, label, &out[atomicAdd(out_count, 1U)]);
 }
 
-// ---- algorithm --------------------------------------------------------------
+// ---- algorithm ----
 
 template <direction SearchDir, typename Criteria>
 gpu_mcraptor<SearchDir, Criteria>::gpu_mcraptor(timetable const& tt,
                                                 rt_timetable const* rtt,
-                                                gpu_mcraptor_state& state,
-                                                query const& q)
+                                                gpu_raptor_state& state,
+                                                query const& q,
+                                                bool const fill_dest)
     : tt_{tt},
       rtt_{rtt},
       gpu_rtt_{rtt == nullptr ? nullptr
@@ -324,20 +181,39 @@ gpu_mcraptor<SearchDir, Criteria>::gpu_mcraptor(timetable const& tt,
       required_filters_{required_filters(q)},
       transfer_time_settings_{q.transfer_time_settings_},
       prf_idx_{q.prf_idx_},
-      worst_at_dest_{kInvalidDelta<SearchDir>} {
+      worst_at_dest_{kInvalidDelta<SearchDir>},
+      start_{.offsets_ = &q.start_,
+             .mode_ = q.start_match_mode_,
+             .td_ = &q.td_start_} {
   utl::verify(q.via_stops_.empty(), "gpu mcraptor: via stops not supported");
   utl::verify(rtt == nullptr || gpu_rtt_ != nullptr,
               "gpu mcraptor: rt search requires the uploaded device rt "
               "timetable (rt_timetable::gpu_rtt_)");
-  state_.impl_->resize_rt(rtt == nullptr ? 0U : rtt->n_rt_transports());
+  utl::verify(!state_.impl_->breadcrumbs_.empty(),
+              "gpu mcraptor: state without mc buffers (gpu_mcraptor_limits)");
+  auto& s = *state_.impl_;
+  s.resize_rt(rtt == nullptr ? 0U : rtt->n_rt_transports());
   reset_arrivals();
-  state_.impl_->query_[kDirIdx].set(tt, rtt, q, SearchDir, kUseLowerBounds,
-                                    state_.impl_->stream_);
+  async_byte_fill(s.guide_[kDirIdx].count_, 0, s.stream_);
+  if (fill_dest) {
+    s.query_[kDirIdx].set(tt, rtt, q, SearchDir, kUseLowerBounds, s.stream_);
+  }
+}
+
+inline guide_view to_view(gpu_raptor_state::impl& s, unsigned const dir_idx) {
+  auto const ptr = [](auto& v) { return thrust::raw_pointer_cast(v.data()); };
+  auto& g = s.guide_[dir_idx];
+  return {.labels_ = {ptr(s.guide_labels_), s.guide_labels_.size()},
+          .begin_ = ptr(g.begin_),
+          .n_ = ptr(g.n_),
+          .count_ = ptr(g.count_),
+          .other_count_ = ptr(s.guide_[dir_idx ^ 1U].count_),
+          .overflow_ = ptr(g.overflow_)};
 }
 
 template <direction SearchDir, typename Criteria>
 mcraptor_impl<SearchDir, Criteria> make_impl(
-    gpu_mcraptor_state::impl& s,
+    gpu_raptor_state::impl& s,
     unsigned const dir_idx,
     transfer_time_settings const& tts,
     clasz_mask_t const allowed_claszes,
@@ -362,10 +238,10 @@ mcraptor_impl<SearchDir, Criteria> make_impl(
       .worst_at_dest_ = worst_at_dest,
       .starts_ = starts,
       .q_ = s.query_[dir_idx].view(),
-      .bags_ = to_mutable_view(s.bags_),
-      .bag_pool_ = to_mutable_view(s.bag_pool_),
-      .bag_chain_head_ = {to_mutable_view(s.bag_chain_head_)},
-      .bag_chain_next_ = to_mutable_view(s.bag_chain_next_),
+      .bags_ = s.bags_,
+      .bag_pool_ = s.bag_pool_,
+      .bag_chain_head_ = {s.bag_chain_head_},
+      .bag_chain_next_ = s.bag_chain_next_,
       .bag_pool_count_ = ptr(s.counters_) + kCounterBagPool,
       .bag_n_slots_ = {to_mutable_view(s.bag_n_slots_)},
       .bag_locks_ = {to_mutable_view(s.bag_locks_)},
@@ -373,7 +249,7 @@ mcraptor_impl<SearchDir, Criteria> make_impl(
       .dest_lock_ = ptr(s.dest_lock_[dir_idx]),
       .dest_best_key_ = to_mutable_view(s.dest_best_key_[dir_idx]),
       .dest_best_total_ = to_mutable_view(s.dest_best_total_[dir_idx]),
-      .breadcrumbs_ = to_mutable_view(s.breadcrumbs_),
+      .breadcrumbs_ = s.breadcrumbs_,
       .n_breadcrumbs_ = ptr(s.counters_) + kCounterBreadcrumbs,
       .touched_ = {to_mutable_view(s.touched_)},
       .station_mark_ = {to_mutable_view(s.station_mark_)},
@@ -385,14 +261,15 @@ mcraptor_impl<SearchDir, Criteria> make_impl(
       .large_routes_ = to_mutable_view(s.large_routes_),
       .large_route_count_ = ptr(s.large_route_count_),
       .huge_route_count_ = ptr(s.huge_route_count_),
-      .et_task_list_ = to_mutable_view(s.et_task_list_),
+      .et_tasks_ = s.mc_et_tasks_,
       .et_task_count_ = ptr(s.et_task_count_),
-      .board_ = {.ref_ = {to_mutable_view(s.board_ref_)},
+      .board_ = {.ref_ = {s.board_ref_},
                  .used_size_ = ptr(s.board_used_size_),
                  .trips_ = {to_mutable_view(s.board_trips_)},
                  .parents_ = {to_mutable_view(s.board_parents_)},
                  .criteria_ = {to_mutable_view(s.board_criteria_)}},
-      .pairwise_ = to_mutable_view(s.pairwise_)};
+      .pairwise_ = to_mutable_view(s.pairwise_),
+      .guide_ = to_view(s, dir_idx ^ 1U)};
 }
 
 template <direction SearchDir, typename Criteria>
@@ -427,10 +304,11 @@ void gpu_mcraptor<SearchDir, Criteria>::next_start_time() {
 }
 
 template <direction SearchDir, typename Criteria>
-void gpu_mcraptor<SearchDir, Criteria>::add_start(location_idx_t const l,
-                                                  unixtime_t const t,
-                                                  via_offset_t) {
-  starts_.emplace_back(l, t);
+void gpu_mcraptor<SearchDir, Criteria>::add_starts(
+    std::span<start const> const starts) {
+  for (auto const& s : starts) {
+    starts_.emplace_back(s.stop_, s.time_at_stop_);
+  }
 }
 
 template <direction SearchDir, typename Criteria>
@@ -441,6 +319,7 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
     pareto_set<journey>& results) {
   auto& s = *state_.impl_;
   constexpr auto const kFwd = SearchDir == direction::kForward;
+  s.et_result_dirty_ = true;  // board_ref_ lives in its et_result_
 
   // one bound for all rounds: the loosest
   auto const d_worst =
@@ -449,17 +328,17 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
   worst_at_dest_ = kFwd ? std::min(d_worst, worst_at_dest_)
                         : std::max(d_worst, worst_at_dest_);
 
-  auto const to_label = [&](std::pair<location_idx_t, unixtime_t> const& st) {
-    return start_label<SearchDir>(tt_, rtt_, start_, base(), start_time,
-                                  st.first, st.second);
-  };
-  auto* const starts_dev = s.starts_pin_.upload_async(
-      s.starts_dev_, starts_ | std::views::transform(to_label), s.stream_);
+  start_labels_.clear();
+  for (auto const& [l, t] : starts_) {
+    start_labels_.push_back(
+        start_label<SearchDir>(tt_, rtt_, start_, base(), start_time, l, t));
+  }
+  auto* const starts_dev = s.mc_starts_.upload_async(start_labels_, s.stream_);
 
   auto r = make_impl<SearchDir, Criteria>(
       s, kDirIdx, transfer_time_settings_, allowed_claszes_, required_filters_,
       ctx_, prf_idx_, base_, worst_at_dest_,
-      cuda::std::span<mc_start_label const>{starts_dev, starts_.size()});
+      cuda::std::span<mc_start_label const>{starts_dev, start_labels_.size()});
 
   // rt: the rt traffic days make rt-updated static transports inactive (the rt
   // scan covers them); tt_.bitfields_ stays static (is_route_active reads it).
@@ -471,10 +350,16 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
   auto const with_rt_scan = rt_active && r.rtt_.n_rt_transports_ != 0U;
   r.start_time_ = unix_to_delta(base(), start_time);
 
-  auto const end_k =
-      static_cast<std::uint32_t>(std::min(max_transfers, kMaxTransfers) + 2U);
+  auto const end_k = max_transfers + 2U;
 
-  // === ROUTING KERNELS ===
+  // BM-RAPTOR pruning (see mcraptor_impl::bound_prunes)
+  r.bounds_ = bounds_;
+  if (n_guide_targets_ != 0U) {
+    r.guide_targets_ = cuda::std::span<guide_target const>{
+        s.guide_targets_.dev_.data(), n_guide_targets_};
+  }
+
+  // ---- ROUTING KERNELS ----
   async_byte_fill(s.done_, 0, s.stream_);
   launch(mc_init_arrivals_kernel<SearchDir, Criteria>, s.stream_, r);
   for (auto k = 1U; k != end_k; ++k) {
@@ -494,6 +379,10 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
       launch(mc_loop_routes_kernel<SearchDir, Criteria, WithFilters,
                                    route_size::kSmall>,
              s.stream_, r, k);
+      if (with_rt_scan) {
+        launch(mc_update_rt_transports_kernel<SearchDir, Criteria, WithFilters>,
+               s.stream_, r, k);
+      }
       launch(mc_loop_routes_kernel<SearchDir, Criteria, WithFilters,
                                    route_size::kLarge>,
              s.stream_, r, k);
@@ -501,10 +390,6 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
           mc_loop_routes_kernel<SearchDir, Criteria, WithFilters,
                                 route_size::kHuge>,
           s.stream_, r, k);
-      if (with_rt_scan) {
-        launch(mc_update_rt_transports_kernel<SearchDir, Criteria, WithFilters>,
-               s.stream_, r, k);
-      }
     };
     if (required_filters_ != 0U) {
       scans.template operator()<true>();
@@ -523,7 +408,7 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
     }
   }
 
-  // === DEVICE RECONSTRUCT ===
+  // ---- DEVICE RECONSTRUCT ----
   auto const& dest = s.query_[kDirIdx].dest_locs_.dev_;
   if (dest.empty()) {
     CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
@@ -534,13 +419,14 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
   auto const max_dest_labels = n_dest * kMaxBagSlots;
 
   auto* const dest_dev = dest.data();
-  auto* const rec_out_dev = s.rec_out_.ensure(max_dest_labels, s.stream_);
-  auto* const rec_count_dev = s.rec_count_.ensure(1U, s.stream_);
+  auto* const rec_out_dev =
+      s.mc_rec_out_.dev_.ensure(max_dest_labels, s.stream_);
+  auto* const rec_count_dev = s.rec_count_.dev_.ensure(1U, s.stream_);
 
   // optimistic guess:
   // copy 64 journeys right away, more need a second round trip (below)
   auto const n_speculative = std::min(max_dest_labels, std::uint32_t{64U});
-  async_byte_fill(s.rec_count_, 0, s.stream_);
+  async_byte_fill(s.rec_count_.dev_, 0, s.stream_);
   {
     auto const threads = 128U;
     auto const blocks = (max_dest_labels + threads - 1U) / threads;
@@ -548,10 +434,8 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
         <<<blocks, threads, 0, s.stream_>>>(dest_dev, n_dest, r, rec_out_dev,
                                             rec_count_dev);
   }
-  auto const* const rec_count_pin =
-      s.rec_count_pin_.download_async(s.rec_count_, 1U, s.stream_);
-  auto const* rec_host =
-      s.rec_host_out_.download_async(s.rec_out_, n_speculative, s.stream_);
+  auto const* const rec_count_pin = s.rec_count_.download_async(1U, s.stream_);
+  auto const* rec_host = s.mc_rec_out_.download_async(n_speculative, s.stream_);
   auto const* const counters =
       s.counters_pin_.download_async(s.counters_, kNCounters, s.stream_);
   CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
@@ -562,17 +446,17 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
               "gpu mcraptor: capacity overflow: bag={} (pool {} of {} blocks) "
               "arena={} ({} of {} breadcrumbs) route_bag={}",
               (overflow & kOverflowBag) != 0U, counters[kCounterBagPool],
-              s.bag_pool_cap_, (overflow & kOverflowArena) != 0U,
+              s.bag_chain_next_.size(), (overflow & kOverflowArena) != 0U,
               counters[kCounterBreadcrumbs], s.breadcrumbs_.size(),
               (overflow & kOverflowRouteBag) != 0U);
 
   auto const n_rec = *rec_count_pin;
   if (n_rec > n_speculative) {  // rare: all of them again
-    rec_host = s.rec_host_out_.download_async(s.rec_out_, n_rec, s.stream_);
+    rec_host = s.mc_rec_out_.download_async(n_rec, s.stream_);
     CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
   }
 
-  // === HOST JOURNEYS ===
+  // ---- HOST JOURNEYS ----
   auto order = std::vector<std::uint32_t>(n_rec);
   std::iota(begin(order), end(order), 0U);
   std::sort(begin(order), end(order), [&](auto const a, auto const b) {
@@ -609,7 +493,37 @@ void gpu_mcraptor<SearchDir, Criteria>::reconstruct(query const& q,
   j.is_reconstructed_ = true;
 }
 
-// one per gpu/criteria/<set>.cu, at global scope
+template <direction SearchDir, typename Criteria>
+void gpu_mcraptor<SearchDir, Criteria>::copy_guide_labels() {
+  auto& s = *state_.impl_;
+  auto& g = s.guide_[kDirIdx];
+  async_byte_fill(g.n_, 0, s.stream_);
+  async_byte_fill(g.overflow_, 0, s.stream_);
+  async_byte_fill(g.count_, 0, s.stream_);
+  auto r = make_impl<SearchDir, Criteria>(s, kDirIdx, transfer_time_settings_,
+                                          allowed_claszes_, required_filters_,
+                                          ctx_, 0U, base_, worst_at_dest_, {});
+  r.guide_ = to_view(s, kDirIdx);  // its own direction's copy
+  launch(mc_copy_guide_labels_kernel<SearchDir, Criteria>, s.stream_, r);
+}
+
+template <direction SearchDir, typename Criteria>
+void gpu_mcraptor<SearchDir, Criteria>::set_guide_targets(
+    std::vector<journey const*> const& targets) {
+  auto& s = *state_.impl_;
+  n_guide_targets_ = static_cast<std::uint32_t>(targets.size());
+  s.guide_targets_.upload_async(
+      targets.size(),
+      [&](guide_target* out) {
+        for (auto const* j : targets) {
+          *out++ = {.trips_ = static_cast<std::uint8_t>(j->transfers_ + 1U),
+                    .criteria_ =
+                        static_cast<std::uint16_t>(Criteria::of_journey(*j))};
+        }
+      },
+      s.stream_);
+}
+
 #define NIGIRI_GPU_MCRAPTOR_INSTANTIATE(C)              \
   namespace nigiri::routing::gpu {                      \
   template class gpu_mcraptor<direction::kForward, C>;  \

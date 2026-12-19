@@ -6,6 +6,7 @@
 #include "nigiri/routing/clasz_mask.h"
 #include "nigiri/routing/limits.h"
 #include "nigiri/routing/query.h"
+#include "nigiri/routing/raptor/bmrap_slack.h"
 #include "nigiri/types.h"
 
 #include "nigiri/routing/gpu/device_bitvec.cuh"
@@ -29,12 +30,6 @@ constexpr auto const kNoTransferAllowedMinutes =
 #else
 #define debug(...) printf(__VA_ARGS__)
 #endif
-
-struct et_task {
-  route_idx_t r_;
-  stop_idx_t stop_idx_;
-  delta_t time_;
-};
 
 template <direction SearchDir, bool WithBounds>
 struct raptor_impl {
@@ -71,17 +66,6 @@ struct raptor_impl {
     return is_better_or_eq(a, b);
   }
 
-  __device__ bool within_bounds(unsigned const k,
-                                location_idx_t const l,
-                                delta_t const t) {
-    if constexpr (!WithBounds) {
-      return true;
-    } else {
-      auto const* const row = bounds_ + (bounds_last_k_ - k) * tt_.n_locations_;
-      return is_better_or_eq(t, row[to_idx(l)]);
-    }
-  }
-
   __device__ void init_arrivals(
       cuda::std::array<delta_t, kMaxTransfers + 2U> const worst_time_at_dest) {
     auto const global_t_id = get_global_thread_id();
@@ -91,8 +75,8 @@ struct raptor_impl {
       auto const l = starts_[i].first;
       auto const t = unix_to_delta(tt_.to_sys_days(base_), starts_[i].second);
       auto const v = via_offset_t{0};
-      round_times_.update_min(0U, l, v, t, make_start_bc());
-      touch_round(0U, l);
+      round_times_.update_min(start_round_, l, v, t, make_start_bc());
+      touch_round(start_round_, l);
       station_mark_.mark(to_idx(l));
     }
 
@@ -375,44 +359,37 @@ struct raptor_impl {
     // one warp per marked rt transport: lanes cooperate over the stop
     // sequence (coalesced stop-time loads; boarding chain = warp prefix-max)
     auto const lane = get_lane_id();
-    for_each_marked_word(
-        rt_transport_mark_.blocks_,
-        [&](unsigned const w, std::uint32_t const bits) {
-          for_each_set_bit(bits, [&](unsigned const b) {
-            auto const i = w * kWarpSize + b;
+    for_each_set_bit(rt_transport_mark_, [&](unsigned const i) {
+      if constexpr (WithClaszFilter) {
+        if (!is_allowed(allowed_claszes_,
+                        rtt_.rt_transport_clasz_[rt_transport_idx_t{i}])) {
+          return;
+        }
+      }
 
-            if constexpr (WithClaszFilter) {
-              if (!is_allowed(
-                      allowed_claszes_,
-                      rtt_.rt_transport_clasz_[rt_transport_idx_t{i}])) {
-                return;
-              }
-            }
-
-            if constexpr (WithFilters) {
-              auto const section_mask = get_section_mask(
-                  i, required_filters_, rtt_.rt_transport_flags_->flags_);
-              if ((section_mask & kNotAllowed) != 0U) {
-                return;
-              }
-              auto const marked =
-                  section_mask != 0U
-                      ? update_rt_transport_warp<true, true>(
-                            k, rt_transport_idx_t{i}, lane, section_mask)
-                      : update_rt_transport_warp<true, false>(
-                            k, rt_transport_idx_t{i}, lane, 0U);
-              if (marked && lane == 0U && !*any_marked_) {
-                atomicOr(any_marked_, 1U);
-              }
-            } else {
-              if (update_rt_transport_warp<false, false>(
-                      k, rt_transport_idx_t{i}, lane, 0U) &&
-                  lane == 0U && !*any_marked_) {
-                atomicOr(any_marked_, 1U);
-              }
-            }
-          });
-        });
+      if constexpr (WithFilters) {
+        auto const section_mask = get_section_mask(
+            i, required_filters_, rtt_.rt_transport_flags_->flags_);
+        if ((section_mask & kNotAllowed) != 0U) {
+          return;
+        }
+        auto const marked =
+            section_mask != 0U
+                ? update_rt_transport_warp<true, true>(k, rt_transport_idx_t{i},
+                                                       lane, section_mask)
+                : update_rt_transport_warp<true, false>(
+                      k, rt_transport_idx_t{i}, lane, 0U);
+        if (marked && lane == 0U && !*any_marked_) {
+          atomicOr(any_marked_, 1U);
+        }
+      } else {
+        if (update_rt_transport_warp<false, false>(k, rt_transport_idx_t{i},
+                                                   lane, 0U) &&
+            lane == 0U && !*any_marked_) {
+          atomicOr(any_marked_, 1U);
+        }
+      }
+    });
   }
 
   template <bool WithFilters, bool WithSectionFilter>
@@ -518,7 +495,8 @@ struct raptor_impl {
               rtt_.time_at_stop(base_, rt_t, stop_idx,
                                 kFwd ? event_type::kArr : event_type::kDep);
           if (is_better_loose(by_transport, time_at_dest_.get(k)) &&
-              within_bounds(k, l, by_transport)) {
+              (!WithBounds ||
+               bounds_.within<SearchDir>(k, to_idx(l), by_transport))) {
             auto const board_stop = static_cast<stop_idx_t>(
                 kFwd ? static_cast<unsigned>(board)
                      : n - 1U - static_cast<unsigned>(board));
@@ -575,11 +553,12 @@ struct raptor_impl {
       return;
     }
     auto const keep = is_better_loose(fp_target_time, t_at_dest) &&
-                      within_bounds(k, target_l, fp_target_time);
+                      (!WithBounds || bounds_.within<SearchDir>(
+                                          k, to_idx(target_l), fp_target_time));
     if constexpr (WithBounds) {
       // can only skip writing in pong
-      // ping has to write it for valid ping bounds
-      if (!keep) {
+      // ping (and bounds producers) have to write it for valid bounds
+      if (!keep && !produce_bounds_) {
         return;
       }
     }
@@ -592,7 +571,7 @@ struct raptor_impl {
     }
     best_.update_min(target_l, Vias, fp_target_time);
     station_mark_.mark(target);
-    if (q_.is_dest_[target]) {
+    if (is_dest(target_l)) {
       update_time_at_dest(k, fp_target_time);
     }
   }
@@ -669,8 +648,7 @@ struct raptor_impl {
 
               // same-station transfer
               auto const stop = intermodal ? l : tt_.base_of(rtt_, l);
-              auto const is_dest_arrival =
-                  !intermodal && q_.is_dest_[to_idx(stop)];
+              auto const is_dest_arrival = !intermodal && is_dest(stop);
               if (is_dest_arrival) {
                 relax_fp_target(k, l, 0, tmp_time, bc, t_at_dest);
                 if (stop != l && is_better(tmp_time, best_.get(stop, Vias)) &&
@@ -890,7 +868,8 @@ struct raptor_impl {
               tt_.time_at_stop(base_, r, t, stop_idx,
                                kFwd ? event_type::kArr : event_type::kDep);
           if (is_better_loose(by_transport, time_at_dest_.get(k)) &&
-              within_bounds(k, l, by_transport)) {
+              (!WithBounds ||
+               bounds_.within<SearchDir>(k, to_idx(l), by_transport))) {
             auto const board_stop = static_cast<stop_idx_t>(
                 kFwd ? et_board_i : n - 1U - et_board_i);
             if (tmp_.update_min(l, 0U, by_transport,
@@ -925,8 +904,7 @@ struct raptor_impl {
                          stop_idx_t const stop_idx,
                          day_idx_t const day_at_stop,
                          minutes_after_midnight_t const mam_at_stop) {
-    // an event equal to time-at-dest must still be boardable
-    // (equal-arrival coverage for the pong)
+    // an event equal to time_at_dest_ stays boardable (for the pong)
     return gpu::get_earliest_transport<SearchDir>(
         tt_, rtt_, r, stop_idx, day_at_stop, mam_at_stop,
         [&](day_idx_t const day, auto const mam) {
@@ -987,7 +965,7 @@ struct raptor_impl {
           return t != kInvalid;
         },
         [&](unsigned const pos, et_task const& task) {
-          et_task_list_[pos] = task;
+          et_tasks_[pos] = task;
         });
   }
 
@@ -997,7 +975,7 @@ struct raptor_impl {
     auto const stride = get_global_stride();
     auto const n_tasks = *et_task_count_;
     for (auto i = gid; i < n_tasks; i += stride) {
-      auto const task = et_task_list_[i];
+      auto const task = et_tasks_[i];
       auto const r = task.r_;
       auto const stop_idx = task.stop_idx_;
       auto const [day, mam] = split_day_mam(base_, task.time_);
@@ -1009,16 +987,33 @@ struct raptor_impl {
     }
   }
 
+  // no destinations (empty, bmrap's bounds): false
+  __device__ __forceinline__ bool is_dest(location_idx_t const l) const {
+    return !q_.is_dest_.blocks_.empty() && q_.is_dest_[l];
+  }
+
   __device__ __forceinline__ bool is_intermodal_dest() const {
     return !q_.dist_to_dest_.empty();
   }
 
+  // as raptor::update_time_at_dest()
   __device__ void update_time_at_dest(unsigned const k, delta_t const t) {
+    auto const travel = static_cast<double>(dir(t - start_time_));
+    auto const slacked =
+        !prune_with_slack_
+            ? t
+            : clamp(static_cast<int>(start_time_) +
+                    dir(static_cast<int>(::llround(slacked_travel(travel)))));
     for (auto i = k; i != max_transfers_ + 1U; ++i) {
-      time_at_dest_.update_min(i, t);
+      time_at_dest_.update_min(i, slacked);
     }
   }
 
+  // the starts' round (staggered runs)
+  std::uint8_t start_round_{0U};
+  // target pruning with the arrival slack, see update_time_at_dest()
+  delta_t start_time_{0};
+  bool prune_with_slack_{false};
   std::uint32_t* any_marked_;
   std::uint32_t* done_;
   device_timetable tt_;
@@ -1050,7 +1045,7 @@ struct raptor_impl {
   // earliest transports per route stop; all-invalid between rounds (written by
   // et_run_lookups, reset by loop_routes)
   d_vecmap_view<route_stop_idx_t, packed_trip_t> et_result_;
-  cuda::std::span<et_task> et_task_list_;  // this round's lookups
+  cuda::std::span<et_task> et_tasks_;  // this round's lookups
   std::uint32_t* et_task_count_;  // number of tasks this round
 
   // marked routes this round
@@ -1058,8 +1053,8 @@ struct raptor_impl {
   std::uint32_t* route_list_count_;
 
   // ping bounds
-  delta_t const* bounds_{nullptr};
-  std::uint32_t bounds_last_k_{0U};
+  bounds_view bounds_{};
+  bool produce_bounds_{false};
 };
 
 }  // namespace nigiri::routing::gpu

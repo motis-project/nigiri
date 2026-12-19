@@ -2,6 +2,7 @@
 
 #include <array>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "nigiri/common/delta_t.h"
@@ -11,8 +12,10 @@
 #include "nigiri/routing/limits.h"
 #include "nigiri/routing/pareto_set.h"
 #include "nigiri/routing/query.h"
+#include "nigiri/routing/raptor/bounds_view.h"
 #include "nigiri/routing/raptor/raptor_stats.h"
 #include "nigiri/routing/raptor/reconstruct.h"
+#include "nigiri/routing/start_times.h"
 #include "nigiri/routing/transfer_time_settings.h"
 #include "nigiri/rt/rt_timetable.h"
 #include "nigiri/special_stations.h"
@@ -23,10 +26,13 @@ namespace nigiri::routing::gpu {
 
 constexpr auto kRtLocationCapacity = 8192U;
 
+// An rt search needs the rt timetable's device copy (make_gpu_rtt()), which a
+// failed upload leaves out.
 inline bool is_gpu_supported(query const& q,
                              rt_timetable const* rtt = nullptr) {
   return q.via_stops_.empty() &&
-         (rtt == nullptr || rtt->n_rt_locations() <= kRtLocationCapacity);
+         (rtt == nullptr || (rtt->gpu_rtt_.ptr_ != nullptr &&
+                             rtt->n_rt_locations() <= kRtLocationCapacity));
 }
 
 struct gpu_timetable {
@@ -49,8 +55,14 @@ struct gpu_rt_timetable {
 std::unique_ptr<void, void (*)(void*)> make_gpu_rtt(timetable const&,
                                                     rt_timetable const&);
 
+struct device_query;
+struct gpu_mcraptor_limits;
+
 struct gpu_raptor_state {
   explicit gpu_raptor_state(gpu_timetable const&);
+  // GPU McRAPTOR / BM-RAPTOR: also the mc buffers (capacities: mc) and the
+  // second bound slot, allocated here, never later
+  gpu_raptor_state(gpu_timetable const&, gpu_mcraptor_limits const& mc);
   ~gpu_raptor_state();
 
   struct impl;
@@ -76,15 +88,14 @@ struct gpu_raptor {
   void reset_arrivals();
   void next_start_time();
 
-  void fill_bounds(std::size_t n_rows);
+  // as raptor::fill_bounds(), in the state's `slot` (slot 1: BM-RAPTOR
+  // states only); the view's data is device memory
+  bounds_view fill_bounds(std::size_t n_rows, unsigned slot = 0U);
 
-  void set_bounds(unsigned const last_round)
-    requires(WithBounds)
-  {
-    bounds_last_k_ = last_round;
-  }
+  // as raptor::set_bounds_producer()
+  void produce_bounds() { produce_bounds_ = true; }
 
-  void add_start(location_idx_t, unixtime_t, via_offset_t = 0U);
+  void add_starts(std::span<start const>);
 
   void execute(
       unixtime_t start_time,
@@ -93,6 +104,19 @@ struct gpu_raptor {
       pareto_set<journey>& results);
 
   void reconstruct(query const&, journey&);
+
+  // BM-RAPTOR hooks as on the CPU raptor
+  // staggered rounds: add_start writes round k, the scan runs k + 1 .. end_k
+  void set_start_round(unsigned k) {
+    start_round_ = static_cast<std::uint8_t>(k);
+  }
+  // target pruning with the arrival slack, so the round times form a valid
+  // tau_arr^->(v, i) matrix (as raptor::enable_slacked_dest_pruning())
+  void prune_with_slack() { prune_with_slack_ = true; }
+
+  void set_bounds(bounds_view const& b, unsigned const last_k) {
+    bounds_ = b.shifted(last_k);
+  }
 
 private:
   date::sys_days base() const {
@@ -104,6 +128,7 @@ private:
   gpu_rt_timetable const* gpu_rtt_;
   std::uint32_t n_locations_;
   gpu_raptor_state& state_;
+  device_query const& query_;
   day_idx_t base_;
   raptor_stats stats_;
   clasz_mask_t allowed_claszes_;
@@ -111,10 +136,14 @@ private:
   transfer_time_settings transfer_time_settings_;
 
   profile_idx_t prf_idx_;
-  delta_t const* bounds_;
-  unsigned bounds_last_k_{0U};
+  bool produce_bounds_{false};
 
   std::vector<std::pair<location_idx_t, unixtime_t>> starts_;
+
+  // BM-RAPTOR (see the setters above)
+  std::uint8_t start_round_{0U};
+  bool prune_with_slack_{false};
+  bounds_view bounds_{};
 };
 
 }  // namespace nigiri::routing::gpu

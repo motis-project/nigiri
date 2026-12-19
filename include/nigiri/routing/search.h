@@ -18,6 +18,7 @@
 #include "nigiri/routing/limits.h"
 #include "nigiri/routing/pareto_set.h"
 #include "nigiri/routing/query.h"
+#include "nigiri/routing/raptor/bmrap_common.h"
 #include "nigiri/routing/raptor/debug.h"
 #include "nigiri/routing/start_times.h"
 #include "nigiri/rt/rt_timetable.h"
@@ -69,6 +70,7 @@ struct routing_result {
   interval<unixtime_t> interval_;
   search_stats search_stats_;
   std::map<std::string, std::uint64_t> algo_stats_;
+  std::vector<triple> anchors_{};
 };
 
 template <direction SearchDir, typename Algo>
@@ -109,12 +111,7 @@ struct search {
               return interval<unixtime_t>{start_time, start_time};
             })},
         fastest_direct_{get_fastest_direct(tt_, q_, SearchDir)},
-        algo_{init(algo_state)} {
-    if constexpr (requires { algo_.set_td_start(q_.td_start_); }) {
-      algo_.set_td_start(q_.td_start_);
-      algo_.set_start_stops(q_.start_, q_.start_match_mode_);
-    }
-  }
+        algo_{init(algo_state)} {}
 
   routing_result execute() {
     auto span = get_otel_tracer()->StartSpan("search::execute");
@@ -211,33 +208,21 @@ struct search {
       ++stats_.interval_extensions_;
     }
 
-    auto const keep_last_ontrip = [&](journey const& j) {
-      return q_.keep_last_ontrip_ && is_pretrip() &&
-             !search_interval_.contains(j.start_time_);
-    };
-
     if (is_pretrip()) {
       utl::erase_if(state_.results_, [&](journey const& j) {
-        return !keep_last_ontrip(j) &&
-               (!search_interval_.contains(j.start_time_) ||
-                j.travel_time() >= fastest_direct_ ||
-                j.travel_time() > q_.max_travel_time_);
+        return !search_interval_.contains(j.start_time_) ||
+               j.travel_time() >= fastest_direct_ ||
+               j.travel_time() > q_.max_travel_time_;
       });
 
       enrich_with_slow_direct<SearchDir>(tt_, rtt_, q_, search_interval_,
                                          state_.results_);
 
-      utl::sort(state_.results_, [](journey const& a, journey const& b) {
-        return std::tie(a.start_time_, a.transfers_, a.dest_time_,
-                        a.non_transit_minutes_, a) <  //
-               std::tie(b.start_time_, b.transfers_, b.dest_time_,
-                        b.non_transit_minutes_, b);
-      });
+      utl::sort(state_.results_, result_order);
     }
 
-    utl::erase_if(state_.results_, [&](auto&& j) {
-      return !j.is_reconstructed_ && !keep_last_ontrip(j);
-    });
+    utl::erase_if(state_.results_,
+                  [&](auto&& j) { return !j.is_reconstructed_; });
 
     stats_.execute_time_ =
         std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -249,9 +234,7 @@ struct search {
   }
 
 private:
-  bool is_ontrip() const {
-    return holds_alternative<unixtime_t>(q_.start_time_);
-  }
+  bool is_ontrip() const { return q_.is_ontrip(); }
 
   bool is_pretrip() const { return !is_ontrip(); }
 
@@ -265,8 +248,7 @@ private:
   }
   unsigned n_results_in_interval() const {
     auto count = utl::count_if(state_.results_, [&](journey const& j) {
-      return (!holds_alternative<interval<unixtime_t>>(q_.start_time_) ||
-              search_interval_.contains(j.start_time_)) &&
+      return (q_.is_ontrip() || search_interval_.contains(j.start_time_)) &&
              !is_dominated_without_mc_criteria(j);
     });
     return static_cast<unsigned>(count);
@@ -285,10 +267,8 @@ private:
   void add_start_labels(start_time_t const& start_interval,
                         bool const add_ontrip) {
     state_.starts_.reserve(500'000);
-    get_starts(SearchDir, tt_, rtt_, start_interval, q_.start_, q_.td_start_,
-               q_.via_stops_, q_.max_start_offset_, q_.start_match_mode_,
-               state_.starts_, add_ontrip, q_.prf_idx_,
-               q_.transfer_time_settings_);
+    get_starts(SearchDir, tt_, rtt_, start_interval, q_, state_.starts_,
+               add_ontrip);
     std::sort(
         begin(state_.starts_), end(state_.starts_),
         [&](start const& a, start const& b) { return kFwd ? b < a : a < b; });
@@ -319,11 +299,7 @@ private:
 
           algo_.next_start_time();
           auto const start_time = from_it->time_at_start_;
-          for (auto const& s : it_range{from_it, to_it}) {
-            trace("init: time_at_start={}, time_at_stop={} at {}\n",
-                  s.time_at_start_, s.time_at_stop_, loc{tt_, s.stop_});
-            algo_.add_start(s.stop_, s.time_at_stop_, s.v_);
-          }
+          algo_.add_starts(std::span<start const>{from_it, to_it});
           trace("RUN ALGO\n");
 
           /*
@@ -360,12 +336,17 @@ private:
             }
           }
 
+          auto const* const q_itv =
+              std::get_if<interval<unixtime_t>>(&q_.start_time_);
           if (q_.min_connection_count_ > 0 &&
               n_results_in_interval() >= q_.min_connection_count_ &&
               ((kFwd && q_.extend_interval_earlier_ &&
                 !q_.extend_interval_later_) ||
                (kBwd && !q_.extend_interval_earlier_ &&
-                q_.extend_interval_later_))) {
+                q_.extend_interval_later_)) &&
+              q_itv != nullptr &&
+              (kFwd ? start_time <= q_itv->from_
+                    : start_time + duration_t{1} >= q_itv->to_)) {
             early_termination = true;
             auto const start_size = search_interval_.size();
             if constexpr (kFwd) {

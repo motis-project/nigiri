@@ -6,6 +6,7 @@
 
 #include "cista/cuda_check.h"
 
+#include "nigiri/common/delta_t.h"
 #include "nigiri/routing/clasz_mask.h"
 #include "nigiri/routing/journey.h"
 #include "nigiri/routing/mc_context.h"
@@ -44,7 +45,7 @@ struct mc_dim {
   CISTA_CUDA_COMPAT static void finish(mc_fields&) {}
 };
 
-// ---- non_transit ------------------------------------------------------------
+// ---- non_transit ----
 struct non_transit_dim : mc_dim {
   static constexpr std::uint32_t kBin = 5U;
   static constexpr std::uint32_t kMax = 0x7FU;
@@ -74,7 +75,7 @@ struct non_transit_dim : mc_dim {
   }
 };
 
-// ---- avoided_modes ----------------------------------------------------------
+// ---- avoided_modes ----
 struct avoided_modes_dim : mc_dim {
   CISTA_CUDA_COMPAT static void after_ride(mc_fields& f,
                                            clasz const c,
@@ -101,7 +102,7 @@ struct avoided_modes_dim : mc_dim {
   }
 };
 
-// ---- mode switches ----------------------------------------------------------
+// ---- mode switches ----
 struct mode_switches_dim : mc_dim {
   static constexpr std::uint32_t kNoGroup = 0U;  // no trip ridden yet
   static constexpr std::uint32_t kMaxSwitches = 0xFU;
@@ -152,7 +153,7 @@ struct mode_switches_dim : mc_dim {
   }
 };
 
-// ---- the criteria set -------------------------------------------------------
+// ---- the criteria set ----
 template <typename... Dims>
 struct mc_criteria {
   CISTA_CUDA_COMPAT static mc_fields fields(criteria_bits_t const x) {
@@ -216,7 +217,7 @@ struct mc_criteria {
   }
 };
 
-// ---- the configurations (each one instantiated by both engines) -------------
+// ---- the configurations (each one instantiated by both engines) ----
 using non_transit_criteria = mc_criteria<non_transit_dim>;
 using avoided_modes_criteria = mc_criteria<avoided_modes_dim>;
 using mode_switches_criteria = mc_criteria<mode_switches_dim>;

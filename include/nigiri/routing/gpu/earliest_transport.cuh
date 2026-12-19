@@ -4,6 +4,12 @@
 
 namespace nigiri::routing::gpu {
 
+struct et_task {
+  route_idx_t r_;
+  stop_idx_t stop_idx_;
+  delta_t time_;
+};
+
 // rel_day: day relative to base - kEtDaysBefore
 // t_offset: transport offset within its route
 //

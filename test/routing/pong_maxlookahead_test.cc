@@ -5,11 +5,14 @@
 #include "nigiri/loader/dir.h"
 #include "nigiri/loader/load.h"
 
+#include "nigiri/routing/raptor/bmrap.h"
+#include "nigiri/routing/raptor/mcraptor.h"
 #include "nigiri/routing/raptor/pong.h"
 #include "nigiri/special_stations.h"
 #include "nigiri/timetable.h"
 #include "nigiri/types.h"
 
+#include "../raptor_search.h"
 #include "../transfer_rules_util.h"
 
 using namespace date;
@@ -117,10 +120,6 @@ TEST(routing, pong_max_lookahead_forward) {
                                unixtime_t{sys_days{2026_y / June / 05}} + 7h,
                                unixtime_t{sys_days{2026_y / June / 06}} + 7h}),
       departures(result));
-
-  for (auto const t : departures(result)) {
-    EXPECT_LT(t, query_start + 6_days);
-  }
   EXPECT_LE(result.interval_.to_, query_start + 6_days);
 }
 
@@ -144,10 +143,6 @@ TEST(routing, pong_max_lookahead_backward) {
                                unixtime_t{sys_days{2026_y / June / 14}} + 8h,
                                unixtime_t{sys_days{2026_y / June / 15}} + 8h}),
       arrivals(result));
-
-  for (auto const t : arrivals(result)) {
-    EXPECT_GT(t, query_end - 6_days);
-  }
   EXPECT_GE(result.interval_.from_, query_end - 6_days);
 }
 
@@ -162,6 +157,7 @@ TEST(routing, pong_max_lookahead_backward) {
 // Jumping to day 4 12:01 would lose J, the step day 1 10:00 finds it.
 // arriveBy day 9 mirrors it: J departs more than 5 d before the step (cut), K
 // less (found), jumping to day 4 17:59 would lose J (arrives day 5 12:00).
+// bmrap's ADVANCE steps the same way.
 TEST(routing, pong_steps_no_further_than_the_ping_covers) {
   auto const tt = test::load_feeds(
       {test::feed({{"A", 50.0, 8.0}, {"B", 52.0, 8.0}, {"C", 54.0, 8.0}},
@@ -194,11 +190,14 @@ TEST(routing, pong_steps_no_further_than_the_ping_covers) {
         .min_connection_count_ = 2U,
         .extend_interval_earlier_ = !fwd,
         .extend_interval_later_ = fwd};
-    auto const& js =
-        *routing::pong_search(tt, nullptr, ss, rs, q, dir).journeys_;
-    EXPECT_TRUE(has(js, day(4, "09:00"), day(5, "12:00"), 0U))
-        << "J " << (fwd ? "fwd" : "bwd");
-    EXPECT_TRUE(has(js, day(4, "12:00"), day(4, "18:00"), 1U))
-        << "K " << (fwd ? "fwd" : "bwd");
+    auto const check = [&](pareto_set<routing::journey> const& js,
+                           char const* algo) {
+      EXPECT_TRUE(has(js, day(4, "09:00"), day(5, "12:00"), 0U))
+          << algo << " J " << (fwd ? "fwd" : "bwd");
+      EXPECT_TRUE(has(js, day(4, "12:00"), day(4, "18:00"), 1U))
+          << algo << " K " << (fwd ? "fwd" : "bwd");
+    };
+    check(*routing::pong_search(tt, nullptr, ss, rs, q, dir).journeys_, "pong");
+    check(test::search_bmrap(tt, nullptr, q, dir).journeys_, "bmrap");
   }
 }

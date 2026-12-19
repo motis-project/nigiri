@@ -29,8 +29,8 @@ namespace nigiri::routing::gpu {
 template <typename T>
 struct staged_buffer {
   template <typename Range>
-  void upload_async(Range const& src, cudaStream_t const stream) {
-    pin_.upload_async(dev_, src, stream);
+  T* upload_async(Range const& src, cudaStream_t const stream) {
+    return pin_.upload_async(dev_, src, stream);
   }
 
   template <typename Fill>
@@ -44,6 +44,16 @@ struct staged_buffer {
       CUDA_CHECK(
           cudaMemcpyAsync(d, p, n * sizeof(T), cudaMemcpyHostToDevice, stream));
     }
+  }
+
+  T* download_async(std::size_t const n, cudaStream_t const stream) {
+    return pin_.download_async(dev_, n, stream);
+  }
+
+  void reserve(std::size_t const n, cudaStream_t const stream) {
+    dev_.ensure(n, stream);
+    dev_.clear();
+    pin_.ensure(n);
   }
 
   device_buffer<T> dev_;
@@ -159,14 +169,11 @@ struct device_query {
 
     td_dest_.upload_async(q.td_dest_, stream);
 
+    lb_host_.clear();
     if (with_lb) {
-      auto lb = std::vector<std::uint16_t>{};
-      dijkstra(tt, rtt, q, dir, lb);
-      lb_.upload_async(lb, stream);
-    } else {  // no lower bounds: zeros
-      lb_.dev_.ensure(n, stream);
-      async_byte_fill(lb_.dev_, 0, stream);
+      dijkstra(tt, rtt, q, dir, lb_host_);
     }
+    lb_.upload_async(lb_host_, stream);  // empty: no lower bounds
   }
 
   bool is_intermodal_dest_{false};
@@ -174,6 +181,7 @@ struct device_query {
   staged_buffer<std::uint16_t> dist_to_dest_;
   staged_buffer<location_idx_t> dest_locs_;  // dense is_dest_
   staged_buffer<std::uint16_t> lb_;
+  std::vector<std::uint16_t> lb_host_;
   td_dest_buffers td_dest_;  // no locations: no td offsets
 };
 

@@ -1,13 +1,9 @@
 #include "gtest/gtest.h"
 
-#include <tuple>
 #include <vector>
 
 #include "nigiri/loader/dir.h"
 #include "nigiri/loader/load.h"
-#include "nigiri/routing/raptor/mcraptor.h"
-#include "nigiri/routing/raptor/pong.h"
-#include "nigiri/routing/raptor_search.h"
 #include "nigiri/special_stations.h"
 #include "nigiri/timetable.h"
 
@@ -52,17 +48,6 @@ T1,11:00:00,11:00:00,B,2,0,0
 )");
 }
 
-using tuple_t = std::tuple<unixtime_t, unixtime_t, std::uint8_t>;
-
-std::vector<tuple_t> tuples(pareto_set<routing::journey> const& js) {
-  auto v = std::vector<tuple_t>{};
-  for (auto const& j : js) {
-    v.emplace_back(j.start_time_, j.dest_time_, j.transfers_);
-  }
-  std::sort(begin(v), end(v));
-  return v;
-}
-
 struct fixture {
   fixture()
       : tt_{loader::load(test_files(),
@@ -88,31 +73,11 @@ struct fixture {
   location_idx_t a_, b_;
 };
 
-template <typename AlgoState>
-std::vector<tuple_t> range_search(fixture const& f, routing::query q) {
-  auto ss = routing::search_state{};
-  auto as = AlgoState{};
-  return tuples(*routing::raptor_search(f.tt_, nullptr, ss, as, std::move(q),
-                                        direction::kForward)
-                     .journeys_);
-}
-
-template <typename AlgoState>
-std::vector<tuple_t> pong(fixture const& f, routing::query q) {
-  auto ss = routing::search_state{};
-  auto as = AlgoState{};
-  return tuples(*routing::pong_search(f.tt_, nullptr, ss, as, std::move(q),
-                                      direction::kForward)
-                     .journeys_);
-}
-
 // every engine must agree with the plain rRAPTOR reference
 void expect_all_engines_agree(fixture const& f, routing::query const& q) {
-  auto const ref = range_search<routing::raptor_state>(f, q);
-  ASSERT_FALSE(ref.empty()) << "reference found no journey";
-  EXPECT_EQ(ref, range_search<routing::mcraptor_state>(f, q)) << "mcraptor";
-  EXPECT_EQ(ref, pong<routing::raptor_state>(f, q)) << "pong (scalar)";
-  test::raptor_search(f.tt_, nullptr, q, direction::kForward);  // adds the GPU
+  EXPECT_FALSE(
+      test::raptor_search(f.tt_, nullptr, q, direction::kForward).empty())
+      << "reference found no journey";
 }
 
 }  // namespace
@@ -137,13 +102,16 @@ TEST(routing, td_start_engines_narrow_validity) {
 // constant ingress would land past every feasible departure
 TEST(routing, td_start_engines_slower_later) {
   auto const f = fixture{};
-  expect_all_engines_agree(
-      f, f.query({{.valid_from_ = unixtime_t{0h},
-                   .duration_ = 5min,
-                   .transport_mode_payload_ = 5},
-                  {.valid_from_ = sys_days{2024_y / June / 19} + 6h,
-                   .duration_ = 60min,
-                   .transport_mode_payload_ = 5}},
-                 {sys_days{2024_y / June / 19} + 5h,
-                  sys_days{2024_y / June / 19} + 9h}));
+  auto q = f.query(
+      {{.valid_from_ = unixtime_t{0h},
+        .duration_ = 5min,
+        .transport_mode_payload_ = 5},
+       {.valid_from_ = sys_days{2024_y / June / 19} + 6h,
+        .duration_ = 60min,
+        .transport_mode_payload_ = 5}},
+      {sys_days{2024_y / June / 19} + 5h, sys_days{2024_y / June / 19} + 9h});
+  expect_all_engines_agree(f, q);
+
+  q.start_time_ = unixtime_t{sys_days{2024_y / June / 19} + 5h};
+  test::raptor_search(f.tt_, nullptr, q, direction::kForward, false);
 }

@@ -5,6 +5,9 @@
 #include "nigiri/loader/load.h"
 
 #include "nigiri/routing/query.h"
+#include "nigiri/routing/raptor/bmrap.h"
+#include "nigiri/routing/raptor/mcraptor.h"
+#include "nigiri/routing/raptor/raptor_state.h"
 #include "nigiri/special_stations.h"
 #include "nigiri/timetable.h"
 #include "nigiri/types.h"
@@ -123,6 +126,14 @@ TEST(routing, pong_min_lookahead) {
   auto const S0 = tt.find(location_id{"S0", source_idx_t{0}}).value();
   auto const S2 = tt.find(location_id{"S2", source_idx_t{0}}).value();
 
+  // bmrap's ping (worst_at_dest()) looks as far ahead; it answers a single
+  // start time on-trip (departing then), so it runs an interval from there
+  auto const bmrap = [&](routing::query q) {
+    auto const t = std::get<unixtime_t>(q.start_time_);
+    q.start_time_ = interval<unixtime_t>{t, t + 1min};
+    return nigiri::test::search_bmrap(tt, nullptr, q).journeys_;
+  };
+
   auto q0 = routing::query{
       .start_time_ = unixtime_t{sys_days{2026_y / June / 01}},
       .start_match_mode_ = routing::location_match_mode::kEquivalent,
@@ -134,11 +145,14 @@ TEST(routing, pong_min_lookahead) {
       .extend_interval_later_ = true,
   };
 
+  auto const bm0 = bmrap(q0);
   auto const result0 = nigiri::test::search_pong(tt, nullptr, std::move(q0),
                                                  direction::kForward);
 
   ASSERT_EQ(1U, result0.size());
   EXPECT_EQ(kJourneys, to_string(tt, nullptr, result0));
+  ASSERT_EQ(1U, bm0.size()) << "bmrap";
+  EXPECT_EQ(kJourneys, to_string(tt, nullptr, bm0)) << "bmrap";
 
   auto q1 = routing::query{
       .start_time_ = unixtime_t{sys_days{2026_y / June / 01}},
@@ -150,9 +164,11 @@ TEST(routing, pong_min_lookahead) {
       .min_connection_count_ = 1U,
       .extend_interval_later_ = true,
   };
+  auto const bm1 = bmrap(q1);
   auto const result1 = nigiri::test::search_pong(tt, nullptr, std::move(q1),
                                                  direction::kForward);
   EXPECT_EQ(0U, result1.size());
+  EXPECT_EQ(0U, bm1.size()) << "bmrap";
 }
 
 }  // namespace

@@ -1,6 +1,7 @@
 #include "gtest/gtest.h"
 
 #include "utl/equal_ranges_linear.h"
+#include "utl/erase_duplicates.h"
 
 #include "nigiri/loader/gtfs/load_timetable.h"
 #include "nigiri/loader/load.h"
@@ -15,6 +16,32 @@ using namespace nigiri;
 using namespace nigiri::loader;
 using namespace nigiri::routing;
 using namespace nigiri::test_data::hrd_timetable;
+
+namespace {
+
+std::string starts_str(timetable const& tt, std::vector<start> starts) {
+  utl::erase_duplicates(starts, std::greater<>{});
+  std::stringstream ss;
+  ss << "\n";
+  utl::equal_ranges_linear(
+      starts,
+      [](start const& a, start const& b) {
+        return a.time_at_start_ == b.time_at_start_;
+      },
+      [&](std::vector<start>::const_iterator const& from_it,
+          std::vector<start>::const_iterator const& to_it) {
+        ss << "start_time=" << from_it->time_at_start_ << "\n";
+        for (auto const& s : it_range{from_it, to_it}) {
+          ss << "|  {time_at_start=" << s.time_at_start_
+             << ", time_at_stop=" << s.time_at_stop_ << ", stop="
+             << tt.get_default_translation(tt.locations_.names_[s.stop_])
+             << "}\n";
+        }
+      });
+  return ss.str();
+}
+
+}  // namespace
 
 //   +---15--- 30freq --> A
 //  /
@@ -277,32 +304,9 @@ TEST(routing, start_times) {
   get_starts(direction::kForward, tt, nullptr,
              interval<unixtime_t>{sys_days{2020_y / March / 30},
                                   sys_days{2020_y / March / 31}},
-             {{A, 15_minutes, 0}, {B, 30_minutes, 0}}, {}, {},
-             duration_t::max(), location_match_mode::kExact, starts, true, 0,
-             {});
-  std::sort(begin(starts), end(starts),
-            [](auto&& a, auto&& b) { return a > b; });
-  starts.erase(std::unique(begin(starts), end(starts)), end(starts));
-
-  std::stringstream ss;
-  ss << "\n";
-  utl::equal_ranges_linear(
-      starts,
-      [](start const& a, start const& b) {
-        return a.time_at_start_ == b.time_at_start_;
-      },
-      [&](std::vector<start>::const_iterator const& from_it,
-          std::vector<start>::const_iterator const& to_it) {
-        ss << "start_time=" << from_it->time_at_start_ << "\n";
-        for (auto const& s : it_range{from_it, to_it}) {
-          ss << "|  {time_at_start=" << s.time_at_start_
-             << ", time_at_stop=" << s.time_at_stop_ << ", stop="
-             << tt.get_default_translation(tt.locations_.names_[s.stop_])
-             << "}\n";
-        }
-      });
-
-  EXPECT_EQ(std::string_view{expected}, ss.str());
+             query{.start_ = {{A, 15_minutes, 0}, {B, 30_minutes, 0}}}, starts,
+             true);
+  EXPECT_EQ(std::string_view{expected}, starts_str(tt, starts));
 
   // Without on-trip starts, nothing separates A's last start from B's first,
   // both at 00:15: B's start reaches other trips, it is not redundant.
@@ -310,9 +314,7 @@ TEST(routing, start_times) {
   get_starts(direction::kForward, tt, nullptr,
              interval<unixtime_t>{sys_days{2020_y / March / 30} + 15_minutes,
                                   sys_days{2020_y / March / 30} + 16_minutes},
-             {{A, 15_minutes, 0}, {B, 30_minutes, 0}}, {}, {},
-             duration_t::max(), location_match_mode::kExact, starts, false, 0,
-             {});
+             query{.start_ = {{A, 15_minutes, 0}, {B, 30_minutes, 0}}}, starts);
   EXPECT_EQ(2U, starts.size());
 }
 
@@ -372,30 +374,8 @@ TEST(routing, rt_start_times) {
     get_starts(direction::kForward, tt, &rtt,
                interval<unixtime_t>{sys_days{2024_y / July / 9} + 21_hours,
                                     sys_days{2024_y / July / 9} + 23_hours},
-               {{A, 15_minutes, 0}}, {}, {}, duration_t::max(),
-               location_match_mode::kExact, starts, true, 0, {});
-    std::sort(begin(starts), end(starts),
-              [](auto&& a, auto&& b) { return a > b; });
-    starts.erase(std::unique(begin(starts), end(starts)), end(starts));
-
-    std::stringstream ss;
-    ss << "\n";
-    utl::equal_ranges_linear(
-        starts,
-        [](start const& a, start const& b) {
-          return a.time_at_start_ == b.time_at_start_;
-        },
-        [&](std::vector<start>::const_iterator const& from_it,
-            std::vector<start>::const_iterator const& to_it) {
-          ss << "start_time=" << from_it->time_at_start_ << "\n";
-          for (auto const& s : it_range{from_it, to_it}) {
-            ss << "|  {time_at_start=" << s.time_at_start_
-               << ", time_at_stop=" << s.time_at_stop_ << ", stop="
-               << tt.get_default_translation(tt.locations_.names_[s.stop_])
-               << "}\n";
-          }
-        });
-    return ss.str();
+               query{.start_ = {{A, 15_minutes, 0}}}, starts, true);
+    return starts_str(tt, starts);
   };
 
   constexpr auto const expected_static = R"(

@@ -9,6 +9,9 @@
 
 #include "fmt/format.h"
 
+#include "utl/helpers/algorithm.h"
+#include "utl/to_vec.h"
+
 #include "nigiri/loader/dir.h"
 #include "nigiri/loader/load.h"
 #include "nigiri/routing/raptor/mcraptor.h"
@@ -294,14 +297,13 @@ std::string hhmm(unixtime_t const t) {
 }
 
 std::vector<std::string> rows(pareto_set<journey> const& js) {
-  auto v = std::vector<std::string>{};
-  for (auto const& j : js) {
-    v.push_back(fmt::format("{} {} t{} c{} f{} s{}", hhmm(j.departure_time()),
-                            hhmm(j.arrival_time()), j.transfers_,
-                            j.non_transit_minutes_,
-                            j.uses_avoided_mode_ ? 1 : 0, j.mode_switches_));
-  }
-  std::sort(begin(v), end(v));
+  auto v = utl::to_vec(js, [](journey const& j) {
+    return fmt::format("{} {} t{} c{} f{} s{}", hhmm(j.departure_time()),
+                       hhmm(j.arrival_time()), j.transfers_,
+                       j.non_transit_minutes_, j.uses_avoided_mode_ ? 1 : 0,
+                       j.mode_switches_);
+  });
+  utl::sort(v);
   return v;
 }
 
@@ -353,6 +355,7 @@ std::vector<td_offset> one_minute(unixtime_t const from,
 
 using dirs_t = std::initializer_list<direction>;
 
+// mcraptor's result with these criteria (the other engines: expect_engines)
 template <typename Criteria>
 void expect_rows(scenario const& s,
                  std::vector<std::string> const& expected,
@@ -361,7 +364,7 @@ void expect_rows(scenario const& s,
                  rt_timetable const* rtt = nullptr) {
   for (auto const dir : dirs) {
     auto ss = search_state{};
-    auto state = mcraptor_state{};
+    auto state = raptor_state{};
     auto const r = routing::raptor_search<Criteria>(test_tt(), rtt, ss, state,
                                                     s.make(dir), dir);
     EXPECT_EQ(expected, rows(*r.journeys_))
@@ -369,7 +372,8 @@ void expect_rows(scenario const& s,
   }
 }
 
-// plain raptor's result, with pong, mcraptor and the GPU compared against it
+// plain raptor's result, with pong, mcraptor, BMRAPP and the GPU compared
+// against it
 void expect_engines(scenario const& s,
                     std::vector<std::string> const& expected,
                     dirs_t const dirs = {direction::kForward,
@@ -501,15 +505,11 @@ TEST(mcraptor_criteria, rt_run_route_bag_of_three) {
   auto rtt = delayed("X_RUN", "10:30:00", 5);
   EXPECT_EQ(std::vector<std::string>{"09:30 11:05 t1 c0 f0 s0"},
             rows(test::raptor_search(test_tt(), &rtt, q, direction::kForward)));
-  auto ss = search_state{};
-  auto state = mcraptor_state{};
   EXPECT_EQ((std::vector<std::string>{"09:30 11:05 t1 c10 f0 s1",
                                       "09:30 11:05 t1 c20 f0 s0",
                                       "09:30 11:05 t1 c5 f1 s1"}),
-            rows(*routing::raptor_search<
-                      non_transit_avoided_modes_mode_switches_criteria>(
-                      test_tt(), &rtt, ss, state, q, direction::kForward)
-                      .journeys_));
+            rows(test::raptor_search(test_tt(), &rtt, q, direction::kForward,
+                                     true, mc_crits::all())));
 }
 
 // rail + bus arrives at 11:00, bus + bus at 11:10 without changing group
@@ -582,14 +582,11 @@ TEST(mcraptor_criteria, ties_count_once_for_the_interval_extension) {
                .make(direction::kForward);
   q.min_connection_count_ = 1U;
   q.extend_interval_later_ = true;
-  auto ss = search_state{};
-  auto state = mcraptor_state{};
-  auto const r =
-      routing::raptor_search<non_transit_avoided_modes_mode_switches_criteria>(
-          test_tt(), nullptr, ss, state, std::move(q), direction::kForward);
-  EXPECT_EQ((std::vector<std::string>{"10:00 11:00 t1 c0 f0 s1",
-                                      "10:00 11:00 t1 c10 f0 s0"}),
-            rows(*r.journeys_));
+  EXPECT_EQ(
+      (std::vector<std::string>{"10:00 11:00 t1 c0 f0 s1",
+                                "10:00 11:00 t1 c10 f0 s0"}),
+      rows(test::raptor_search(test_tt(), nullptr, std::move(q),
+                               direction::kForward, true, mc_crits::all())));
 }
 
 // 10 minute walk to O1 (arrives 10:30) or none from O2 (arrives 11:00)
@@ -622,7 +619,7 @@ TEST(mcraptor_criteria, destination_offset_counts_as_walking) {
       s, {"10:00 10:30 t0 c10 f0 s0", "10:00 11:00 t0 c0 f0 s0"});
 }
 
-// ---- time-dependent offsets -------------------------------------------------
+// ---- time-dependent offsets ----
 
 // T1 -> T9 runs at 10:00, 10:30 and 11:00, one hour each. The walk takes 60
 // minutes from 09:50 on: 09:49 still gets the 10:00, and the 10:30 is out of
@@ -739,6 +736,21 @@ TEST(td_offset_engines, waiting_keeps_a_shorter_walk_alive) {
       s, {"10:00 10:30 t0 c10 f0 s0", "10:00 11:15 t0 c5 f0 s0"});
 }
 
+TEST(td_offset_engines, later_egress_window_walks_less) {
+  auto const s = scenario{
+      .from_ = {{stop_loc("O0"), 0min, 0U}},
+      .td_to_ = {{stop_loc("O1"),
+                  {td(unixtime_t{0h}, 10min), td(at(10, 21), kTdFootpathBan),
+                   td(at(10, 25), 6min)}}},
+      .deps_ = {at(9, 30), at(10, 30)},
+      .arrs_ = {at(10, 15), at(11, 30)},
+      .intermodal_ = true,
+  };
+  expect_engines(s, {"10:00 10:30 t0 c0 f0 s0"});
+  expect_rows<non_transit_criteria>(
+      s, {"10:00 10:30 t0 c10 f0 s0", "10:00 10:31 t0 c5 f0 s0"});
+}
+
 // The egress gets slower at 11:20. A backward search only sees the arrivals in
 // its window: 12:30, by the 10:30 trip and its 60 minute walk.
 TEST(td_offset_engines, backward_window_selects_by_arrival) {
@@ -802,12 +814,27 @@ TEST(td_offset_engines, fixed_departure_time) {
   EXPECT_EQ(
       std::vector<std::string>{"09:50 11:00 t0 c0 f0 s0"},
       rows(test::raptor_search(test_tt(), nullptr, q, direction::kForward)));
-  auto ss = search_state{};
-  auto state = mcraptor_state{};
   EXPECT_EQ(std::vector<std::string>{"09:50 11:00 t0 c5 f0 s0"},
-            rows(*routing::raptor_search<non_transit_criteria>(
-                      test_tt(), nullptr, ss, state, q, direction::kForward)
-                      .journeys_));
+            rows(test::raptor_search(test_tt(), nullptr, q, direction::kForward,
+                                     true, {.non_transit_ = true})));
+}
+
+// Fixed start time 09:30, the walk to O1 opens at 09:40 for 5 minutes: the
+// 10 minutes before it are waiting, as the wait for the 10:00 after it.
+TEST(td_offset_engines, fixed_departure_waits_for_the_start_walk) {
+  auto const s = scenario{
+      .to_ = {{stop_loc("O9"), 0min, 0U}},
+      .td_from_ = {{stop_loc("O1"), one_minute(at(9, 40), 5min)}},
+      .intermodal_ = true,
+  };
+  auto q = s.make(direction::kForward);
+  q.start_time_ = at(9, 30);
+  EXPECT_EQ(
+      std::vector<std::string>{"09:30 10:30 t0 c0 f0 s0"},
+      rows(test::raptor_search(test_tt(), nullptr, q, direction::kForward)));
+  EXPECT_EQ(std::vector<std::string>{"09:30 10:30 t0 c5 f0 s0"},
+            rows(test::raptor_search(test_tt(), nullptr, q, direction::kForward,
+                                     true, {.non_transit_ = true})));
 }
 
 // mirrored: the 11:00 trip arrives at 12:00, 5 minute walk, arrive by 12:10
@@ -822,10 +849,8 @@ TEST(td_offset_engines, fixed_arrival_time) {
   EXPECT_EQ(
       std::vector<std::string>{"11:00 12:10 t0 c0 f0 s0"},
       rows(test::raptor_search(test_tt(), nullptr, q, direction::kBackward)));
-  auto ss = search_state{};
-  auto state = mcraptor_state{};
-  EXPECT_EQ(std::vector<std::string>{"11:00 12:10 t0 c5 f0 s0"},
-            rows(*routing::raptor_search<non_transit_criteria>(
-                      test_tt(), nullptr, ss, state, q, direction::kBackward)
-                      .journeys_));
+  EXPECT_EQ(
+      std::vector<std::string>{"11:00 12:10 t0 c5 f0 s0"},
+      rows(test::raptor_search(test_tt(), nullptr, q, direction::kBackward,
+                               true, {.non_transit_ = true})));
 }

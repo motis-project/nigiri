@@ -1,8 +1,11 @@
 #pragma once
 
+#include <span>
+
 #include "nigiri/routing/journey.h"
 #include "nigiri/routing/pareto_set.h"
 #include "nigiri/routing/query.h"
+#include "nigiri/routing/start_times.h"
 #include "nigiri/routing/tb/queue.h"
 #include "nigiri/routing/tb/reached.h"
 #include "nigiri/routing/tb/settings.h"
@@ -96,7 +99,7 @@ struct query_engine {
 
   void next_start_time() { state_.q_n_.reset(); }
 
-  void add_start(location_idx_t, unixtime_t, via_offset_t = 0U);
+  void add_starts(std::span<start const>);
 
   void execute(
       unixtime_t const start_time,

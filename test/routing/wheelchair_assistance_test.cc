@@ -1,5 +1,8 @@
 #include "gtest/gtest.h"
 
+#include "utl/helpers/algorithm.h"
+#include "utl/to_vec.h"
+
 #include "nigiri/loader/gtfs/load_timetable.h"
 #include "nigiri/loader/load.h"
 #include "nigiri/routing/raptor/mcraptor.h"
@@ -182,12 +185,11 @@ SLOW_C,11:00:00,11:00:00,C,2,0,0
 }
 
 std::vector<std::string> dep_arr(pareto_set<routing::journey> const& js) {
-  auto v = std::vector<std::string>{};
-  for (auto const& j : js) {
-    v.push_back(date::format("%H:%M", j.departure_time()) + " " +
-                date::format("%H:%M", j.arrival_time()));
-  }
-  std::sort(begin(v), end(v));
+  auto v = utl::to_vec(js, [](routing::journey const& j) {
+    return date::format("%H:%M", j.departure_time()) + " " +
+           date::format("%H:%M", j.arrival_time());
+  });
+  utl::sort(v);
   return v;
 }
 
@@ -215,18 +217,6 @@ TEST(routing, wheelchair_accessible_trips) {
                          interval<unixtime_t> const arrs,
                          profile_idx_t const prf,
                          std::vector<std::string> const& expected) {
-    auto const fwd = raptor_search(
-        tt, rtt, "A", to, interval<unixtime_t>{at(9, 30), at(10, 30)},
-        direction::kForward, routing::all_clasz_allowed(), false, false, false,
-        prf);
-    EXPECT_EQ(expected, dep_arr(fwd)) << to << " forward, profile " << prf;
-    auto const bwd =
-        raptor_search(tt, rtt, to, "A", arrs, direction::kBackward,
-                      routing::all_clasz_allowed(), false, false, false, prf);
-    EXPECT_EQ(expected, dep_arr(bwd)) << to << " backward, profile " << prf;
-
-    // test::raptor_search only requires a superset from the CPU McRAPTOR
-    // with McRAPTOR criteria: check those directly
     for (auto const dir : {direction::kForward, direction::kBackward}) {
       auto q = routing::query{};
       q.start_ = {{tt.find(location_id{"A", {}}).value(), 0min, 0U}};
@@ -238,13 +228,19 @@ TEST(routing, wheelchair_accessible_trips) {
       q.start_time_ = dir == direction::kForward
                           ? interval<unixtime_t>{at(9, 30), at(10, 30)}
                           : arrs;
+      auto const tag = dir == direction::kForward ? " fwd" : " bwd";
+      EXPECT_EQ(expected, dep_arr(raptor_search(tt, rtt, q, dir)))
+          << to << tag << ", profile " << prf;
+
+      // test::raptor_search only requires a superset from the CPU McRAPTOR
+      // with McRAPTOR criteria: check those directly
       auto ss = routing::search_state{};
-      auto plain = routing::mcraptor_state{};
-      EXPECT_EQ(
-          expected,
-          dep_arr(
-              *routing::raptor_search(tt, rtt, ss, plain, q, dir).journeys_))
-          << to << " mcraptor " << (dir == direction::kForward ? "fwd" : "bwd");
+      auto plain = routing::raptor_state{};
+      EXPECT_EQ(expected,
+                dep_arr(*routing::raptor_search<routing::mc_criteria<>>(
+                             tt, rtt, ss, plain, q, dir)
+                             .journeys_))
+          << to << " mcraptor" << tag;
       // the same state serves every criteria set
       EXPECT_EQ(
           expected,
@@ -253,8 +249,7 @@ TEST(routing, wheelchair_accessible_trips) {
                    routing::non_transit_avoided_modes_mode_switches_criteria>(
                    tt, rtt, ss, plain, q, dir)
                    .journeys_))
-          << to << " mcraptor all criteria "
-          << (dir == direction::kForward ? "fwd" : "bwd");
+          << to << " mcraptor all criteria" << tag;
     }
   };
 

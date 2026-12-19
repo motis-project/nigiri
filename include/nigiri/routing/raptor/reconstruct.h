@@ -57,6 +57,7 @@ void add_offset_legs(timetable const&,
                      rt_timetable const*,
                      direction search_dir,
                      query const&,
-                     journey&);
+                     journey&,
+                     bool least_walk = false);
 
 }  // namespace nigiri::routing

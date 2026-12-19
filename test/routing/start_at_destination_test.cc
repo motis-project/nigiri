@@ -4,6 +4,7 @@
 #include "nigiri/timetable.h"
 
 #include "../raptor_search.h"
+#include "../transfer_rules_util.h"
 
 using namespace date;
 using namespace nigiri;
@@ -61,22 +62,22 @@ D,S,2,300
 TEST(routing, walk_to_destination_does_not_hide_journey) {
   auto const tt = loader::load(loader::mem_dir::read(kWalkToDestination),
                                {2019_y / May / 1, 2019_y / May / 2});
-  auto const loc = [&](std::string_view const id) {
-    return tt.find(location_id{id, source_idx_t{0}}).value();
-  };
-  auto const results = raptor_search(
-      tt, nullptr,
-      routing::query{
-          .start_time_ = interval{kTen, kTen + 5min},
-          .start_match_mode_ = routing::location_match_mode::kEquivalent,
-          .dest_match_mode_ = routing::location_match_mode::kEquivalent,
-          .start_ = {{loc("S"), 0min, 0U}},
-          .destination_ = {{loc("D"), 0min, 0U}},
-          .fastest_direct_factor_ = 10.0},
-      direction::kForward);
+  auto fwd = test::station_query(tt, "S", "D", interval{kTen, kTen + 5min});
+  fwd.fastest_direct_factor_ = 10.0;
+  auto const results = raptor_search(tt, nullptr, fwd);
   ASSERT_EQ(1U, results.size());
   EXPECT_EQ(kTen + 1min, results.begin()->start_time_);
   EXPECT_EQ(kTen + 7min, results.begin()->dest_time_);
+
+  // The same arriving at 10:07 (a fixed time, backward): the walk-only start at
+  // S (D -> S, 10:02) must not hide the journey's walk S -> P (10:01) either.
+  auto bwd = test::station_query(tt, "D", "S", kTen + 7min);
+  bwd.fastest_direct_factor_ = 10.0;
+  auto const bwd_results =
+      raptor_search(tt, nullptr, bwd, direction::kBackward);
+  ASSERT_EQ(1U, bwd_results.size());
+  EXPECT_EQ(kTen + 7min, bwd_results.begin()->start_time_);
+  EXPECT_EQ(kTen + 1min, bwd_results.begin()->dest_time_);
 }
 
 // Origin = destination: walking to P and taking BUS back to S is no journey.
@@ -122,19 +123,10 @@ P,S,2,180
 TEST(routing, origin_is_destination_has_no_round_trip) {
   auto const tt = loader::load(loader::mem_dir::read(kOriginIsDestination),
                                {2019_y / May / 1, 2019_y / May / 2});
-  auto const loc = [&](std::string_view const id) {
-    return tt.find(location_id{id, source_idx_t{0}}).value();
-  };
-  auto const results = raptor_search(
-      tt, nullptr,
-      routing::query{
-          .start_time_ = interval{kTen, kTen + 5min},
-          .start_match_mode_ = routing::location_match_mode::kEquivalent,
-          .dest_match_mode_ = routing::location_match_mode::kEquivalent,
-          .start_ = {{loc("S"), 0min, 0U}},
-          .destination_ = {{loc("S"), 0min, 0U}}},
-      direction::kForward);
-  EXPECT_EQ(0U, results.size());
+  EXPECT_EQ(0U, raptor_search(tt, nullptr,
+                              test::station_query(tt, "S", "S",
+                                                  interval{kTen, kTen + 5min}))
+                    .size());
 }
 
 // X is an origin (5 min offset) and the destination. BUS S 10:01 -> X 10:03
@@ -179,17 +171,15 @@ void expect_bus_to_x(std::string_view const destination,
   auto const tt =
       loader::load(loader::mem_dir::read(kOriginWithOffsetIsDestination),
                    {2019_y / May / 1, 2019_y / May / 2});
-  auto const loc = [&](std::string_view const id) {
-    return tt.find(location_id{id, source_idx_t{0}}).value();
-  };
   auto const results = raptor_search(
       tt, nullptr,
-      routing::query{.start_time_ = interval{kTen, kTen + 5min},
-                     .start_match_mode_ = mode,
-                     .dest_match_mode_ = mode,
-                     .start_ = {{loc("S"), 0min, 0U}, {loc("X"), 5min, 0U}},
-                     .destination_ = {{loc(destination), 0min, 0U}}},
-      direction::kForward);
+      routing::query{
+          .start_time_ = interval{kTen, kTen + 5min},
+          .start_match_mode_ = mode,
+          .dest_match_mode_ = mode,
+          .start_ = {{test::lidx(tt, "S"), 0min, 0U},
+                     {test::lidx(tt, "X"), 5min, 0U}},
+          .destination_ = {{test::lidx(tt, destination), 0min, 0U}}});
   ASSERT_EQ(1U, results.size());
   EXPECT_EQ(kTen + 1min, results.begin()->start_time_);
   EXPECT_EQ(kTen + 3min, results.begin()->dest_time_);

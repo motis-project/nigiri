@@ -21,6 +21,7 @@
 
 #include "utl/helpers/algorithm.h"
 #include "utl/timer.h"
+#include "utl/verify.h"
 #include "utl/visit.h"
 
 #include "nigiri/for_each_meta.h"
@@ -30,8 +31,10 @@
 #include "nigiri/routing/gpu/device_query.cuh"
 #include "nigiri/routing/gpu/device_timetable.cuh"
 #include "nigiri/routing/gpu/launch.cuh"
+#include "nigiri/routing/gpu/mcraptor.cuh"
 #include "nigiri/routing/gpu/pinned_host_buffer.cuh"
 #include "nigiri/routing/gpu/raptor_impl.cuh"
+#include "nigiri/routing/gpu/raptor_state.cuh"
 #include "nigiri/routing/gpu/timetable_impl.cuh"
 #include "nigiri/routing/gpu/types.cuh"
 #include "nigiri/routing/raptor/reconstruct.h"
@@ -56,104 +59,19 @@ std::unique_ptr<void, void (*)(void*)> make_gpu_rtt(timetable const& tt,
           [](void* p) { delete static_cast<gpu_rt_timetable*>(p); }};
 }
 
-struct gpu_raptor_state::impl {
-  explicit impl(gpu_timetable const& gtt)
-      : tt_{gtt.impl_->to_device_timetable()} {
-    cudaStreamCreate(&stream_);
-
-    auto const n_route_stops = tt_.route_of_stop_.data_.size();
-    et_result_.resize(n_route_stops, kEtInvalid);  // all-invalid between rounds
-    et_task_list_.resize(n_route_stops);
-    et_task_count_.resize(1U);
-    route_list_.resize(tt_.n_routes_);
-    route_list_count_.resize(1U);
-
-    // the state is bound to this timetable for its whole lifetime -> all
-    // n_locations/n_routes-sized buffers are allocated once here; the
-    // selective-clear scheme requires an all-invalid (0xFF) start
-    time_at_dest_.resize(kMaxTransfers + 2);
-    tmp_.resize(tt_.n_locations_);
-    best_.resize(tt_.n_locations_);
-    round_times_.resize(tt_.n_locations_ * (kMaxTransfers + 2));
-    async_byte_fill(round_times_, 0xFF, stream_);
-    async_byte_fill(best_, 0xFF, stream_);
-    async_byte_fill(tmp_, 0xFF, stream_);
-    auto const n_loc_words = n_bitvec_words(tt_.n_locations_);
-    station_mark_.resize(n_loc_words);
-    prev_station_mark_.resize(n_loc_words);
-    route_mark_.resize(n_bitvec_words(tt_.n_routes_));
-    round_touched_stride_ = n_loc_words;
-    round_touched_.resize(static_cast<std::size_t>(round_touched_stride_) *
-                          (kMaxTransfers + 2U));
-    any_marked_.resize(1U);
-    done_.resize(1U);
-    bounds_dev_.ensure(
-        static_cast<std::size_t>(tt_.n_locations_) * (kMaxTransfers + 2U),
-        stream_);
-
-    // is_dest + dist_to_dest differ between ping vs pong -> query_[dir],
-    // uploaded by the gpu_raptor ctor
-  }
-
-  // Work still queued on the stream (e.g. the selective clears at the end of
-  // a query) would otherwise run on the buffers the members free below.
-  ~impl() {
-    cudaStreamSynchronize(stream_);
-    cudaStreamDestroy(stream_);
-  }
-
-  // the only per-query sizing: the rt timetable may be absent or may have
-  // grown (rt updates) since the last query on this state
-  void resize_rt(unsigned const n_rt_transports) {
-    rt_transport_mark_.ensure(n_bitvec_words(n_rt_transports), stream_);
-  }
-
-  thrust::device_vector<std::uint32_t> any_marked_;
-  thrust::device_vector<std::uint32_t> done_;
-  pinned_host_buffer<std::uint32_t> done_pin_;
-
-  // 16bit time | 48bit breadcrumb
-  thrust::device_vector<std::uint64_t> time_at_dest_;
-  thrust::device_vector<std::uint64_t> tmp_;
-  thrust::device_vector<std::uint64_t> best_;
-  thrust::device_vector<std::uint64_t> round_times_;
-
-  thrust::device_vector<std::uint32_t> station_mark_;
-  thrust::device_vector<std::uint32_t> prev_station_mark_;
-  thrust::device_vector<std::uint32_t> route_mark_;
-  device_buffer<std::uint32_t> rt_transport_mark_;  // zeroed by next_start_time
-  thrust::device_vector<std::uint32_t> round_touched_;
-  std::uint32_t round_touched_stride_{0U};
-  bool has_reusable_round_times_{false};
-
-  // per-direction query data: [0]=fwd, [1]=bwd (ping/pong interleave on the
-  // shared state, each direction uploads its slot once in the ctor)
-  device_query query_[2];
-
-  pinned_host_buffer<std::pair<location_idx_t, unixtime_t>> starts_;
-  device_buffer<std::pair<location_idx_t, unixtime_t>> starts_dev_;
-
-  // reusable reconstruction buffers
-  device_buffer<gpu_journey> rec_out_;
-  pinned_host_buffer<gpu_journey> rec_host_out_;
-
-  device_timetable tt_;
-
-  thrust::device_vector<packed_trip_t> et_result_;
-  thrust::device_vector<et_task> et_task_list_;
-  thrust::device_vector<std::uint32_t> et_task_count_;
-  thrust::device_vector<std::uint32_t> route_list_;
-  thrust::device_vector<std::uint32_t> route_list_count_;
-
-  device_buffer<delta_t> bounds_dev_;
-
-  cudaStream_t stream_;
-};
-
 gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt)
-    : impl_{std::make_unique<impl>(gtt)} {}
+    : impl_{std::make_unique<impl>(gtt, nullptr)} {}
+
+gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt,
+                                   gpu_mcraptor_limits const& mc)
+    : impl_{std::make_unique<impl>(gtt, &mc)} {}
 
 gpu_raptor_state::~gpu_raptor_state() = default;
+
+gpu_raptor_state::impl::~impl() {
+  cudaStreamSynchronize(stream_);
+  cudaStreamDestroy(stream_);
+}
 
 template <direction SearchDir, bool WithBounds>
 gpu_raptor<SearchDir, WithBounds>::gpu_raptor(timetable const& tt,
@@ -168,19 +86,23 @@ gpu_raptor<SearchDir, WithBounds>::gpu_raptor(timetable const& tt,
                                     rtt->gpu_rtt_.ptr_.get())},
       n_locations_{state.impl_->tt_.n_locations_},
       state_{state},
+      query_{q.destination_.empty() && q.td_dest_.empty()
+                 ? state.impl_->no_dest_
+                 : state.impl_->query_[kDirIdx]},
       base_{base_day(tt, q)},
       allowed_claszes_{q.allowed_claszes_},
       required_filters_{required_filters(q)},
       transfer_time_settings_{q.transfer_time_settings_},
-      prf_idx_{q.prf_idx_},
-      bounds_{state.impl_->bounds_dev_.ptr_} {
+      prf_idx_{q.prf_idx_} {
   utl::verify(rtt == nullptr || gpu_rtt_ != nullptr,
               "GPU raptor: rt search requires the uploaded device rt "
               "timetable (rt_timetable::gpu_rtt_)");
   state_.impl_->resize_rt(rtt == nullptr ? 0U : rtt->n_rt_transports());
   reset_arrivals();
-  state_.impl_->query_[kDirIdx].set(tt, rtt, q, SearchDir, kUseLowerBounds,
-                                    state_.impl_->stream_);
+  if (&query_ != &state_.impl_->no_dest_) {
+    state_.impl_->query_[kDirIdx].set(tt, rtt, q, SearchDir, kUseLowerBounds,
+                                      state_.impl_->stream_);
+  }
 }
 
 template <direction SearchDir, bool WithBounds>
@@ -349,14 +271,19 @@ __global__ void fill_bounds_kernel(std::uint64_t const* const round_times,
 }
 
 template <direction SearchDir, bool WithBounds>
-void gpu_raptor<SearchDir, WithBounds>::fill_bounds(std::size_t const n_rows) {
+bounds_view gpu_raptor<SearchDir, WithBounds>::fill_bounds(
+    std::size_t const n_rows, unsigned const slot) {
   auto& s = *state_.impl_;
-  launch(fill_bounds_kernel<SearchDir>, s.stream_, ptr(s.round_times_),
-         s.bounds_dev_.ptr_, s.tt_.n_locations_,
-         static_cast<std::uint32_t>(n_rows), s.tt_,
+  auto* const dst = s.bounds_[slot].ptr_;
+  utl::verify(dst != nullptr, "fill_bounds: slot {} not allocated", slot);
+  launch(fill_bounds_kernel<SearchDir>, s.stream_, ptr(s.round_times_), dst,
+         s.tt_.n_locations_, static_cast<std::uint32_t>(n_rows), s.tt_,
          gpu_rtt_ != nullptr ? gpu_rtt_->impl_->to_device_rt_timetable(prf_idx_)
                              : device_rt_timetable{},
          transfer_time_settings_);
+  return {.data_ = dst,
+          .n_locations_ = s.tt_.n_locations_,
+          .max_k_ = static_cast<std::uint8_t>(n_rows - 1U)};
 }
 
 template <typename Fn>
@@ -405,8 +332,8 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   }
 
   // Copy starts.
-  s.starts_.upload_async(s.starts_dev_, starts_, s.stream_);
-  auto const starts = to_view(s.starts_dev_);
+  s.starts_.upload_async(starts_, s.stream_);
+  auto const starts = to_view(s.starts_.dev_);
 
   CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
 
@@ -414,9 +341,11 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
 
   auto const rt_transports_active =
       rt_active && gpu_rtt_->impl_->n_rt_transports_ != 0U;
-  auto const& q = s.query_[kDirIdx];
-  auto const with_td_dest = !q.td_dest_.locs().empty();
+  auto const with_td_dest = !query_.td_dest_.locs().empty();
   auto r = raptor_impl<SearchDir, WithBounds>{
+      .start_round_ = start_round_,
+      .start_time_ = unix_to_delta(base(), start_time),
+      .prune_with_slack_ = prune_with_slack_,
       .any_marked_ = ptr(s.any_marked_),
       .done_ = ptr(s.done_),
       .tt_ = s.tt_,
@@ -429,10 +358,10 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
       .required_filters_ = required_filters_,
       .base_ = base_,
       .starts_ = starts,
-      .q_ = q.view(),
+      .q_ = query_.view(),
       .round_times_ = {to_mutable_view(s.round_times_), n_locations_},
-      .best_ = {to_mutable_view(s.best_), n_locations_},
-      .tmp_ = {to_mutable_view(s.tmp_), n_locations_},
+      .best_ = {s.best_, n_locations_},
+      .tmp_ = {s.tmp_, n_locations_},
       .time_at_dest_ = {to_mutable_view(s.time_at_dest_), n_locations_},
       .station_mark_ = {to_mutable_view(s.station_mark_)},
       .prev_station_mark_ = {to_mutable_view(s.prev_station_mark_)},
@@ -442,7 +371,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
       .round_touched_stride_ = s.round_touched_stride_,
       .has_reusable_round_times_ = s.has_reusable_round_times_ ? 1U : 0U,
       .et_result_ = {to_mutable_view(s.et_result_)},
-      .et_task_list_ = to_mutable_view(s.et_task_list_),
+      .et_tasks_ = to_mutable_view(s.et_tasks_),
       .et_task_count_ = ptr(s.et_task_count_),
       .route_list_ = to_mutable_view(s.route_list_),
       .route_list_count_ = ptr(s.route_list_count_)};
@@ -453,11 +382,8 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
 
   if constexpr (WithBounds) {
     r.bounds_ = bounds_;
-    r.bounds_last_k_ = bounds_last_k_;
+    r.produce_bounds_ = produce_bounds_;
   }
-
-  auto const end_k =
-      static_cast<std::uint32_t>(std::min(max_transfers, kMaxTransfers) + 2U);
 
   // === ROUTING KERNELS ===
   auto d_worst_time_at_dest = cuda::std::array<delta_t, kMaxTransfers + 2U>{};
@@ -465,9 +391,16 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
     d_worst_time_at_dest[k] = unix_to_delta(base(), worst_time_at_dest[k]);
   }
   async_byte_fill(s.done_, 0x00, s.stream_);  // this execute's convergence
+  if (s.et_result_dirty_) {
+    async_byte_fill(s.et_result_, 0xFF, s.stream_);  // kEtInvalid
+    s.et_result_dirty_ = false;
+  }
   launch(init_arrivals_kernel<SearchDir, WithBounds>, s.stream_, r,
          d_worst_time_at_dest);
-  for (auto k = 1U; k != end_k; ++k) {
+
+  auto const end_k = max_transfers + 2U + start_round_;
+  for (auto k = start_round_ + 1U;  // write to k + start_round_ for BMRAP
+       k != end_k; ++k) {
     launch(reuse_previous_arrivals_kernel<SearchDir, WithBounds>, s.stream_, r,
            k);
     launch(mark_routes_kernel<SearchDir, WithBounds>, s.stream_, r, k);
@@ -526,7 +459,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   s.has_reusable_round_times_ = true;
 
   // === DEVICE RECONSTRUCT ===
-  auto const& dest = s.query_[kDirIdx].dest_locs_.dev_;
+  auto const& dest = query_.dest_locs_.dev_;
   if (dest.empty()) {
     return;
   }
@@ -535,7 +468,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   auto const total = n_dest * end_k;
 
   auto* const dest_dev = dest.data();
-  auto* const rec_out_dev = s.rec_out_.ensure(total, s.stream_);
+  auto* const rec_out_dev = s.rec_out_.dev_.ensure(total, s.stream_);
 
   {
     auto const threads = 128U;
@@ -544,8 +477,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
         <<<blocks, threads, 0, s.stream_>>>(dest_dev, n_dest, end_k, r,
                                             rec_out_dev);
   }
-  auto const* const rec_host =
-      s.rec_host_out_.download_async(s.rec_out_, total, s.stream_);
+  auto const* const rec_host = s.rec_out_.download_async(total, s.stream_);
   CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
 
   // === CONVERT DEVICE JOURNEYS TO HOST JOURNEYS ===
@@ -674,10 +606,11 @@ void gpu_raptor<SearchDir, WithBounds>::reconstruct(query const& q,
 }
 
 template <direction SearchDir, bool WithBounds>
-void gpu_raptor<SearchDir, WithBounds>::add_start(location_idx_t const l,
-                                                  unixtime_t const t,
-                                                  via_offset_t) {
-  starts_.emplace_back(l, t);
+void gpu_raptor<SearchDir, WithBounds>::add_starts(
+    std::span<start const> const starts) {
+  for (auto const& s : starts) {
+    starts_.emplace_back(s.stop_, s.time_at_stop_);
+  }
 }
 
 template class gpu_raptor<direction::kForward, false>;
