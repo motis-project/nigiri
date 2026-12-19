@@ -1409,7 +1409,6 @@ private:
   std::span<std::array<delta_t, Vias + 1>> best_;
   flat_matrix_view<std::array<delta_t, Vias + 1>> round_times_;
   unsigned start_round_{0U};
-  // execute()'s start time: the arrival slack is measured from it
   delta_t start_time_{0};
   bool prune_with_slack_{false};
   destinations& dest_;
