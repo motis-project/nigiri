@@ -105,9 +105,9 @@ struct gpu_raptor_state::impl {
     route_mark_.resize(n_bitvec_words(tt_.n_routes_));
     any_marked_.resize(1U);
     done_.resize(1U);
-    bounds_dev_[0].ensure(n_locations * kNRounds, stream_);
+    bounds_[0].ensure(n_locations * kNRounds, stream_);
     if (mc != nullptr) {
-      bounds_dev_[1].ensure(n_locations * kNRounds, stream_);
+      bounds_[1].ensure(n_locations * kNRounds, stream_);
     }
     auto const n_max_locations = n_locations + kRtLocationCapacity;
     for (auto& dq : query_) {
@@ -227,9 +227,7 @@ struct gpu_raptor_state::impl {
   thrust::device_vector<std::uint32_t> route_list_;
   thrust::device_vector<std::uint32_t> route_list_count_;
 
-  // fill_bounds() slots, n_locations x (kMaxTransfers + 2): 0 = the ping's
-  // (pong, bmrap's tau_arr^->), 1 = bmrap's tau_dep^<- (BM-RAPTOR states only)
-  device_buffer<delta_t> bounds_dev_[2];
+  device_buffer<delta_t> bounds_[2];
 
   cuda::std::span<mc_label_t> bags_;
   cuda::std::span<mc_label_t> bag_pool_;

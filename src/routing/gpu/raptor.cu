@@ -274,7 +274,7 @@ template <direction SearchDir, bool WithBounds>
 bounds_view gpu_raptor<SearchDir, WithBounds>::fill_bounds(
     std::size_t const n_rows, unsigned const slot) {
   auto& s = *state_.impl_;
-  auto* const dst = s.bounds_dev_[slot].ptr_;
+  auto* const dst = s.bounds_[slot].ptr_;
   utl::verify(dst != nullptr, "fill_bounds: slot {} not allocated", slot);
   launch(fill_bounds_kernel<SearchDir>, s.stream_, ptr(s.round_times_), dst,
          s.tt_.n_locations_, static_cast<std::uint32_t>(n_rows), s.tt_,
