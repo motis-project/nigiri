@@ -11,7 +11,6 @@
 
 #include "utl/erase_if.h"
 #include "utl/helpers/algorithm.h"
-#include "utl/raii.h"
 #include "utl/timing.h"
 #include "utl/to_vec.h"
 #include "utl/verify.h"
@@ -128,12 +127,6 @@ routing_result bmrap(timetable const& tt,
   auto pong = pong_t{tt, rtt, r_state, qf, false};
   auto mc_ping = mc_ping_t{tt, rtt, r_state, q, false};
   auto mc_pong = mc_pong_t{tt, rtt, r_state, qf, false};
-  auto const release_mc = [&]() {
-    if constexpr (kGpu) {
-      mc_ping.reset_arrivals();
-    }
-  };
-  auto const release_mc_on_exit = utl::finally{[&]() { release_mc(); }};
   setup_sw.lap(stats.setup_time_);
 
   auto starts = std::vector<start>{};
@@ -205,7 +198,6 @@ routing_result bmrap(timetable const& tt,
     if (!step_anchors_valid_until.has_value() ||
         is_better(*step_anchors_valid_until, start_time)) {
       ++stats.anchor_recomputes_;
-      release_mc();
 
       // ---- 1. PING ----
       auto ping_results = pareto_set<journey>{};
@@ -309,10 +301,6 @@ routing_result bmrap(timetable const& tt,
         auto const bounds = r.fill_bounds(max_k + 1U, /*slot=*/1U);
         mc_ping.set_bounds(bounds, bounds.max_k_);
         sw.lap(stats.slacked_pong_time_);
-      }
-      if constexpr (kGpu) {
-        pong.reset_arrivals();
-        pong.next_start_time();
       }
     }
     ++stats.steps_;

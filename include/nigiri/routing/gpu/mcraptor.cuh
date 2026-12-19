@@ -275,6 +275,13 @@ mcraptor_impl<SearchDir, Criteria> make_impl(
 template <direction SearchDir, typename Criteria>
 void gpu_mcraptor<SearchDir, Criteria>::reset_arrivals() {
   auto& s = *state_.impl_;
+  if (!s.mc_owns_shared_) {
+    async_byte_fill(s.bags_, 0xFF, s.stream_);
+    async_byte_fill(s.bag_pool_, 0xFF, s.stream_);
+    async_byte_fill(s.bag_chain_head_, 0xFF, s.stream_);
+    async_byte_fill(s.bag_chain_next_, 0xFF, s.stream_);
+    s.mc_owns_shared_ = true;
+  }
   worst_at_dest_ = kInvalidDelta<SearchDir>;
   async_byte_fill(s.dest_bag_[kDirIdx], 0xFF, s.stream_);
   async_byte_fill(s.dest_best_key_[kDirIdx], 0xFF, s.stream_);
@@ -319,7 +326,6 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
     pareto_set<journey>& results) {
   auto& s = *state_.impl_;
   constexpr auto const kFwd = SearchDir == direction::kForward;
-  s.et_result_dirty_ = true;  // board_ref_ lives in its et_result_
 
   // one bound for all rounds: the loosest
   auto const d_worst =
