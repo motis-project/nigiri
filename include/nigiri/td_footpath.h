@@ -92,16 +92,6 @@ get_td_duration(Collection const& c, unixtime_t const t) {
   return first;
 }
 
-template <typename Collection>
-std::optional<std::pair<duration_t, typename Collection::value_type>>
-get_td_duration(direction const search_dir,
-                Collection const& c,
-                unixtime_t const t) {
-  return search_dir == direction::kForward
-             ? get_td_duration<direction::kForward>(c, t)
-             : get_td_duration<direction::kBackward>(c, t);
-}
-
 // Callback: target, duration and walking time. The duration includes waiting
 // for the footpath to become usable and is not limited to
 // footpath::kMax, the walking time doesn't include waiting.

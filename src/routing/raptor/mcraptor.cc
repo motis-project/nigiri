@@ -180,13 +180,11 @@ void mcraptor<SearchDir, Criteria>::execute(
   auto const d_start = unix_to_delta(base(), start_time);
   cur_dep_ = d_start;
   for (auto const& [l, t] : starts_) {
-    for_each_start_label<SearchDir>(
-        tt_, rtt_, start_, base(), start_time, l, t,
-        [&](mc_start_label const& s) {
-          bag_insert(to_idx(s.l_), {s.arr_, Criteria::after_walk(0U, s.walk_)},
-                     state_t::kNoBreadcrumb, /*round=*/0U,
-                     /*by_route=*/false);
-        });
+    auto const s =
+        start_label<SearchDir>(tt_, rtt_, start_, base(), start_time, l, t);
+    bag_insert(to_idx(s.l_), {s.arr_, Criteria::after_walk(0U, s.walk_)},
+               state_t::kNoBreadcrumb, /*round=*/0U,
+               /*by_route=*/false);
   }
   starts_.clear();
 

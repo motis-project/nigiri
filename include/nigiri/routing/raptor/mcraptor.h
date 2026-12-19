@@ -77,46 +77,17 @@ mc_start_label start_label(timetable const& tt,
   auto const* const td_start = start.td_;
   if (td_start != nullptr) {
     if (auto const it = td_start->find(l); it != end(*td_start)) {
-      auto const fp = get_td_duration<SearchDir>(it->second, start_time);
-      if (fp.has_value() && fp->first.count() <= elapsed) {
-        label.walk_ = static_cast<std::uint16_t>(fp->second.duration_.count());
-      }
+      for_each_td_duration<SearchDir>(
+          it->second, start_time, [&](duration_t const d, td_offset const& o) {
+            if (d.count() <= elapsed) {
+              label.walk_ = static_cast<std::uint16_t>(o.duration_.count());
+            }
+            return true;
+          });
     }
   }
 
   return label;
-}
-
-template <direction SearchDir, typename Fn>
-void for_each_start_label(timetable const& tt,
-                          rt_timetable const* rtt,
-                          mc_start const& start,
-                          date::sys_days const base,
-                          unixtime_t const start_time,
-                          location_idx_t const l,
-                          unixtime_t const t,
-                          Fn&& fn) {
-  auto const label =
-      start_label<SearchDir>(tt, rtt, start, base, start_time, l, t);
-  fn(label);
-  if (start.td_ == nullptr) {
-    return;
-  }
-  if (auto const it = start.td_->find(l); it != end(*start.td_)) {
-    for_each_td_duration<SearchDir>(
-        it->second, start_time, [&](duration_t const d, td_offset const& o) {
-          auto const walk = static_cast<std::uint16_t>(o.duration_.count());
-          if (walk < label.walk_) {
-            fn(mc_start_label{
-                .l_ = l,
-                .arr_ = unix_to_delta(base, SearchDir == direction::kForward
-                                                ? start_time + d
-                                                : start_time - d),
-                .walk_ = walk});
-          }
-          return true;
-        });
-  }
 }
 
 template <direction SearchDir, typename Criteria>

@@ -23,20 +23,8 @@ constexpr auto const kTracing = false;
 
 using location_offset_t = std::variant<duration_t, std::span<td_offset const>>;
 
-std::optional<duration_t> get_duration(direction const search_dir,
-                                       unixtime_t const t,
-                                       location_offset_t const o,
-                                       bool const invert = true) {
-  return utl::visit(
-      o, [](duration_t const x) -> std::optional<duration_t> { return x; },
-      [&](std::span<td_offset const> td) {
-        return get_td_duration(invert ? flip(search_dir) : search_dir, td, t)
-            .transform([](auto const& x) { return x.first; });
-      });
-}
-
 template <typename Fn>
-void for_each_duration(direction const search_dir,
+void for_each_duration(direction const td_dir,
                        unixtime_t const t,
                        location_offset_t const o,
                        Fn&& fn) {
@@ -45,9 +33,9 @@ void for_each_duration(direction const search_dir,
       fn(d);
       return true;
     };
-    search_dir == direction::kForward
-        ? for_each_td_duration<direction::kBackward>(*td, t, option)
-        : for_each_td_duration<direction::kForward>(*td, t, option);
+    td_dir == direction::kForward
+        ? for_each_td_duration<direction::kForward>(*td, t, option)
+        : for_each_td_duration<direction::kBackward>(*td, t, option);
   } else {
     fn(std::get<duration_t>(o));
   }
@@ -104,34 +92,36 @@ void add_start_times_at_stop(direction const search_dir,
       if (traffic_days.test(to_idx(day - day_offset)) &&
           iv_at_stop.contains(tt.to_unixtime(day, stop_time_mam))) {
         auto const ev_time = tt.to_unixtime(day, stop_time_mam);
-        for_each_duration(search_dir, ev_time, offset, [&](duration_t const d) {
-          trace_start("        {} => duration={}\n", ev_time, d);
-          auto const time_at_start =
-              search_dir == direction::kForward ? ev_time - d : ev_time + d;
-          if (!iv_at_start.contains(time_at_start)) {
-            trace_start(
-                "      iv_at_start={} doesn't contain time_at_start={}\n",
-                iv_at_start, time_at_start);
-            return;
-          }
-          if (!starts.empty() && starts.back().stop_ == location_idx &&
-              starts.back().time_at_start_ == time_at_start &&
-              starts.back().v_ == v &&
-              is_better_or_eq(starts.back().time_at_stop_, ev_time)) {
-            trace_start("      time_at_start={} -> no improvement\n",
-                        iv_at_start, time_at_start);
-            return;
-          }
-          auto const& s =
-              starts.emplace_back(start{.time_at_start_ = time_at_start,
-                                        .time_at_stop_ = ev_time,
-                                        .stop_ = location_idx,
-                                        .v_ = v});
-          trace_start(
-              "        => ADD START: time_at_start={}, time_at_stop={}, "
-              "stop={}\n",
-              s.time_at_start_, s.time_at_stop_, loc{tt, starts.back().stop_});
-        });
+        for_each_duration(
+            flip(search_dir), ev_time, offset, [&](duration_t const d) {
+              trace_start("        {} => duration={}\n", ev_time, d);
+              auto const time_at_start =
+                  search_dir == direction::kForward ? ev_time - d : ev_time + d;
+              if (!iv_at_start.contains(time_at_start)) {
+                trace_start(
+                    "      iv_at_start={} doesn't contain time_at_start={}\n",
+                    iv_at_start, time_at_start);
+                return;
+              }
+              if (!starts.empty() && starts.back().stop_ == location_idx &&
+                  starts.back().time_at_start_ == time_at_start &&
+                  starts.back().v_ == v &&
+                  is_better_or_eq(starts.back().time_at_stop_, ev_time)) {
+                trace_start("      time_at_start={} -> no improvement\n",
+                            iv_at_start, time_at_start);
+                return;
+              }
+              auto const& s =
+                  starts.emplace_back(start{.time_at_start_ = time_at_start,
+                                            .time_at_stop_ = ev_time,
+                                            .stop_ = location_idx,
+                                            .v_ = v});
+              trace_start(
+                  "        => ADD START: time_at_start={}, time_at_stop={}, "
+                  "stop={}\n",
+                  s.time_at_start_, s.time_at_stop_,
+                  loc{tt, starts.back().stop_});
+            });
       } else {
         trace_start(
             "        skip: day={}, day_offset={}, date={}, active={}, "
@@ -226,7 +216,8 @@ void add_starts_in_interval(direction const search_dir,
             (search_dir == direction::kForward ? event_type::kDep
                                                : event_type::kArr));
         for_each_duration(
-            search_dir, ev_time, location_offset, [&](duration_t const d) {
+            flip(search_dir), ev_time, location_offset,
+            [&](duration_t const d) {
               auto const time_at_start =
                   search_dir == direction::kForward ? ev_time - d : ev_time + d;
               if (!iv.contains(time_at_start)) {
@@ -255,17 +246,16 @@ void add_starts_in_interval(direction const search_dir,
   if (add_ontrip) {
     auto const time_at_start =
         search_dir == direction::kForward ? iv.to_ : iv.from_ - 1_minutes;
-    auto const d =
-        get_duration(search_dir, time_at_start, location_offset, false);
-    if (d.has_value()) {
-      starts.emplace_back(
-          start{.time_at_start_ = time_at_start,
-                .time_at_stop_ = search_dir == direction::kForward
-                                     ? iv.to_ + *d
-                                     : iv.from_ - 1_minutes - *d,
-                .stop_ = l,
-                .v_ = v});
-    }
+    for_each_duration(
+        search_dir, time_at_start, location_offset, [&](duration_t const d) {
+          starts.emplace_back(
+              start{.time_at_start_ = time_at_start,
+                    .time_at_stop_ = search_dir == direction::kForward
+                                         ? iv.to_ + d
+                                         : iv.from_ - 1_minutes - d,
+                    .stop_ = l,
+                    .v_ = v});
+        });
   }
 }
 
@@ -377,13 +367,14 @@ void get_starts(direction const search_dir,
                                  add_ontrip);
         },
         [&](unixtime_t const t) {
-          auto const d = get_duration(search_dir, t, offsets, false);
-          if (d.has_value()) {
-            starts.emplace_back(start{.time_at_start_ = t,
-                                      .time_at_stop_ = fwd ? t + *d : t - *d,
-                                      .stop_ = stop,
-                                      .v_ = v});
-          }
+          for_each_duration(
+              search_dir, t, location_offset_t{std::span{offsets}},
+              [&](duration_t const d) {
+                starts.emplace_back(start{.time_at_start_ = t,
+                                          .time_at_stop_ = fwd ? t + d : t - d,
+                                          .stop_ = stop,
+                                          .v_ = v});
+              });
         });
   }
 }

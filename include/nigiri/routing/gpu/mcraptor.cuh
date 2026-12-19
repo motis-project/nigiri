@@ -330,9 +330,8 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
 
   start_labels_.clear();
   for (auto const& [l, t] : starts_) {
-    for_each_start_label<SearchDir>(
-        tt_, rtt_, start_, base(), start_time, l, t,
-        [&](mc_start_label const& sl) { start_labels_.push_back(sl); });
+    start_labels_.push_back(
+        start_label<SearchDir>(tt_, rtt_, start_, base(), start_time, l, t));
   }
   auto* const starts_dev = s.mc_starts_.upload_async(start_labels_, s.stream_);
 
