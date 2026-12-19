@@ -39,7 +39,6 @@
 #include "nigiri/qa/qa.h"
 #include "nigiri/query_generator/generator.h"
 #include "nigiri/routing/raptor/bmrap.h"
-#include "nigiri/routing/raptor/mcraptor.h"
 #include "nigiri/routing/raptor/pong.h"
 #include "nigiri/routing/raptor/raptor.h"
 #include "nigiri/routing/raptor_search.h"
@@ -444,15 +443,18 @@ result_set run_cell(queries_t const& queries,
       std::views::iota(0U, std::ranges::max(n_parallel)),
       [&](unsigned) { return std::make_unique<WorkerState>(ctor_args...); });
 
+  out.latencies_.assign(queries.size(), 0.0);
   for (auto const n : n_parallel) {
     auto const pool = utl::to_vec(std::span{states}.first(n),
                                   [](auto const& s) { return s.get(); });
-    out.latencies_.assign(queries.size(), std::nullopt);
     auto stats =
         std::vector<std::map<std::string, std::uint64_t>>(queries.size());
     auto const tag = out.label_ + "-" + std::to_string(n);
     auto const ms = run_load(
         queries.size(), pool, [&](WorkerState& w, std::size_t const i) {
+          if (!std::exchange(out.latencies_[i], std::nullopt).has_value()) {
+            return;
+          }
           UTL_START_TIMING(query);
           auto const r = search(w, queries[i].q_);
           out.res_[i] = *r.journeys_;
@@ -471,10 +473,11 @@ result_set run_cell(queries_t const& queries,
       queries.size(),
       utl::to_vec(states, [](auto const& s) { return s.get(); }),
       [&](WorkerState& w, std::size_t const i) {
-        if (!out.failed(i)) {
+        if (auto const l = std::exchange(out.latencies_[i], std::nullopt)) {
           out.last_ontrip_[i] = routing::last_ontrip(
               queries[i].q_, out.intervals_[i], dir,
               [&](routing::query const& q) { return *search(w, q).journeys_; });
+          out.latencies_[i] = l;
         }
       });
 
@@ -635,26 +638,17 @@ void check_valid(context const& ctx,
                  queries_t const& qs,
                  direction const dir,
                  check_summary& summary) {
-  summary.cell(c, "legs: invalid",
+  summary.cell(c, "results: invalid",
                check_each(ctx, c, c, qs, dir,
                           [&](query_context const& qc, result_view const x,
                               result_view) {
-                            return check_legs(qc.tt_, ctx.rtt_, qc.q_,
-                                              x.journeys_, c.algo_.crits());
+                            auto r = check_legs(qc.tt_, ctx.rtt_, qc.q_,
+                                                x.journeys_, c.algo_.crits());
+                            r += check_window(qc.q_, x);
+                            r += check_non_dominated(x, c.algo_.crits());
+                            return r;
                           })
                    .problems_.size());
-  summary.cell(c, "window: invalid",
-               check_each(ctx, c, c, qs, dir,
-                          [](query_context const& qc, result_view const x,
-                             result_view) { return check_window(qc.q_, x); })
-                   .problems_.size());
-  summary.cell(
-      c, "front: dominated",
-      check_each(ctx, c, c, qs, dir,
-                 [&](query_context const&, result_view const x, result_view) {
-                   return check_non_dominated(x, c.algo_.crits());
-                 })
-          .problems_.size());
   summary.cell(c, "queries: failed", c.n_failed());
 }
 

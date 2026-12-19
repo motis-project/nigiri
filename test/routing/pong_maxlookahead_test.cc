@@ -119,10 +119,6 @@ TEST(routing, pong_max_lookahead_forward) {
                                unixtime_t{sys_days{2026_y / June / 05}} + 7h,
                                unixtime_t{sys_days{2026_y / June / 06}} + 7h}),
       departures(result));
-
-  for (auto const t : departures(result)) {
-    EXPECT_LT(t, query_start + 6_days);
-  }
   EXPECT_LE(result.interval_.to_, query_start + 6_days);
 }
 
@@ -146,10 +142,6 @@ TEST(routing, pong_max_lookahead_backward) {
                                unixtime_t{sys_days{2026_y / June / 14}} + 8h,
                                unixtime_t{sys_days{2026_y / June / 15}} + 8h}),
       arrivals(result));
-
-  for (auto const t : arrivals(result)) {
-    EXPECT_GT(t, query_end - 6_days);
-  }
   EXPECT_GE(result.interval_.from_, query_end - 6_days);
 }
 

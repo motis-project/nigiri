@@ -2,7 +2,6 @@
 
 #include <cstdint>
 #include <functional>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -52,12 +51,6 @@ struct result_view {
   interval<unixtime_t> interval_;
   std::string_view label_;
 };
-
-std::vector<std::string> leg_problems(timetable const&,
-                                      rt_timetable const*,
-                                      query const&,
-                                      journey const&,
-                                      mc_crits);
 
 query repeat_query(query, interval<unixtime_t>, direction);
 

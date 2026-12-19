@@ -207,33 +207,14 @@ leg 4: (C, C) [2024-06-19 10:30] -> (END, END) [2024-06-19 10:40]
 )";
 
 TEST(routing, td_footpath) {
-  constexpr auto const kProfile = profile_idx_t{2U};
+  auto const f = fixture{20min};
+  auto const A = f.loc("A");
+  auto const C = f.loc("C");
+  auto const B1 = f.loc("B1");
+  auto const B2 = f.loc("B2");
+  auto const D = f.loc("D");
 
-  auto tt =
-      loader::load(test_files(), {2024_y / June / 18, 2024_y / June / 20});
-
-  tt.fwd_search_lb_graph_[kWheelchairProfile] =
-      tt.fwd_search_lb_graph_[kDefaultProfile];
-  tt.bwd_search_lb_graph_[kWheelchairProfile] =
-      tt.bwd_search_lb_graph_[kDefaultProfile];
-
-  auto const find_loc = [&](std::string_view id) {
-    auto const idx = tt.find(location_id{id, source_idx_t{0U}});
-    EXPECT_TRUE(idx.has_value()) << id;
-    return idx.value_or(location_idx_t::invalid());
-  };
-  auto const A = find_loc("A");
-  auto const C = find_loc("C");
-  auto const B1 = find_loc("B1");
-  auto const B2 = find_loc("B2");
-  auto const D = find_loc("D");
-
-  tt.locations_.footpaths_out_[kProfile].resize(tt.n_locations());
-  tt.locations_.footpaths_in_[kProfile].resize(tt.n_locations());
-  tt.locations_.footpaths_out_[kProfile][B1].push_back(footpath{B2, 20min});
-  tt.locations_.footpaths_in_[kProfile][B2].push_back(footpath{B1, 20min});
-
-  auto rtt = rt::create_rt_timetable(tt, sys_days{2024_y / June / 19});
+  auto rtt = rt::create_rt_timetable(f.tt_, sys_days{2024_y / June / 19});
 
   auto const make_query = [&]() {
     return routing::query{
@@ -262,34 +243,34 @@ TEST(routing, td_footpath) {
                 {.valid_from_ = sys_days{2024_y / June / 19} + 13h + 30min,
                  .duration_ = 10min,
                  .transport_mode_payload_ = 0}}}}},
-        .prf_idx_ = 2U};
+        .prf_idx_ = kWheelchairProfile};
   };
   auto const run_search = [&]() {
-    return raptor_search(tt, &rtt, make_query(), direction::kForward);
+    return raptor_search(f.tt_, &rtt, make_query(), direction::kForward);
   };
 
   // Base: elevator available, no real-time information.
-  EXPECT_EQ(kEverythingWorks, to_string(tt, run_search()));
+  EXPECT_EQ(kEverythingWorks, to_string(f.tt_, run_search()));
 
   // Only footpaths from a source with time-dependent footpaths are
   // time-dependent: an (unusable) time-dependent footpath D -> B2 doesn't
   // affect the static footpath B1 -> B2.
-  rtt.has_td_footpaths_out_[kProfile].set(D, true);
-  rtt.has_td_footpaths_in_[kProfile].set(B2, true);
-  rtt.td_footpaths_out_[kProfile].resize(tt.n_locations());
-  rtt.td_footpaths_in_[kProfile].resize(tt.n_locations());
-  rtt.td_footpaths_out_[kProfile][D].push_back(
+  rtt.has_td_footpaths_out_[kWheelchairProfile].set(D, true);
+  rtt.has_td_footpaths_in_[kWheelchairProfile].set(B2, true);
+  rtt.td_footpaths_out_[kWheelchairProfile].resize(f.tt_.n_locations());
+  rtt.td_footpaths_in_[kWheelchairProfile].resize(f.tt_.n_locations());
+  rtt.td_footpaths_out_[kWheelchairProfile][D].push_back(
       td_footpath{B2, unixtime_t{0min}, kTdFootpathBan});
-  rtt.td_footpaths_in_[kProfile][B2].push_back(
+  rtt.td_footpaths_in_[kWheelchairProfile][B2].push_back(
       td_footpath{D, unixtime_t{0min}, kTdFootpathBan});
 
-  EXPECT_EQ(kEverythingWorks, to_string(tt, run_search()));
+  EXPECT_EQ(kEverythingWorks, to_string(f.tt_, run_search()));
   {  // also backward: B2 has td footpaths in, B1 -> B2 stays static
     auto q = make_query();
     q.flip_dir();
     q.start_time_ = unixtime_t{sys_days{2024_y / June / 19}} + 10h + 10min;
     auto const bwd =
-        raptor_search(tt, &rtt, std::move(q), direction::kBackward);
+        raptor_search(f.tt_, &rtt, std::move(q), direction::kBackward);
     ASSERT_EQ(1U, bwd.size());
     EXPECT_EQ(unixtime_t{sys_days{2024_y / June / 19}} + 7h + 44min,
               begin(bwd)->departure_time());
@@ -297,25 +278,25 @@ TEST(routing, td_footpath) {
 
   // Switch to real-time footpaths but don't add any footpaths.
   // Represents "elevator broken forever".
-  rtt.has_td_footpaths_in_[kProfile].set(B1, true);
-  rtt.has_td_footpaths_in_[kProfile].set(B2, true);
-  rtt.has_td_footpaths_out_[kProfile].set(B1, true);
-  rtt.has_td_footpaths_out_[kProfile].set(B2, true);
+  rtt.has_td_footpaths_in_[kWheelchairProfile].set(B1, true);
+  rtt.has_td_footpaths_in_[kWheelchairProfile].set(B2, true);
+  rtt.has_td_footpaths_out_[kWheelchairProfile].set(B1, true);
+  rtt.has_td_footpaths_out_[kWheelchairProfile].set(B2, true);
 
-  EXPECT_EQ(kElevatorOutOfOrder, to_string(tt, run_search()));
+  EXPECT_EQ(kElevatorOutOfOrder, to_string(f.tt_, run_search()));
 
   // Add elevator available beginning with 11:25 with 10min footpath length.
-  rtt.td_footpaths_out_[kProfile][B1].push_back(td_footpath{
+  rtt.td_footpaths_out_[kWheelchairProfile][B1].push_back(td_footpath{
       B2, unixtime_t{sys_days{2024_y / June / 19} + 9h + 25min}, 10min});
-  rtt.td_footpaths_in_[kProfile][B2].push_back(td_footpath{
+  rtt.td_footpaths_in_[kWheelchairProfile][B2].push_back(td_footpath{
       B1, unixtime_t{sys_days{2024_y / June / 19} + 9h + 25min}, 10min});
 
-  EXPECT_EQ(kElevatorStartsWorkingAt1125, to_string(tt, run_search()));
+  EXPECT_EQ(kElevatorStartsWorkingAt1125, to_string(f.tt_, run_search()));
 
   // Waiting for the walk to open, at the start, for the elevator and at the
   // end, isn't walking: 3 walks of 10 minutes each.
   auto const walked = [&](routing::query q, direction const dir) {
-    auto const js = raptor_search(tt, &rtt, std::move(q), dir, true,
+    auto const js = raptor_search(f.tt_, &rtt, std::move(q), dir, true,
                                   {.non_transit_ = true});
     auto const fastest = utl::min_element(
         js, [](routing::journey const& a, routing::journey const& b) {
@@ -372,8 +353,6 @@ TEST(routing, td_footpath_pong_keeps_the_wait) {
   // backward search, which used to move the walk to 11:00. Also, the static
   // footpath (5min) ignores the outage, so it must not replace the
   // time-dependent one (10min).
-  constexpr auto const kProfile = profile_idx_t{2U};
-
   auto const f = fixture{5min};
   auto rtt = f.make_rtt(
       {{unixtime_t{sys_days{2024_y / June / 19} + 9h + 25min}, 10min}});
@@ -388,7 +367,7 @@ TEST(routing, td_footpath_pong_keeps_the_wait) {
           .dest_match_mode_ = routing::location_match_mode::kEquivalent,
           .start_ = {{f.loc("A"), 0min, 0U}},
           .destination_ = {{f.loc("C"), 0min, 0U}},
-          .prf_idx_ = kProfile},
+          .prf_idx_ = kWheelchairProfile},
       direction::kForward);
   EXPECT_EQ(kPongElevatorStartsWorkingAt1125, to_string(f.tt_, &rtt, result));
 }
@@ -396,36 +375,18 @@ TEST(routing, td_footpath_pong_keeps_the_wait) {
 TEST(routing, td_footpath_lookup_keeps_the_wait) {
   // The wait for a time-dependent footpath is spent at the transport's stop,
   // so the footpath leg only covers the walk.
-  constexpr auto const kProfile = profile_idx_t{2U};
-
-  auto tt =
-      loader::load(test_files(), {2024_y / June / 18, 2024_y / June / 20});
-
-  auto const B1 = tt.find(location_id{"B1", source_idx_t{0U}}).value();
-  auto const B2 = tt.find(location_id{"B2", source_idx_t{0U}}).value();
+  auto const f = fixture{5min};
+  auto const B1 = f.loc("B1");
+  auto const B2 = f.loc("B2");
   auto const day = sys_days{2024_y / June / 19};
-
-  tt.locations_.footpaths_out_[kProfile].resize(tt.n_locations());
-  tt.locations_.footpaths_in_[kProfile].resize(tt.n_locations());
-
-  auto rtt = rt::create_rt_timetable(tt, day);
-  for (auto const l : {B1, B2}) {
-    rtt.has_td_footpaths_in_[kProfile].set(l, true);
-    rtt.has_td_footpaths_out_[kProfile].set(l, true);
-  }
-  rtt.td_footpaths_out_[kProfile].resize(tt.n_locations());
-  rtt.td_footpaths_in_[kProfile].resize(tt.n_locations());
 
   // Alighting at B1 at 09:00, the footpath to B2 is usable from 09:25:
   // wait until 09:25, then walk.
-  rtt.td_footpaths_out_[kProfile][B1].push_back(
-      td_footpath{B2, unixtime_t{day + 9h + 25min}, 10min});
-  rtt.td_footpaths_in_[kProfile][B2].push_back(
-      td_footpath{B1, unixtime_t{day + 9h + 25min}, 10min});
-  auto const q = routing::query{.prf_idx_ = kProfile};
+  auto rtt = f.make_rtt({{unixtime_t{day + 9h + 25min}, 10min}});
+  auto const q = routing::query{.prf_idx_ = kWheelchairProfile};
   auto const alighting = routing::lookup_footpath(
-      B1, unixtime_t{day + 9h}, event_type::kArr, tt, &rtt, q, {{B2, 0min, 0U}},
-      routing::location_match_mode::kExact);
+      B1, unixtime_t{day + 9h}, event_type::kArr, f.tt_, &rtt, q,
+      {{B2, 0min, 0U}}, routing::location_match_mode::kExact);
   ASSERT_TRUE(alighting.has_value());
   EXPECT_EQ(B1, alighting->from_);
   EXPECT_EQ(B2, alighting->to_);
@@ -434,12 +395,12 @@ TEST(routing, td_footpath_lookup_keeps_the_wait) {
 
   // Boarding at B2 at 10:00, the footpath from B1 is only usable until 09:40:
   // walk until 09:49 at the latest, then wait.
-  rtt.td_footpaths_out_[kProfile][B1].push_back(
+  rtt.td_footpaths_out_[kWheelchairProfile][B1].push_back(
       td_footpath{B2, unixtime_t{day + 9h + 40min}, kTdFootpathBan});
-  rtt.td_footpaths_in_[kProfile][B2].push_back(
+  rtt.td_footpaths_in_[kWheelchairProfile][B2].push_back(
       td_footpath{B1, unixtime_t{day + 9h + 40min}, kTdFootpathBan});
   auto const boarding = routing::lookup_footpath(
-      B2, unixtime_t{day + 10h}, event_type::kDep, tt, &rtt, q,
+      B2, unixtime_t{day + 10h}, event_type::kDep, f.tt_, &rtt, q,
       {{B1, 0min, 0U}}, routing::location_match_mode::kExact);
   ASSERT_TRUE(boarding.has_value());
   EXPECT_EQ(B1, boarding->from_);
@@ -495,7 +456,6 @@ TEST(routing, td_footpath_pong_earliest_alternative_keeps_the_wait) {
   // alternative (`get_earliest_alternative`). The time-dependent footpath
   // B1→B2 is only usable from 11:25 (Berlin), after the arrival at B1 (11:00):
   // the footpath before the middle transport must not start at the arrival.
-  constexpr auto const kProfile = profile_idx_t{2U};
 
   // The static footpath doesn't know about the elevator outage.
   auto const f = fixture{5min, mem_dir::read(R"(
@@ -547,7 +507,7 @@ T3,13:00:00,13:00:00,D,2,0,0
           .dest_match_mode_ = routing::location_match_mode::kEquivalent,
           .start_ = {{f.loc("A"), 0min, 0U}},
           .destination_ = {{f.loc("D"), 0min, 0U}},
-          .prf_idx_ = kProfile},
+          .prf_idx_ = kWheelchairProfile},
       direction::kForward);
   ASSERT_EQ(1U, result.size());
 
@@ -568,8 +528,6 @@ TEST(routing, td_footpath_pong_walk_right_after_usable) {
   // 10min duration. The footpath must be looked up for a departure at 09:50,
   // not an arrival at 09:50 (which would require the footpath from 09:40).
   // The walk then starts as soon as it is usable (09:45).
-  constexpr auto const kProfile = profile_idx_t{2U};
-
   auto const f = fixture{10min};
   auto const day = sys_days{2024_y / June / 19};
 
@@ -587,7 +545,7 @@ TEST(routing, td_footpath_pong_walk_right_after_usable) {
           .dest_match_mode_ = routing::location_match_mode::kEquivalent,
           .start_ = {{f.loc("A"), 0min, 0U}},
           .destination_ = {{f.loc("C"), 0min, 0U}},
-          .prf_idx_ = kProfile},
+          .prf_idx_ = kWheelchairProfile},
       direction::kForward);
   EXPECT_EQ(kPongElevatorUsableAgainAt1145, to_string(f.tt_, &rtt, result));
 }
@@ -633,8 +591,6 @@ TEST(routing, td_footpath_walk_right_before_outage) {
   // Transfer time settings don't apply to time-dependent footpaths. Out of
   // service from 08:55 to 09:12 instead, T1's riders wait at B1: the footpath
   // starts at 09:12 and takes its 10 min.
-  constexpr auto const kProfile = profile_idx_t{2U};
-
   auto const f = fixture{10min};
   auto const day = sys_days{2024_y / June / 19};
 
@@ -651,7 +607,7 @@ TEST(routing, td_footpath_walk_right_before_outage) {
             .dest_match_mode_ = routing::location_match_mode::kEquivalent,
             .start_ = {{f.loc("A"), 0min, 0U}},
             .destination_ = {{f.loc("C"), 0min, 0U}},
-            .prf_idx_ = kProfile,
+            .prf_idx_ = kWheelchairProfile,
             .transfer_time_settings_ = {.default_ = false, .factor_ = 2.0F}},
         direction::kForward);
     return to_string(f.tt_, &rtt, result);
@@ -663,13 +619,9 @@ TEST(routing, td_footpath_walk_right_before_outage) {
 TEST(routing, td_lookups_wait_beyond_footpath_max_duration) {
   // Waiting for a time-dependent offset or footpath is not limited by the
   // 8-bit footpath duration: a 5 h outage is waited out.
-  constexpr auto const kProfile = profile_idx_t{2U};
-
-  auto tt =
-      loader::load(test_files(), {2024_y / June / 18, 2024_y / June / 20});
-
-  auto const B1 = tt.find(location_id{"B1", source_idx_t{0U}}).value();
-  auto const B2 = tt.find(location_id{"B2", source_idx_t{0U}}).value();
+  auto const f = fixture{5min};
+  auto const B1 = f.loc("B1");
+  auto const B2 = f.loc("B2");
   auto const day = sys_days{2024_y / June / 19};
 
   // Alighting at B1 at 09:00, the offset is usable from 14:00: 5 h wait plus
@@ -683,29 +635,17 @@ TEST(routing, td_lookups_wait_beyond_footpath_max_duration) {
                                .duration_ = 10min,
                                .transport_mode_payload_ = 0}}}};
   auto const offset_leg = routing::lookup_offset(
-      tt, B1, unixtime_t{day + 9h}, event_type::kArr, {}, td_offsets);
+      f.tt_, B1, unixtime_t{day + 9h}, event_type::kArr, {}, td_offsets);
   ASSERT_TRUE(offset_leg.has_value());
   EXPECT_EQ(unixtime_t{day + 14h}, offset_leg->dep_time_);
   EXPECT_EQ(unixtime_t{day + 14h + 10min}, offset_leg->arr_time_);
 
   // The same for the footpath from B1 to B2.
-  tt.locations_.footpaths_out_[kProfile].resize(tt.n_locations());
-  tt.locations_.footpaths_in_[kProfile].resize(tt.n_locations());
-  auto rtt = rt::create_rt_timetable(tt, day);
-  for (auto const l : {B1, B2}) {
-    rtt.has_td_footpaths_in_[kProfile].set(l, true);
-    rtt.has_td_footpaths_out_[kProfile].set(l, true);
-  }
-  rtt.td_footpaths_out_[kProfile].resize(tt.n_locations());
-  rtt.td_footpaths_in_[kProfile].resize(tt.n_locations());
-  rtt.td_footpaths_out_[kProfile][B1].push_back(
-      td_footpath{B2, unixtime_t{day + 14h}, 10min});
-  rtt.td_footpaths_in_[kProfile][B2].push_back(
-      td_footpath{B1, unixtime_t{day + 14h}, 10min});
-  auto const q = routing::query{.prf_idx_ = kProfile};
+  auto const rtt = f.make_rtt({{unixtime_t{day + 14h}, 10min}});
+  auto const q = routing::query{.prf_idx_ = kWheelchairProfile};
   auto const footpath_leg = routing::lookup_footpath(
-      B1, unixtime_t{day + 9h}, event_type::kArr, tt, &rtt, q, {{B2, 0min, 0U}},
-      routing::location_match_mode::kExact);
+      B1, unixtime_t{day + 9h}, event_type::kArr, f.tt_, &rtt, q,
+      {{B2, 0min, 0U}}, routing::location_match_mode::kExact);
   ASSERT_TRUE(footpath_leg.has_value());
   EXPECT_EQ(unixtime_t{day + 14h}, footpath_leg->dep_time_);
   EXPECT_EQ(unixtime_t{day + 14h + 10min}, footpath_leg->arr_time_);
@@ -718,8 +658,6 @@ TEST(routing, td_footpath_bmrap_bounds) {
   // for, outages of and walks shorter than the static transfer at the elevator
   // B1 -> B2: profile and on-trip, both directions; the harness checks that
   // bmrap keeps every raptor journey (CPU and GPU).
-  constexpr auto const kProfile = profile_idx_t{2U};
-
   auto const f = fixture{5min};
   auto const day = sys_days{2024_y / June / 19};
 
@@ -751,7 +689,7 @@ TEST(routing, td_footpath_bmrap_bounds) {
         .dest_match_mode_ = routing::location_match_mode::kEquivalent,
         .start_ = {{f.loc("A"), 0min, 0U}},
         .destination_ = {{f.loc("C"), 0min, 0U}},
-        .prf_idx_ = kProfile};
+        .prf_idx_ = kWheelchairProfile};
     auto bwd = fwd.flip();
     bwd.start_time_ = interval<unixtime_t>{day + 9h, day + 14h};
 

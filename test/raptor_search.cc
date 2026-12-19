@@ -552,6 +552,7 @@ pareto_set<routing::journey> raptor_search(timetable const& tt,
                                      view(pong, "pong")),
         "pong vs raptor");
   }
+  EXPECT_TRUE(bits_of(c) == 0U || routing::mcraptor_supported(q, rtt));
   return fronts[bits_of(c)].journeys_;
 }
 

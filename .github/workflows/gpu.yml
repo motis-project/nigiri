@@ -72,7 +72,6 @@ jobs:
             --dirs fwd bwd \
             --interval_size 0 \
             --threads 8 \
-            --gpu_states 2 \
             $MC_LIMITS \
             -n 25
 
@@ -86,7 +85,6 @@ jobs:
               range:mc+nt+am+ms@gpu \
             --modes s2s c2c \
             --dirs fwd bwd \
-            --gpu_states 2 \
             $MC_LIMITS \
             --paging_validation true \
             --rt_dump "$HOME"/ci-data/eu/dump_rt \
@@ -104,7 +102,6 @@ jobs:
             --modes s2s c2c \
             --dirs fwd-opp bwd-opp \
             --threads 8 \
-            --gpu_states 2 \
             $MC_LIMITS \
             -n 10
 
@@ -124,7 +121,6 @@ jobs:
             --modes s2s c2c \
             --dirs fwd bwd \
             --threads 8 \
-            --gpu_states 2 \
             $MC_LIMITS \
             -n 5
 
@@ -143,7 +139,6 @@ jobs:
             --min_transfer_time 5 \
             --transfer_time_factor 1.5 \
             --threads 8 \
-            --gpu_states 2 \
             $MC_LIMITS \
             -n 5
 

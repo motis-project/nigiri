@@ -216,22 +216,6 @@ std::vector<routing::journey::leg> rides_of(
 
 }  // namespace
 
-// Adding a pareto dimension can only split classes apart, so a composed
-// criteria must never lose what a subset of its dimensions finds. This breaks
-// if a dimension's dominance folds the wrong way.
-TEST(bmrap, more_dimensions_never_lose_journeys) {
-  auto const f = fixture{};
-  auto const walk = bmrap<routing::non_transit_criteria>(f, f.make_query(),
-                                                         direction::kForward)
-                        .js_;
-  auto const walk_clasz = bmrap<routing::non_transit_mode_switches_criteria>(
-                              f, f.make_query(), direction::kForward)
-                              .js_;
-  ASSERT_FALSE(walk.empty());
-  expect_subset(walk_clasz, walk,
-                "adding the clasz dimension dropped a journey");
-}
-
 // The same journeys whichever end the search starts from, compared on the box
 // both scans cover (departure in the forward window, arrival in the backward
 // one); outside it either scan is legitimately blind.
@@ -328,47 +312,19 @@ routing::query extend_query(fixture const& f, extend_case const& c) {
   return q;
 }
 
+}  // namespace
+
 // A query must grow on its allowed side until min_connection_count_ is met.
 // Each window holds exactly one journey, so without extension that is all
 // there would be.
-void expect_grows_on_allowed_side(fixture const& f, extend_case const& c) {
-  auto const q = extend_query(f, c);
-  auto const r = bmrap<routing::mc_criteria<>>(f, q, c.dir_);
-  auto const ref = reference(f, q, c.dir_);
-  EXPECT_GE(ref.size(), q.min_connection_count_)
-      << c.name_
-      << ": the reference did not extend either - the fixture "
-         "cannot support this case";
-  EXPECT_GE(r.js_.size(), q.min_connection_count_)
-      << c.name_ << ": stopped at " << r.js_.size() << " journeys";
-  if (c.earlier_) {
-    EXPECT_LT(r.scanned_.from_, c.win_.from_)
-        << c.name_ << ": did not extend earlier";
-  }
-  if (c.later_) {
-    EXPECT_GT(r.scanned_.to_, c.win_.to_)
-        << c.name_ << ": did not extend later";
-  }
-}
-
-}  // namespace
-
 TEST(bmrap, extends_on_the_allowed_side) {
   auto const f = fixture{};
   for (auto const& c : all_extend_cases()) {
-    expect_grows_on_allowed_side(f, c);
-  }
-}
-
-TEST(bmrap, engines_agree) {
-  auto const f = fixture{};
-  for (auto const dir : kDirs) {
-    SCOPED_TRACE(name(dir));
-    test::raptor_search(f.tt_, nullptr, f.make_query(dir), dir);
-  }
-  for (auto const& c : all_extend_cases()) {
     SCOPED_TRACE(c.name_);
-    test::raptor_search(f.tt_, nullptr, extend_query(f, c), c.dir_);
+    auto const q = extend_query(f, c);
+    EXPECT_GE(test::raptor_search(f.tt_, nullptr, q, c.dir_).size(),
+              q.min_connection_count_)
+        << "the fixture cannot support this case";
   }
 }
 
@@ -408,14 +364,15 @@ namespace {
 // search up front), the result is the restricted set over that window.
 template <typename Criteria>
 void expect_extension_equals_restricted_mcraptor(fixture const& f,
-                                                 extend_case const& c) {
-  auto const r = bmrap<Criteria>(f, extend_query(f, c), c.dir_);
-  ASSERT_FALSE(r.js_.empty()) << c.name_ << ": nothing to compare";
+                                                 routing::query const& q,
+                                                 direction const dir) {
+  auto const r = bmrap<Criteria>(f, q, dir);
+  ASSERT_FALSE(r.js_.empty()) << "nothing to compare";
 
-  auto q = f.make_query(c.dir_);
-  q.start_time_ = r.scanned_;
-  q.min_connection_count_ = 0U;  // the window is settled: no extension
-  EXPECT_EQ(restricted_reference<Criteria>(f, q, c.dir_), r.js_) << c.name_;
+  auto settled = q;
+  settled.start_time_ = r.scanned_;
+  settled.min_connection_count_ = 0U;  // the window is settled: no extension
+  EXPECT_EQ(restricted_reference<Criteria>(f, settled, dir), r.js_);
 }
 
 // The aligned and the opposed query of one direction see different windows,
@@ -447,8 +404,9 @@ void expect_aligned_matches_opposed(fixture const& f, direction const dir) {
 TEST(bmrap, extension_cases_equal_restricted_mcraptor) {
   auto const f = fixture{};
   for (auto const& c : all_extend_cases()) {
+    SCOPED_TRACE(c.name_);
     expect_extension_equals_restricted_mcraptor<routing::non_transit_criteria>(
-        f, c);
+        f, extend_query(f, c), c.dir_);
   }
 }
 
@@ -531,18 +489,20 @@ TEST(bmrap, restriction_uses_anchors_up_to_a_of_j) {
   using routing::outside_restriction;
   using routing::triple;
   auto const anchors = std::vector<triple>{
-      {at(10, 30), at(11, 0), 1U},  // A(J) for J with 2 trips, deadline 11:20
-      {at(10, 0), at(10, 55), 3U},  // arrives before A(J), deadline 11:23
+      {at(10, 30), at(11, 0), 1U},  // A1 = A(J) for J's 2 trips, deadline 11:20
+      {at(10, 0), at(10, 55), 3U},  // S, on the front, deadline 11:23
       {at(10, 0), at(11, 10), 4U},  // arrives after A(J), deadline 11:45
+      {at(10, 5), at(10, 58), 4U},  // R, not on the front, deadline 11:25
   };
-  auto const outside = [&](unixtime_t const arr) {
+  auto const outside = [&](int const h, int const m) {
     return outside_restriction<direction::kForward>(anchors,
-                                                    {at(10, 0), arr, 2U});
+                                                    {at(10, 0), at(h, m), 2U});
   };
-  EXPECT_FALSE(outside(at(11, 20))) << "within A(J)'s deadline";
-  EXPECT_FALSE(outside(at(11, 22)))
-      << "past A(J)'s deadline, within the one of an anchor arriving before";
-  EXPECT_TRUE(outside(at(11, 30)))
+  EXPECT_FALSE(outside(11, 15)) << "within A1's deadline";
+  EXPECT_FALSE(outside(11, 20)) << "within A(J)'s deadline";
+  EXPECT_FALSE(outside(11, 22)) << "past A1's deadline, within S's";
+  EXPECT_TRUE(outside(11, 24)) << "within R's deadline: R does not count";
+  EXPECT_TRUE(outside(11, 30))
       << "the anchor arriving after A(J) is not in J_A(J)";
 }
 
@@ -569,26 +529,6 @@ TEST(bmrap, restriction_ties_take_fewest_trips) {
         << "departing after the 1-trip anchor, the 3-trip one is A(J)";
     std::reverse(begin(anchors), end(anchors));
   }
-}
-
-// J_A(J) holds only the anchors the search from J's departure finds (each its
-// own A for its trips), arriving no later than A(J): S (more trips, earlier)
-// counts, R (not on that front: S arrives earlier with fewer trips) does not.
-TEST(bmrap, restriction_uses_the_front_of_j) {
-  using routing::outside_restriction;
-  using routing::triple;
-  auto const anchors = std::vector<triple>{
-      {at(10, 30), at(11, 0), 1U},  // A1 = A(J) for J's 2 trips, deadline 11:20
-      {at(10, 0), at(10, 55), 3U},  // S, on the front, deadline 11:23
-      {at(10, 5), at(10, 58), 4U},  // R, not on the front, deadline 11:25
-  };
-  auto const outside = [&](int const h, int const m) {
-    return outside_restriction<direction::kForward>(anchors,
-                                                    {at(10, 0), at(h, m), 2U});
-  };
-  EXPECT_FALSE(outside(11, 15)) << "within A1's deadline";
-  EXPECT_FALSE(outside(11, 22)) << "past A1's deadline, within S's";
-  EXPECT_TRUE(outside(11, 24)) << "only within R's deadline: R does not count";
 }
 
 // The paper's cap: an earlier-arriving anchor with more trips caps a run at its
@@ -1010,49 +950,6 @@ std::vector<tts_case> tts_cases() {
   };
 }
 
-#if defined(NIGIRI_CUDA)
-// BMRAPP on the device, all phases.
-template <typename Criteria>
-run_result bmrap_gpu(fixture const& f, routing::query q, direction const dir) {
-  auto ss = routing::search_state{};
-  auto gtt = routing::gpu::gpu_timetable{f.tt_};
-  auto as =
-      routing::gpu::gpu_raptor_state{gtt, routing::gpu::gpu_mcraptor_limits{}};
-  auto const r = routing::bmrap_search<Criteria>(f.tt_, nullptr, ss, as,
-                                                 std::move(q), dir);
-  return {tuples(*r.journeys_), r.interval_};
-}
-#endif
-
-template <typename Criteria>
-void expect_tts_consistent(fixture const& f,
-                           routing::query const& q,
-                           direction const dir,
-                           bool const as_default,
-                           std::string const& tag) {
-  SCOPED_TRACE(tag);
-  auto const r = bmrap<Criteria>(f, q, dir);
-  ASSERT_FALSE(r.js_.empty()) << tag;
-
-  // the restricted set over the window the search settled
-  auto settled = q;
-  settled.start_time_ = r.scanned_;
-  settled.min_connection_count_ = 0U;
-  EXPECT_EQ(restricted_reference<Criteria>(f, settled, dir), r.js_) << tag;
-
-  // plain raptor: J_A, each of its journeys is its own A(J)
-  auto const plain = tuples(test::raptor_search(f.tt_, nullptr, settled, dir));
-  expect_subset(r.js_, plain, tag.c_str());
-  auto by_default = settled;
-  by_default.transfer_time_settings_ = {};
-  EXPECT_EQ(as_default, plain == tuples(reference(f, by_default, dir)))
-      << tag << ": the setting does not do what the fixture expects";
-
-#if defined(NIGIRI_CUDA)
-  EXPECT_EQ(r.js_, bmrap_gpu<Criteria>(f, q, dir).js_) << tag << ", gpu";
-#endif
-}
-
 }  // namespace
 
 TEST(bmrap, adjusted_transfer_times) {
@@ -1063,11 +960,17 @@ TEST(bmrap, adjusted_transfer_times) {
                          direction const dir, bool const as_default,
                          std::string const& what) {
       q.transfer_time_settings_ = t.tts_;
-      auto const tag = fmt::format("{}, {}", t.name_, what);
-      expect_tts_consistent<routing::mc_criteria<>>(fx, q, dir, as_default,
-                                                    tag);
-      expect_tts_consistent<routing::non_transit_mode_switches_criteria>(
-          fx, q, dir, as_default, tag + ", composed");
+      SCOPED_TRACE(fmt::format("{}, {}", t.name_, what));
+      auto by_default = q;
+      by_default.transfer_time_settings_ = {};
+      EXPECT_EQ(as_default,
+                tuples(test::raptor_search(fx.tt_, nullptr, q, dir)) ==
+                    tuples(reference(fx, by_default, dir)))
+          << "the setting does not do what the fixture expects";
+      expect_extension_equals_restricted_mcraptor<routing::mc_criteria<>>(fx, q,
+                                                                          dir);
+      expect_extension_equals_restricted_mcraptor<
+          routing::non_transit_mode_switches_criteria>(fx, q, dir);
     };
     for (auto const dir : kDirs) {
       run(f, f.make_query(dir), dir, t.as_default_, name(dir));

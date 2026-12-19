@@ -470,11 +470,7 @@ check_result check_ontrip(
       from_t.add(std::move(j));
     }
   }
-  auto const none = pareto_set<journey>{};
-  auto const no_anchors = std::vector<triple>{};
-  return check_same_journeys(
-      {tt, q, search_dir}, {from_t, none, no_anchors, {*t, *t}, "range from t"},
-      {js, none, no_anchors, {*t, *t}, label}, false);
+  return check_diff(from_t, js, mc_crits::all(), false, "range from t", label);
 }
 
 // Every journey with a ride comes back from a backward McRAPTOR (same
@@ -525,10 +521,7 @@ check_result check_backward(
                                  x->non_transit_minutes_ &&
                              b.uses_avoided_mode_ <= x->uses_avoided_mode_ &&
                              b.mode_switches_ <= x->mode_switches_
-                       : b.departure_time() == x->departure_time() &&
-                             b.arrival_time() == x->arrival_time() &&
-                             b.transfers_ == x->transfers_ &&
-                             b.mc_criteria() == x->mc_criteria();
+                       : b.criteria() == x->criteria();
           })) {
         r.problems_.push_back(
             fmt::format("{}: not found backward: {}", label, *x));
