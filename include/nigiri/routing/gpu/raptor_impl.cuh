@@ -965,7 +965,7 @@ struct raptor_impl {
           return t != kInvalid;
         },
         [&](unsigned const pos, et_task const& task) {
-          et_task_list_[pos] = task;
+          et_tasks_[pos] = task;
         });
   }
 
@@ -975,7 +975,7 @@ struct raptor_impl {
     auto const stride = get_global_stride();
     auto const n_tasks = *et_task_count_;
     for (auto i = gid; i < n_tasks; i += stride) {
-      auto const task = et_task_list_[i];
+      auto const task = et_tasks_[i];
       auto const r = task.r_;
       auto const stop_idx = task.stop_idx_;
       auto const [day, mam] = split_day_mam(base_, task.time_);
@@ -1045,7 +1045,7 @@ struct raptor_impl {
   // earliest transports per route stop; all-invalid between rounds (written by
   // et_run_lookups, reset by loop_routes)
   d_vecmap_view<route_stop_idx_t, packed_trip_t> et_result_;
-  cuda::std::span<et_task> et_task_list_;  // this round's lookups
+  cuda::std::span<et_task> et_tasks_;  // this round's lookups
   std::uint32_t* et_task_count_;  // number of tasks this round
 
   // marked routes this round

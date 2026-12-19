@@ -1064,8 +1064,8 @@ struct mcraptor_impl {
         // store_task: write to global task list
         // collect_route_stop_tasks bumps et_task_count_ to reserve pos
         [&](unsigned const pos, route_stop_idx_t const route_stop) {
-          if (pos < et_task_list_.size()) {
-            et_task_list_[pos] = route_stop;
+          if (pos < et_tasks_.size()) {
+            et_tasks_[pos] = route_stop;
           } else {  // no slot: the route scans look this stop up themselves
             board_.ref_[route_stop] = {.first_ = 0U,
                                        .size_ = board_ref::kNotStored};
@@ -1076,11 +1076,10 @@ struct mcraptor_impl {
   // et phase 3: one thread per stop to fill boardings up to kSmallRouteBagSize
   __device__ void et_run_lookups(unsigned const k) {
     auto const n_tasks = *et_task_count_;
-    auto const n_slots =
-        umin(n_tasks, static_cast<unsigned>(et_task_list_.size()));
+    auto const n_slots = umin(n_tasks, static_cast<unsigned>(et_tasks_.size()));
     for (auto i = get_global_thread_id(); i < n_slots;
          i += get_global_stride()) {
-      auto const route_stop = et_task_list_[i];
+      auto const route_stop = et_tasks_[i];
       auto const r = tt_.route_of_stop_[route_stop];
       auto const stop_idx = static_cast<stop_idx_t>(
           to_idx(route_stop - tt_.route_stop_offset(r)));
@@ -1999,7 +1998,7 @@ struct mcraptor_impl {
   cuda::std::span<std::uint32_t> large_routes_;
   std::uint32_t* large_route_count_;
   std::uint32_t* huge_route_count_;  // listed from large_routes_' end
-  cuda::std::span<route_stop_idx_t> et_task_list_;
+  cuda::std::span<route_stop_idx_t> et_tasks_;
   std::uint32_t* et_task_count_;
 
   // pairwise scan memory

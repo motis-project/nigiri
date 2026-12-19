@@ -336,12 +336,17 @@ private:
             }
           }
 
+          auto const* const q_itv =
+              std::get_if<interval<unixtime_t>>(&q_.start_time_);
           if (q_.min_connection_count_ > 0 &&
               n_results_in_interval() >= q_.min_connection_count_ &&
               ((kFwd && q_.extend_interval_earlier_ &&
                 !q_.extend_interval_later_) ||
                (kBwd && !q_.extend_interval_earlier_ &&
-                q_.extend_interval_later_))) {
+                q_.extend_interval_later_)) &&
+              q_itv != nullptr &&
+              (kFwd ? start_time <= q_itv->from_
+                    : start_time + duration_t{1} >= q_itv->to_)) {
             early_termination = true;
             auto const start_size = search_interval_.size();
             if constexpr (kFwd) {

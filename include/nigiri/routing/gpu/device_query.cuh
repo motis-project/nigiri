@@ -29,8 +29,8 @@ namespace nigiri::routing::gpu {
 template <typename T>
 struct staged_buffer {
   template <typename Range>
-  void upload_async(Range const& src, cudaStream_t const stream) {
-    pin_.upload_async(dev_, src, stream);
+  T* upload_async(Range const& src, cudaStream_t const stream) {
+    return pin_.upload_async(dev_, src, stream);
   }
 
   template <typename Fill>
@@ -44,6 +44,10 @@ struct staged_buffer {
       CUDA_CHECK(
           cudaMemcpyAsync(d, p, n * sizeof(T), cudaMemcpyHostToDevice, stream));
     }
+  }
+
+  T* download_async(std::size_t const n, cudaStream_t const stream) {
+    return pin_.download_async(dev_, n, stream);
   }
 
   device_buffer<T> dev_;

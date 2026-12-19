@@ -64,14 +64,11 @@ gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt)
 
 gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt,
                                    gpu_mcraptor_limits const& mc)
-    : impl_{std::make_unique<impl>(gtt, &mc)} {
-  impl_->mc_ = std::make_unique<gpu_mc_impl>(*impl_, mc);
-}
+    : impl_{std::make_unique<impl>(gtt, &mc)} {}
 
 gpu_raptor_state::~gpu_raptor_state() = default;
 
 gpu_raptor_state::impl::~impl() {
-  mc_.reset();  // runs on stream_
   cudaStreamSynchronize(stream_);
   cudaStreamDestroy(stream_);
 }
@@ -335,8 +332,8 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   }
 
   // Copy starts.
-  s.starts_.upload_async(s.starts_dev_, starts_, s.stream_);
-  auto const starts = to_view(s.starts_dev_);
+  s.starts_.upload_async(starts_, s.stream_);
+  auto const starts = to_view(s.starts_.dev_);
 
   CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
 
@@ -374,7 +371,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
       .round_touched_stride_ = s.round_touched_stride_,
       .has_reusable_round_times_ = s.has_reusable_round_times_ ? 1U : 0U,
       .et_result_ = {to_mutable_view(s.et_result_)},
-      .et_task_list_ = to_mutable_view(s.et_task_list_),
+      .et_tasks_ = to_mutable_view(s.et_tasks_),
       .et_task_count_ = ptr(s.et_task_count_),
       .route_list_ = to_mutable_view(s.route_list_),
       .route_list_count_ = ptr(s.route_list_count_)};
@@ -471,7 +468,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
   auto const total = n_dest * end_k;
 
   auto* const dest_dev = dest.data();
-  auto* const rec_out_dev = s.rec_out_.ensure(total, s.stream_);
+  auto* const rec_out_dev = s.rec_out_.dev_.ensure(total, s.stream_);
 
   {
     auto const threads = 128U;
@@ -480,8 +477,7 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
         <<<blocks, threads, 0, s.stream_>>>(dest_dev, n_dest, end_k, r,
                                             rec_out_dev);
   }
-  auto const* const rec_host =
-      s.rec_host_out_.download_async(s.rec_out_, total, s.stream_);
+  auto const* const rec_host = s.rec_out_.download_async(total, s.stream_);
   CUDA_CHECK((cudaStreamSynchronize(s.stream_), cudaPeekAtLastError()));
 
   // === CONVERT DEVICE JOURNEYS TO HOST JOURNEYS ===

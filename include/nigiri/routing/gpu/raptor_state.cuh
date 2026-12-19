@@ -1,7 +1,7 @@
 #pragma once
 
 #include <algorithm>
-#include <memory>
+#include <array>
 
 #include "nigiri/routing/gpu/cccl.cuh"
 
@@ -23,93 +23,158 @@
 
 namespace nigiri::routing::gpu {
 
-struct gpu_mc_impl;  // mcraptor.cuh
-
 struct gpu_raptor_state::impl {
-  // mc != nullptr: BM-RAPTOR state
+  // mc != nullptr: also allocate McRAPTOR buffers
   impl(gpu_timetable const& gtt, gpu_mcraptor_limits const* mc)
       : gtt_{&gtt}, tt_{gtt.impl_->to_device_timetable()} {
     auto const n_locations = static_cast<std::size_t>(tt_.n_locations_);
     auto const n_route_stops = tt_.route_of_stop_.data_.size();
-    if (mc != nullptr) {
-      mc_n_tasks_ = std::min<std::size_t>(n_route_stops,
-                                          mc->et_tasks_.value_or(kEtTaskMax));
-      mc_arena_cap_ =
-          mc->breadcrumbs_.has_value()
-              ? std::size_t{*mc->breadcrumbs_}
-              : std::clamp(n_locations * kArenaSizeLocationFactorHeuristic,
-                           std::size_t{kArenaMin}, std::size_t{kArenaMax});
-      mc_bag_pool_cap_ = mc->bag_pool_blocks_.value_or(
-          std::clamp(tt_.n_locations_ / 2U, kBagPoolMin, kBagPoolMax));
-      utl::verify(
-          mc_arena_cap_ < mc_label::kDemoted,
-          "gpu mcraptor: {} breadcrumbs exceed the label's {}-bit index",
-          mc_arena_cap_, mc_label::kBreadcrumbBits);
-    }
+
     cudaStreamCreate(&stream_);
 
-    et_result_.resize(n_route_stops, kEtInvalid);  // all-invalid between rounds
-    et_task_list_.ensure(
+    // ==== SHARED: RAPTOR + McRAPTOR ====
+
+    // McRAPTOR requirements for buffers shared between RAPTOR and McRAPTOR
+    auto mc_n_tasks = std::size_t{0U};
+    auto mc_arena_cap = std::size_t{0U};
+    auto mc_bag_pool_cap = std::size_t{0U};
+    if (mc != nullptr) {
+      mc_n_tasks = std::min<std::size_t>(n_route_stops,
+                                         mc->et_tasks_.value_or(kEtTaskMax));
+      mc_bag_pool_cap = mc->bag_pool_blocks_.value_or(
+          std::clamp(tt_.n_locations_ / 2U, kBagPoolMin, kBagPoolMax));
+      mc_arena_cap = mc->breadcrumbs_.value_or(
+          std::clamp(tt_.n_locations_ * kArenaSizeLocationFactorHeuristic,
+                     kArenaMin, kArenaMax));
+      utl::verify(
+          mc_arena_cap < mc_label::kDemoted,
+          "gpu mcraptor: {} breadcrumbs exceed the label's {}-bit index",
+          mc_arena_cap, mc_label::kBreadcrumbBits);
+    }
+
+    // ----
+    //   in RAPTOR: et tasks
+    // in McRAPTOR: breadcrumbs + mc et tasks
+    auto const mc_et_task_bytes = mc_arena_cap * sizeof(mc_breadcrumb) +
+                                  mc_n_tasks * sizeof(route_stop_idx_t);
+    et_tasks_.ensure(
         std::max(n_route_stops,
-                 (mc_et_task_bytes() + sizeof(et_task) - 1U) / sizeof(et_task)),
+                 (mc_et_task_bytes + sizeof(et_task) - 1U) / sizeof(et_task)),
         stream_);
+    et_result_.resize(n_route_stops, kEtInvalid);  // all-invalid between rounds
+    breadcrumbs_ = {reinterpret_cast<mc_breadcrumb*>(ptr(et_tasks_)),
+                    mc_arena_cap};
+    mc_et_tasks_ = {reinterpret_cast<route_stop_idx_t*>(breadcrumbs_.data() +
+                                                        breadcrumbs_.size()),
+                    mc_n_tasks};
+
+    board_ref_ = {reinterpret_cast<board_ref*>(ptr(et_result_)), n_route_stops};
     et_task_count_.resize(1U);
     route_list_.resize(tt_.n_routes_);
     route_list_count_.resize(1U);
 
-    // the state is bound to this timetable for its whole lifetime -> all
-    // buffers are allocated once here; the selective-clear scheme requires an
-    // all-invalid (0xFF) start
-    time_at_dest_.resize(kMaxTransfers + 2);
-    round_times_.resize(std::max(n_locations * (kMaxTransfers + 4U),
-                                 mc == nullptr ? 0U : mc_round_time_words()),
-                        ~std::uint64_t{0U});
-    auto* const rows = ptr(round_times_) + n_locations * (kMaxTransfers + 2U);
+    // ----
+    //   in RAPTOR: round_times | tmp | best
+    // in McRAPTOR: bags | bag pool | chain heads | chain links
+    auto const mc_round_time_words =
+        mc == nullptr ? 0U
+                      : (n_locations * kBagInlineSize) +
+                            (mc_bag_pool_cap * kBagPoolBlockSize) +
+                            (n_locations + mc_bag_pool_cap + 1U) / 2U;
+    round_times_.resize(
+        std::max(n_locations * (kNRounds + 2U /* rounds, tmp, best */),
+                 mc_round_time_words),
+        ~std::uint64_t{0U} /* init with kInvalid 0xFF */);
+
+    auto* const rows = ptr(round_times_) + n_locations * kNRounds;
     tmp_ = {rows, n_locations};
     best_ = {rows + n_locations, n_locations};
+    bags_ = {ptr(round_times_), n_locations * kBagInlineSize};
+    bag_pool_ = {bags_.data() + bags_.size(),
+                 mc_bag_pool_cap * kBagPoolBlockSize};
+    bag_chain_head_ = {
+        reinterpret_cast<std::uint32_t*>(bag_pool_.data() + bag_pool_.size()),
+        n_locations};
+    bag_chain_next_ = {bag_chain_head_.data() + bag_chain_head_.size(),
+                       mc_bag_pool_cap};
+
+    // Shared mark bits:
     auto const n_loc_words = n_bitvec_words(tt_.n_locations_);
     station_mark_.resize(n_loc_words);
     prev_station_mark_.resize(n_loc_words);
     route_mark_.resize(n_bitvec_words(tt_.n_routes_));
-    round_touched_stride_ = n_loc_words;
-    round_touched_.resize(static_cast<std::size_t>(round_touched_stride_) *
-                          (kMaxTransfers + 2U));
     any_marked_.resize(1U);
     done_.resize(1U);
-    bounds_dev_[0].ensure(n_locations * (kMaxTransfers + 2U), stream_);
+    bounds_dev_[0].ensure(n_locations * kNRounds, stream_);
     if (mc != nullptr) {
-      bounds_dev_[1].ensure(n_locations * (kMaxTransfers + 2U), stream_);
+      bounds_dev_[1].ensure(n_locations * kNRounds, stream_);
+    }
+
+    // ==== RAPTOR ====
+    round_touched_stride_ = n_loc_words;
+    round_touched_.resize(static_cast<std::size_t>(round_touched_stride_) *
+                          kNRounds);
+    time_at_dest_.resize(kNRounds);
+
+    // ==== McRAPTOR ====
+    if (mc != nullptr) {
+      auto const boardings = mc->boardings_.value_or(kBoardingMax);
+      utl::verify(boardings <= (1U << board_ref::kFirstBits),
+                  "gpu mcraptor: {} boardings exceed the board ref", boardings);
+
+      bag_locks_.resize(n_locations);
+      bag_n_slots_.resize(n_locations);
+      for (auto d = 0U; d != 2U; ++d) {
+        dest_bag_[d].resize(kDestBagSize);
+        dest_best_key_[d].resize(kNRounds);
+        dest_best_total_[d].resize(kNRounds);
+        dest_lock_[d].resize(1U);
+      }
+
+      touched_.resize(n_loc_words);
+
+      large_route_count_.resize(1U);
+      huge_route_count_.resize(1U);
+
+      board_used_size_.resize(1U);
+      counters_.resize(kNCounters);
+
+      auto const n_boardings =
+          std::min<std::size_t>(n_route_stops * kSmallRouteBagSize, boardings);
+      board_trips_.resize(n_boardings);
+      board_parents_.resize(n_boardings);
+      board_criteria_.resize(n_boardings);
+
+      // a buffer per resident warp (the grids are resident)
+      auto device = 0;
+      auto n_sms = 0;
+      auto sm_threads = 0;
+      cudaGetDevice(&device);
+      cudaDeviceGetAttribute(&n_sms, cudaDevAttrMultiProcessorCount, device);
+      cudaDeviceGetAttribute(&sm_threads,
+                             cudaDevAttrMaxThreadsPerMultiProcessor, device);
+      pairwise_.resize(static_cast<std::size_t>(n_sms * sm_threads) /
+                       kWarpSize * kPairwiseBufferSize);
+
+      guide_labels_.resize(mc->guide_labels_.value_or(kGuideLabels));
+      for (auto& g : guide_) {
+        g.begin_.resize(n_locations);
+        g.n_.resize(n_locations);
+        g.count_.resize(1U);
+        g.overflow_.resize(1U);
+      }
     }
   }
 
-  // Work still queued on the stream (e.g. the selective clears at the end of
-  // a query) would otherwise run on the buffers the members free below.
   ~impl();
 
-  // mc buffers in et_task_list_: breadcrumbs | tasks,
-  // in round_times_: bags | pool | chain heads | chain links
-  std::size_t mc_et_task_bytes() const {
-    return mc_arena_cap_ * sizeof(mc_breadcrumb) +
-           mc_n_tasks_ * sizeof(route_stop_idx_t);
-  }
-  std::size_t mc_round_time_words() const {
-    auto const n = std::size_t{tt_.n_locations_};
-    return n * kBagInlineSize + mc_bag_pool_cap_ * kBagPoolBlockSize +
-           (n + mc_bag_pool_cap_ + 1U) / 2U;
-  }
-
-  // the only per-query sizing: the rt timetable may be absent or may have
+  // per-query sizing: the rt timetable may be absent or may have
   // grown (rt updates) since the last query on this state
   void resize_rt(unsigned const n_rt_transports) {
     rt_transport_mark_.ensure(n_bitvec_words(n_rt_transports), stream_);
   }
 
   gpu_timetable const* gtt_;
-  // gpu_raptor_state(gtt, gpu_mcraptor_limits): GPU McRAPTOR / BM-RAPTOR
-  std::unique_ptr<gpu_mc_impl> mc_;
-  std::size_t mc_n_tasks_{0U};
-  std::size_t mc_arena_cap_{0U};
-  std::size_t mc_bag_pool_cap_{0U};
 
   thrust::device_vector<std::uint32_t> any_marked_;
   thrust::device_vector<std::uint32_t> done_;
@@ -133,19 +198,17 @@ struct gpu_raptor_state::impl {
   device_query query_[2];
   device_query no_dest_;  // engines without destinations (bmrap's bounds)
 
-  pinned_host_buffer<std::pair<location_idx_t, unixtime_t>> starts_;
-  device_buffer<std::pair<location_idx_t, unixtime_t>> starts_dev_;
+  staged_buffer<std::pair<location_idx_t, unixtime_t>> starts_;
 
   // reusable reconstruction buffers
-  device_buffer<gpu_journey> rec_out_;
-  pinned_host_buffer<gpu_journey> rec_host_out_;
+  staged_buffer<gpu_journey> rec_out_;
 
   device_timetable tt_;
 
   thrust::device_vector<packed_trip_t> et_result_;
   // et_result_ is all-invalid between rounds unless the mc phase used it
   bool et_result_dirty_{false};
-  device_buffer<et_task> et_task_list_;
+  device_buffer<et_task> et_tasks_;
   thrust::device_vector<std::uint32_t> et_task_count_;
   thrust::device_vector<std::uint32_t> route_list_;
   thrust::device_vector<std::uint32_t> route_list_count_;
@@ -153,6 +216,51 @@ struct gpu_raptor_state::impl {
   // fill_bounds() slots, n_locations x (kMaxTransfers + 2): 0 = the ping's
   // (pong, bmrap's tau_arr^->), 1 = bmrap's tau_dep^<- (BM-RAPTOR states only)
   device_buffer<delta_t> bounds_dev_[2];
+
+  cuda::std::span<mc_label_t> bags_;
+  cuda::std::span<mc_label_t> bag_pool_;
+  cuda::std::span<std::uint32_t> bag_chain_next_;
+  cuda::std::span<std::uint32_t> bag_chain_head_;
+  thrust::device_vector<std::uint32_t> bag_locks_;
+  thrust::device_vector<bag_n_slots_t> bag_n_slots_;
+  thrust::device_vector<mc_label_t> dest_bag_[2];
+  thrust::device_vector<std::uint32_t> dest_lock_[2];
+  thrust::device_vector<std::uint32_t> dest_best_key_[2];
+  thrust::device_vector<std::uint32_t> dest_best_total_[2];
+  cuda::std::span<mc_breadcrumb> breadcrumbs_;
+
+  thrust::device_vector<std::uint32_t> touched_;
+
+  thrust::device_vector<std::uint32_t> large_routes_;
+  thrust::device_vector<std::uint32_t> large_route_count_;
+  thrust::device_vector<std::uint32_t> huge_route_count_;
+
+  cuda::std::span<route_stop_idx_t> mc_et_tasks_;
+  cuda::std::span<board_ref> board_ref_;
+
+  thrust::device_vector<packed_trip_t> board_trips_;
+  thrust::device_vector<breadcrumb_idx_t> board_parents_;
+  thrust::device_vector<stored_criteria_t> board_criteria_;
+  thrust::device_vector<pairwise_boarding> pairwise_;
+
+  thrust::device_vector<std::uint32_t> board_used_size_;
+  thrust::device_vector<std::uint32_t> counters_;
+
+  struct guide {
+    thrust::device_vector<std::uint32_t> begin_;
+    thrust::device_vector<std::uint32_t> n_;
+    thrust::device_vector<std::uint32_t> count_;
+    thrust::device_vector<std::uint32_t> overflow_;
+  };
+  thrust::device_vector<guide_entry> guide_labels_;
+  std::array<guide, 2> guide_;
+  staged_buffer<guide_target> guide_targets_;
+
+  staged_buffer<mc_start_label> mc_starts_;
+
+  staged_buffer<gpu_mc_journey> mc_rec_out_;
+  pinned_host_buffer<std::uint32_t> counters_pin_;
+  staged_buffer<std::uint32_t> rec_count_;
 
   cudaStream_t stream_;
 };
