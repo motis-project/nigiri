@@ -84,7 +84,6 @@ routing_result bmrap(timetable const& tt,
 
   utl::verify(mcraptor_supported(q, rtt),
               "bmrap: query not supported by the mcraptor engine");
-  q.sanitize(tt);
   expand_td_offsets(tt, rtt, q);
 
   UTL_START_TIMING(processing);
@@ -502,6 +501,15 @@ routing_result bmrap_search(timetable const& tt,
                             AlgoState& algo_state,
                             query q,
                             direction const search_dir) {
+  q.sanitize(tt);
+  auto const a = pong_search_interval(search_dir, tt, q, kMinLookAhead);
+  auto const b = raptor_search_interval(search_dir, tt, q);
+  if (rtt != nullptr &&
+      !rtt->affects({std::min(a.from_, b.from_), std::max(a.to_, b.to_)},
+                    q.prf_idx_)) {
+    rtt = nullptr;
+  }
+
   auto const go = [&]<direction Dir, bool Rt>() {
     return bmrap<Dir, Rt, Criteria, AlgoState>(tt, rtt, s_state, algo_state,
                                                std::move(q));
