@@ -520,11 +520,14 @@ void gpu_mcraptor<SearchDir, Criteria>::set_guide_targets(
   auto& s = *state_.impl_;
   n_guide_targets_ = static_cast<std::uint32_t>(targets.size());
   s.guide_targets_.upload_async(
-      targets | std::views::transform([](journey const* j) {
-        return guide_target{
-            .trips_ = static_cast<std::uint8_t>(j->transfers_ + 1U),
-            .criteria_ = static_cast<std::uint16_t>(Criteria::of_journey(*j))};
-      }),
+      targets.size(),
+      [&](guide_target* out) {
+        for (auto const* j : targets) {
+          *out++ = {.trips_ = static_cast<std::uint8_t>(j->transfers_ + 1U),
+                    .criteria_ =
+                        static_cast<std::uint16_t>(Criteria::of_journey(*j))};
+        }
+      },
       s.stream_);
 }
 
