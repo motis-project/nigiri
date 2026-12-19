@@ -171,9 +171,10 @@ gpu_mcraptor<SearchDir, Criteria>::gpu_mcraptor(timetable const& tt,
                                                 bool const fill_dest)
     : tt_{tt},
       rtt_{rtt},
-      gpu_rtt_{rtt == nullptr ? nullptr
-                              : static_cast<gpu_rt_timetable const*>(
-                                    rtt->gpu_rtt_.ptr_.get())},
+      gpu_rtt_{rtt == nullptr
+                   ? nullptr
+                   : static_cast<gpu_rt_timetable const*>(
+                         rtt->gpu_rtt_.ptrs_.at(state.impl_->device_).get())},
       state_{state},
       base_{base_day(tt, q)},
       allowed_claszes_{q.allowed_claszes_},
@@ -185,6 +186,7 @@ gpu_mcraptor<SearchDir, Criteria>::gpu_mcraptor(timetable const& tt,
       start_{.offsets_ = &q.start_,
              .mode_ = q.start_match_mode_,
              .td_ = &q.td_start_} {
+  CUDA_CHECK(cudaSetDevice(state_.impl_->device_));
   utl::verify(q.via_stops_.empty(), "gpu mcraptor: via stops not supported");
   utl::verify(rtt == nullptr || gpu_rtt_ != nullptr,
               "gpu mcraptor: rt search requires the uploaded device rt "
