@@ -231,7 +231,7 @@ range_result expect_bmrap(timetable const& tt,
       routing::check_same_front({tt, q, search_dir}, view(bm, "bmrap"),
                                 view(bicrit, "raptor"), {}) +=
       routing::check_no_early_stop({tt, q, search_dir}, view(bm, "bmrap"),
-                                   view(bicrit, "raptor")),
+                                   view(bicrit, "raptor"), {}),
       config);
   expect_no_problems(
       routing::check_restricted_front({tt, q, search_dir}, view(bm, "bmrap"),
@@ -518,7 +518,7 @@ pareto_set<routing::journey> raptor_search(timetable const& tt,
         routing::check_same_journeys({tt, q, search_dir}, view(range, "raptor"),
                                      view(pong, "pong"), true) +=
         routing::check_no_early_stop({tt, q, search_dir}, view(range, "raptor"),
-                                     view(pong, "pong")),
+                                     view(pong, "pong"), {}),
         "pong vs raptor");
   }
   EXPECT_TRUE(bits_of(c) == 0U || routing::mcraptor_supported(q, rtt));

@@ -27,6 +27,9 @@
 #include "nigiri/rt/rt_timetable.h"
 #include "nigiri/timetable.h"
 
+namespace sv = std::views;
+namespace sr = std::ranges;
+
 namespace nigiri::routing {
 
 std::vector<std::string> leg_problems(timetable const& tt,
@@ -109,6 +112,7 @@ std::vector<std::string> leg_problems(timetable const& tt,
         [&](journey::run_enter_exit const& ree) {
           auto fr = rt::frun{tt, rtt, ree.r_};
           fr.stop_range_ = ree.stop_range_;
+
           auto const first = fr[0];
           auto const last =
               fr[static_cast<stop_idx_t>(fr.stop_range_.size() - 1)];
@@ -118,9 +122,11 @@ std::vector<std::string> leg_problems(timetable const& tt,
               last.time(event_type::kArr) != l.arr_time_) {
             fail("ride {} not as in the timetable", i);
           }
+
           if (!first.in_allowed() || !last.out_allowed()) {
             fail("ride {} boards or alights where it may not", i);
           }
+
           if (prev_ride_end.has_value() && prev_ride_end->first == l.from_ &&
               !is_rule_location[l.from_] &&
               l.dep_time_ - prev_ride_end->second < transfer(l.from_)) {
@@ -128,12 +134,14 @@ std::vector<std::string> leg_problems(timetable const& tt,
                  tt.locations_.ids_[l.from_].view(), transfer(l.from_));
           }
           prev_ride_end = {l.to_, l.arr_time_};
+
           auto const cl =
               fr.is_rt() ? rtt->rt_transport_section_clasz_[fr.rt_][0]
                          : tt.route_clasz_[tt.transport_route_[fr.t_.t_idx_]];
           if (!is_allowed(q.allowed_claszes_, cl)) {
             fail("ride {}: class {} not allowed", i, static_cast<unsigned>(cl));
           }
+
           avoided |= is_allowed(q.avoided_claszes_, cl);
           auto const g = routing::mode_switches_dim::group(cl);
           switches = std::min(
@@ -143,6 +151,7 @@ std::vector<std::string> leg_problems(timetable const& tt,
                        : 0U),
               routing::mode_switches_dim::kMaxSwitches);
           group = g;
+
           ++n_rides;
         },
         [&](footpath const& fp) {
@@ -199,7 +208,7 @@ std::vector<std::string> leg_problems(timetable const& tt,
 }
 
 auto filter_checked_travel_time() {
-  return std::views::filter(
+  return sv::filter(
       [](journey const& j) { return j.travel_time() < kCheckedMaxTravelTime; });
 }
 
@@ -215,12 +224,12 @@ auto filter_common_window(
     w = {std::max(w.from_, iv.from_),
          std::min(w.to_, std::max(iv.to_, iv.from_ + 1_minutes))};
   }
-  return std::views::filter(
+  return sv::filter(
       [w](journey const& j) { return w.contains(j.start_time_); });
 }
 
 auto filter_pareto_front(result_view const& x, mc_crits const c) {
-  return std::views::filter([&x, c](journey const& j) {
+  return sv::filter([&x, c](journey const& j) {
     return utl::none_of(x.journeys_,
                         [&](journey const& o) {
                           return o.dominates(j, c) &&
@@ -234,7 +243,7 @@ auto filter_pareto_front(result_view const& x, mc_crits const c) {
 
 auto filter_restricted(std::vector<triple> const& anchors,
                        direction const search_dir) {
-  return std::views::filter([&anchors, search_dir](journey const& j) {
+  return sv::filter([&anchors, search_dir](journey const& j) {
     return search_dir == direction::kForward
                ? !outside_restriction<direction::kForward>(anchors,
                                                            triple_of(j))
@@ -311,7 +320,7 @@ check_result check_window(query const& q, result_view const x) {
   }
 
   if ((reported.from_ > iv->from_ || reported.to_ < iv->to_) &&
-      !std::ranges::empty(x.last_ontrip_ | filter_checked_travel_time())) {
+      !sr::empty(x.last_ontrip_ | filter_checked_travel_time())) {
     r.problems_.push_back(fmt::format(
         "{}: reported interval {} does not cover the query interval {}, "
         "but the last on-trip search finds journeys",
@@ -417,40 +426,40 @@ check_result check_restricted_front(query_context const& qc,
                                     result_view const unrestricted,
                                     mc_crits const c) {
   return check_diff(common_front(qc, restricted, unrestricted, c),
-                    common_front(qc, unrestricted, restricted, c)  //
-                        | filter_restricted(restricted.anchors_, qc.dir_),
+                    common_front(qc, unrestricted, restricted, c) |
+                        filter_restricted(restricted.anchors_, qc.dir_),
                     c, false, restricted.label_, unrestricted.label_);
 }
 
 check_result check_no_early_stop(query_context const& qc,
                                  result_view const a,
-                                 result_view const b) {
+                                 result_view const b,
+                                 mc_crits const c) {
+  if (qc.q_.is_ontrip()) {
+    return {};
+  }
+
   auto r = check_result{};
   auto const min = qc.q_.min_connection_count_;
   auto const n_front = [&](result_view const& x) {
-    return std::ranges::distance(x.journeys_  //
-                                 | filter_common_window(qc)  //
-                                 | filter_pareto_front(x, {}));
+    return sr::distance(x.journeys_  //
+                        | filter_common_window(qc)  //
+                        | filter_pareto_front(x, c));
   };
   auto const check = [&](result_view const x, result_view const y) {
     if (x.journeys_.size() < min && n_front(y) > n_front(x)) {
       r.problems_.push_back(fmt::format(
-          "min_connection_count={}: {} has {} in {}, {} has more bicriteria "
+          "min_connection_count={}: {} has {} in {}, {} has more front "
           "journeys ({} vs {})",
           min, x.label_, x.journeys_.size(), x.interval_, y.label_, n_front(y),
           n_front(x)));
     }
   };
-  if (!qc.q_.is_ontrip()) {
-    check(a, b);
-    check(b, a);
-  }
+  check(a, b);
+  check(b, a);
   return r;
 }
 
-// From a fixed time t: exactly the range search (unrestricted in the criteria)
-// over the start times a journey from t within the travel time limit can
-// use, as journeys from t
 check_result check_ontrip(
     query_context const& qc,
     result_view const x,
@@ -459,6 +468,7 @@ check_result check_ontrip(
   if (t == nullptr) {
     return {};
   }
+
   auto const ext = qc.tt_.external_interval();
   auto range_q = qc.q_;
   range_q.start_time_ =
@@ -470,6 +480,7 @@ check_result check_ontrip(
                 std::max(*t - qc.q_.max_travel_time_, ext.from_),
                 *t + duration_t{1}};
   range_q.min_connection_count_ = 0U;
+
   auto const fastest_direct = get_fastest_direct(qc.tt_, range_q, qc.dir_);
   auto from_t = pareto_set<journey>{};
   for (auto j : search_range(range_q)) {
@@ -479,14 +490,11 @@ check_result check_ontrip(
       from_t.add(std::move(j));
     }
   }
+
   return check_diff(from_t, x.journeys_, mc_crits::all(), false, "range from t",
                     x.label_);
 }
 
-// Every journey with a ride comes back from a backward McRAPTOR (same
-// criteria, unrestricted) started at its far end: one at least as good. Catches
-// invalid journeys and the other direction losing one; runs the backward code
-// paths for every test.
 check_result check_backward(
     timetable const& tt,
     rt_timetable const* rtt,
@@ -498,26 +506,27 @@ check_result check_backward(
       return std::holds_alternative<journey::run_enter_exit>(l.uses_);
     });
   };
-  // a virtual start (leg alternatives, refreshes) is no destination
+
   if (utl::any_of(q.start_, [&](offset const& o) {
         return rt::base(tt, rtt, o.target()) != o.target();
       })) {
     return {};
   }
+
   auto r = check_result{};
-  auto by_far_end = std::map<unixtime_t, std::vector<journey const*>>{};
+
+  auto by_dest_time = std::map<unixtime_t, std::vector<journey const*>>{};
   for (auto const& j : v.journeys_) {
     if (has_ride(j)) {
-      by_far_end[j.dest_time_].push_back(&j);
+      by_dest_time[j.dest_time_].push_back(&j);
     }
   }
+
   auto bwd_q = q.flip();
-  for (auto const& [t, xs] : by_far_end) {
+  for (auto const& [t, xs] : by_dest_time) {
     bwd_q.start_time_ = t;
-    bwd_q.max_travel_time_ =
-        std::ranges::max(xs | std::views::transform(&journey::travel_time));
-    bwd_q.max_transfers_ =
-        std::ranges::max(xs | std::views::transform(&journey::transfers_));
+    bwd_q.max_travel_time_ = sr::max(xs | sv::transform(&journey::travel_time));
+    bwd_q.max_transfers_ = sr::max(xs | sv::transform(&journey::transfers_));
     auto const bwd = search_backward(bwd_q);
     for (auto const* x : xs) {
       ++r.compared_;

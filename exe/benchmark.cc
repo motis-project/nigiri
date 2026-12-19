@@ -797,7 +797,7 @@ void check_pair(context const& ctx,
       [&](query_context const& qc, result_view const a, result_view const b) {
         auto r = bc ? check_same_journeys(qc, a, b, false)
                     : check_same_front(qc, a, b, c);
-        return r += check_no_early_stop(qc, a, b);
+        return r += check_no_early_stop(qc, a, b, c);
       });
 }
 
