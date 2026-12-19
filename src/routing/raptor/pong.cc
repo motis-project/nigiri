@@ -295,8 +295,12 @@ routing_result pong(timetable const& tt,
     std::swap(x.start_time_, x.dest_time_);
   }
 
-  auto const searched_until =
+  auto searched_until =
       is_better(lookahead_end, start_time) ? lookahead_end : start_time;
+  if (!(kFwd ? q.extend_interval_later_ : q.extend_interval_earlier_) &&
+      is_better(end_time, searched_until)) {
+    searched_until = end_time;
+  }
   result.interval_ = {
       kFwd ? search_interval.from_ : searched_until + duration_t{1},
       kFwd ? searched_until : search_interval.to_};
