@@ -38,6 +38,18 @@ jobs:
       - name: nigiri-test
         run: ./build/cuda/nigiri-test
 
+      - name: Configure (CUDA 12.9, Pascal)
+        run: |
+          cmake --preset cuda -B build/cuda-12.9 \
+            -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.9/bin/nvcc \
+            -DCMAKE_CUDA_ARCHITECTURES=61
+
+      - name: Build (CUDA 12.9, Pascal)
+        run: cmake --build build/cuda-12.9 --target nigiri-test
+
+      - name: nigiri-test (CUDA 12.9, Pascal)
+        run: ./build/cuda-12.9/nigiri-test
+
       - name: Save deps
         if: always()
         run: mv deps ~
