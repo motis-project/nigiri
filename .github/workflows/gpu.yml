@@ -20,6 +20,7 @@ jobs:
       CLICOLOR_FORCE: 1
       LD_LIBRARY_PATH: /usr/local/cuda/lib64
       MC_LIMITS: --mc_breadcrumbs 56000000 --mc_bag_pool_blocks 3000000
+      RT: --rt_dump /home/runner/ci-data/eu/dump_rt --rt_config /home/runner/ci-data/eu/config_europe.yml --rt_now 2026-07-24T14:17
     steps:
       - uses: actions/checkout@v4
 
@@ -99,9 +100,7 @@ jobs:
             --dirs fwd bwd \
             $MC_LIMITS \
             --paging_validation true \
-            --rt_dump "$HOME"/ci-data/eu/dump_rt \
-            --rt_config "$HOME"/ci-data/eu/config_europe.yml \
-            --rt_now 2026-07-24T14:17 \
+            $RT \
             -n 25
 
       - name: Validate Germany (all criteria, opposed, CPU + GPU)
@@ -156,7 +155,6 @@ jobs:
 
       - name: CUDA Compute Sanitize
         run: |
-          RT="--rt_dump $HOME/ci-data/eu/dump_rt --rt_config $HOME/ci-data/eu/config_europe.yml --rt_now 2026-07-24T14:17"
           for tool in memcheck "initcheck --check-api-memory-access no"; do
             for rt in "" "$RT"; do
               /usr/local/cuda/bin/compute-sanitizer --tool $tool \
