@@ -220,7 +220,8 @@ struct gpu_raptor_state::impl {
   device_timetable tt_;
 
   thrust::device_vector<packed_trip_t> et_result_;
-  bool mc_owns_shared_{false};
+  // et_result_ is all-invalid between rounds unless the mc phase used it
+  bool et_result_dirty_{false};
   device_buffer<et_task> et_tasks_;
   thrust::device_vector<std::uint32_t> et_task_count_;
   thrust::device_vector<std::uint32_t> route_list_;

@@ -391,6 +391,10 @@ void gpu_raptor<SearchDir, WithBounds>::execute(
     d_worst_time_at_dest[k] = unix_to_delta(base(), worst_time_at_dest[k]);
   }
   async_byte_fill(s.done_, 0x00, s.stream_);  // this execute's convergence
+  if (s.et_result_dirty_) {
+    async_byte_fill(s.et_result_, 0xFF, s.stream_);  // kEtInvalid
+    s.et_result_dirty_ = false;
+  }
   launch(init_arrivals_kernel<SearchDir, WithBounds>, s.stream_, r,
          d_worst_time_at_dest);
 
@@ -564,13 +568,6 @@ __global__ void clear_touched_round_times_kernel(
 template <direction SearchDir, bool WithBounds>
 void gpu_raptor<SearchDir, WithBounds>::reset_arrivals() {
   auto& s = *state_.impl_;
-  if (s.mc_owns_shared_) {
-    auto rounds = cuda::std::span<std::uint64_t>(
-        ptr(s.round_times_), static_cast<std::size_t>(n_locations_) * kNRounds);
-    async_byte_fill(rounds, 0xFF, s.stream_);
-    async_byte_fill(s.et_result_, 0xFF, s.stream_);  // kEtInvalid
-    s.mc_owns_shared_ = false;
-  }
   async_byte_fill(s.time_at_dest_, 0xFF, s.stream_);
   s.has_reusable_round_times_ = false;
   launch(clear_touched_round_times_kernel, s.stream_,
