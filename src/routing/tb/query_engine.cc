@@ -249,6 +249,7 @@ void query_engine<UseLowerBounds>::add_starts(
 
 template <bool UseLowerBounds>
 void query_engine<UseLowerBounds>::reconstruct(query const& q,
+                                               query const&,
                                                journey& j) const {
   UTL_FINALLY([&]() { std::reverse(begin(j.legs_), end(j.legs_)); })
 

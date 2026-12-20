@@ -352,13 +352,14 @@ struct raptor {
     });
   }
 
-  void reconstruct(query const& q, journey& j) {
+  void reconstruct(query const& q, query const& journey_q, journey& j) {
     if constexpr (SearchMode == search_mode::kOneToAll) {
       return;
     }
     trace("reconstruct({} - {}, {} transfers", j.departure_time(),
           j.arrival_time(), j.transfers_);
-    reconstruct_journey<SearchDir>(tt_, rtt_, q, state_, j, base(), base_);
+    reconstruct_journey<SearchDir>(tt_, rtt_, q, journey_q, state_, j, base(),
+                                   base_);
   }
 
   delta_t to_delta(unixtime_t const t) const {

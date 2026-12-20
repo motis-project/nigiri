@@ -30,6 +30,7 @@ template <direction SearchDir>
 void reconstruct_journey(timetable const&,
                          rt_timetable const*,
                          query const&,
+                         query const& journey_q,
                          raptor_state const&,
                          journey&,
                          date::sys_days const base,

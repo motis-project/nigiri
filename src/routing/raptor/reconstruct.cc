@@ -253,6 +253,7 @@ template <direction SearchDir, via_offset_t Vias>
 void reconstruct_journey_with_vias(timetable const& tt,
                                    rt_timetable const* rtt,
                                    query const& q,
+                                   query const& journey_q,
                                    raptor_state const& raptor_state,
                                    journey& j,
                                    date::sys_days const base,
@@ -874,12 +875,8 @@ void reconstruct_journey_with_vias(timetable const& tt,
 
   // Journey is always returned in order START -> END (as presented to user) but
   // is reconstructed in opposite direction as search direction (query
-  // direction). If direction is kBackward, flip query to match journey
-  auto journey_q = q;
-  if constexpr (!kFwd) {
-    journey_q.flip_dir();
-  }
-
+  // direction). If direction is kBackward, journey_q is the flipped query to
+  // match journey
   if constexpr (kFwd) {
     std::reverse(begin(j.legs_), end(j.legs_));
   }
@@ -896,6 +893,7 @@ template <direction SearchDir>
 void reconstruct_journey(timetable const& tt,
                          rt_timetable const* rtt,
                          query const& q,
+                         query const& journey_q,
                          raptor_state const& raptor_state,
                          journey& j,
                          date::sys_days const base,
@@ -906,19 +904,20 @@ void reconstruct_journey(timetable const& tt,
   switch (q.via_stops_.size()) {
     case 0:
       return reconstruct_journey_with_vias<SearchDir, 0>(
-          tt, rtt, q, raptor_state, j, base, base_day_idx);
+          tt, rtt, q, journey_q, raptor_state, j, base, base_day_idx);
     case 1:
       return reconstruct_journey_with_vias<SearchDir, 1>(
-          tt, rtt, q, raptor_state, j, base, base_day_idx);
+          tt, rtt, q, journey_q, raptor_state, j, base, base_day_idx);
     case 2:
       return reconstruct_journey_with_vias<SearchDir, 2>(
-          tt, rtt, q, raptor_state, j, base, base_day_idx);
+          tt, rtt, q, journey_q, raptor_state, j, base, base_day_idx);
   }
   std::unreachable();
 }
 
 template void reconstruct_journey<direction::kForward>(timetable const&,
                                                        rt_timetable const*,
+                                                       query const&,
                                                        query const&,
                                                        raptor_state const&,
                                                        journey&,
@@ -927,6 +926,7 @@ template void reconstruct_journey<direction::kForward>(timetable const&,
 
 template void reconstruct_journey<direction::kBackward>(timetable const&,
                                                         rt_timetable const*,
+                                                        query const&,
                                                         query const&,
                                                         raptor_state const&,
                                                         journey&,

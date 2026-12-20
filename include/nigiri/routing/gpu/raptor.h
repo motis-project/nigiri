@@ -106,7 +106,7 @@ struct gpu_raptor {
       std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
       pareto_set<journey>& results);
 
-  void reconstruct(query const&, journey&);
+  void reconstruct(query const&, query const& journey_q, journey&);
 
   // BM-RAPTOR hooks as on the CPU raptor
   // staggered rounds: add_start writes round k, the scan runs k + 1 .. end_k

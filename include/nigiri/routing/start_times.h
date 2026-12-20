@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <array>
 #include <set>
 #include <vector>
 
@@ -23,6 +24,25 @@ struct start {
   location_idx_t stop_;
   via_offset_t v_{0U};
 };
+
+struct prepared_starts {
+  std::array<hash_map<location_idx_t, duration_t>, via_offset_t{2}> shortest_;
+  hash_set<location_idx_t> start_via_;
+};
+
+prepared_starts prepare_starts(direction,
+                               timetable const&,
+                               rt_timetable const*,
+                               query const&);
+
+void get_starts(direction,
+                timetable const&,
+                rt_timetable const*,
+                start_time_t const&,
+                query const&,
+                prepared_starts const&,
+                std::vector<start>&,
+                bool add_ontrip = false);
 
 void get_starts(direction,
                 timetable const&,

@@ -30,6 +30,7 @@ void mc_reconstruct_offsets(timetable const&,
                             rt_timetable const*,
                             direction search_dir,
                             query const&,
+                            query const& journey_q,
                             journey&);
 
 }  // namespace nigiri::routing

@@ -55,7 +55,7 @@ struct gpu_mcraptor {
       std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
       pareto_set<journey>& results);
 
-  void reconstruct(query const&, journey&);
+  void reconstruct(query const&, query const& journey_q, journey&);
 
   void copy_guide_labels();
   void set_guide_targets(std::vector<journey const*> const& targets);

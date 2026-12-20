@@ -259,13 +259,10 @@ void add_starts_in_interval(direction const search_dir,
   }
 }
 
-void get_starts(direction const search_dir,
-                timetable const& tt,
-                rt_timetable const* rtt,
-                start_time_t const& start_time,
-                query const& q,
-                std::vector<start>& starts,
-                bool const add_ontrip) {
+prepared_starts prepare_starts(direction const search_dir,
+                               timetable const& tt,
+                               rt_timetable const* rtt,
+                               query const& q) {
   // A via at the start holds wherever the search counts it (see
   // collect_via_destinations).
   auto start_via = hash_set<location_idx_t>{};
@@ -276,8 +273,10 @@ void get_starts(direction const search_dir,
   }
 
   auto const virt_rtt = rt_virts(rtt, q.prf_idx_);
-  auto shortest_start = std::array<hash_map<location_idx_t, duration_t>, 2>{};
-  auto at_start = std::array<hash_map<location_idx_t, duration_t>, 2>{};
+  auto shortest_start =
+      std::array<hash_map<location_idx_t, duration_t>, via_offset_t{2}>{};
+  auto at_start =
+      std::array<hash_map<location_idx_t, duration_t>, via_offset_t{2}>{};
   auto const update_min = [&](via_offset_t const v, location_idx_t const l,
                               duration_t const d, bool const is_walked) {
     auto const keep = [&](hash_map<location_idx_t, duration_t>& m) {
@@ -305,7 +304,6 @@ void get_starts(direction const search_dir,
     }
   };
 
-  auto const fwd = search_dir == direction::kForward;
   for (auto const& o : q.start_) {
     for_each_meta(
         tt, virt_rtt, q.start_match_mode_, o.target(),
@@ -337,8 +335,21 @@ void get_starts(direction const search_dir,
     }
   }
 
-  for (auto v = via_offset_t{0U}; v != shortest_start.size(); ++v) {
-    for (auto const& [l, o] : shortest_start[v]) {
+  return {.shortest_ = std::move(shortest_start),
+          .start_via_ = std::move(start_via)};
+}
+
+void get_starts(direction const search_dir,
+                timetable const& tt,
+                rt_timetable const* rtt,
+                start_time_t const& start_time,
+                query const& q,
+                prepared_starts const& p,
+                std::vector<start>& starts,
+                bool const add_ontrip) {
+  auto const fwd = search_dir == direction::kForward;
+  for (auto v = via_offset_t{0U}; v != p.shortest_.size(); ++v) {
+    for (auto const& [l, o] : p.shortest_[v]) {
       utl::visit(
           start_time,
           [&](interval<unixtime_t> const interval) {
@@ -357,7 +368,7 @@ void get_starts(direction const search_dir,
 
   for (auto const& [stop, offsets] : q.td_start_) {
     auto const v = static_cast<via_offset_t>(
-        start_via.contains(rt::static_location(rtt, stop)) ? 1U : 0U);
+        p.start_via_.contains(rt::static_location(rtt, stop)) ? 1U : 0U);
     utl::visit(
         start_time,
         [&](interval<unixtime_t> const interval) {
@@ -377,6 +388,17 @@ void get_starts(direction const search_dir,
               });
         });
   }
+}
+
+void get_starts(direction const search_dir,
+                timetable const& tt,
+                rt_timetable const* rtt,
+                start_time_t const& start_time,
+                query const& q,
+                std::vector<start>& starts,
+                bool const add_ontrip) {
+  get_starts(search_dir, tt, rtt, start_time, q,
+             prepare_starts(search_dir, tt, rtt, q), starts, add_ontrip);
 }
 
 void expand_td_offsets(timetable const& tt, rt_timetable const* rtt, query& q) {
