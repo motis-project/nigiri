@@ -111,6 +111,7 @@ struct gpu_raptor_state::impl {
     station_mark_.resize(n_loc_words);
     prev_station_mark_.resize(n_loc_words);
     route_mark_.resize(n_bitvec_words(tt_.n_routes_));
+    rt_transport_mark_.ensure(n_bitvec_words(kRtTransportCapacity), stream_);
     any_marked_.resize(1U);
     done_.resize(1U);
     done_pin_.ensure(1U);
@@ -139,7 +140,7 @@ struct gpu_raptor_state::impl {
         dq.lb_.reserve(n_max_locations, stream_);
         dq.lb_host_.reserve(n_max_locations);
       }
-      large_routes_.resize(tt_.n_routes_);
+      large_routes_.resize(tt_.n_routes_ + kRtTransportCapacity);
 
       auto const boardings = mc->boardings_.value_or(kBoardingMax);
       utl::verify(boardings <= (1U << board_ref::kFirstBits),
@@ -200,9 +201,6 @@ struct gpu_raptor_state::impl {
   // grown (rt updates) since the last query on this state
   void resize_rt(unsigned const n_rt_transports) {
     rt_transport_mark_.ensure(n_bitvec_words(n_rt_transports), stream_);
-    if (!breadcrumbs_.empty()) {
-      large_routes_.resize(tt_.n_routes_ + n_rt_transports);
-    }
   }
 
   int device_;
