@@ -25,14 +25,16 @@
 namespace nigiri::routing::gpu {
 
 constexpr auto kRtLocationCapacity = 8192U;
+constexpr auto kRtTransportCapacity = 1U << 21U;
 
-// An rt search needs the rt timetable's device copy (make_gpu_rtt()), which a
-// failed upload leaves out.
+inline bool is_gpu_supported(rt_timetable const* rtt) {
+  return rtt == nullptr || (rtt->n_rt_locations() <= kRtLocationCapacity &&
+                            rtt->n_rt_transports() <= kRtTransportCapacity);
+}
+
 inline bool is_gpu_supported(query const& q,
                              rt_timetable const* rtt = nullptr) {
-  return q.via_stops_.empty() &&
-         (rtt == nullptr || (!rtt->gpu_rtt_.ptrs_.empty() &&
-                             rtt->n_rt_locations() <= kRtLocationCapacity));
+  return q.via_stops_.empty() && is_gpu_supported(rtt);
 }
 
 struct gpu_timetable {

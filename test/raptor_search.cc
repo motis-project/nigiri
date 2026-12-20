@@ -214,10 +214,7 @@ range_result expect_bmrap(timetable const& tt,
 #if defined(NIGIRI_CUDA)
 std::optional<routing::gpu::gpu_timetable> make_gpu_tt(
     timetable const& tt, rt_timetable const* rtt, routing::query const& q) {
-  // is_gpu_supported(q, rtt) needs the rtt upload below: its capacity by hand
-  if (!routing::gpu::is_gpu_supported(q) ||
-      (rtt != nullptr &&
-       rtt->n_rt_locations() > routing::gpu::kRtLocationCapacity)) {
+  if (!routing::gpu::is_gpu_supported(q, rtt)) {
     return std::nullopt;
   }
   if (rtt != nullptr) {
