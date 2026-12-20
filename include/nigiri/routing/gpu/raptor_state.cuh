@@ -23,6 +23,10 @@
 
 namespace nigiri::routing::gpu {
 
+inline constexpr auto kInitialStarts = 1U << 18U;
+inline constexpr auto kInitialDestLocations = 64U;
+inline constexpr auto kInitialGuideTargets = 64U;
+
 struct gpu_raptor_state::impl {
   // mc != nullptr: also allocate McRAPTOR buffers
   impl(gpu_timetable const& gtt, gpu_mcraptor_limits const* mc)
@@ -109,6 +113,7 @@ struct gpu_raptor_state::impl {
     route_mark_.resize(n_bitvec_words(tt_.n_routes_));
     any_marked_.resize(1U);
     done_.resize(1U);
+    done_pin_.ensure(1U);
     bounds_[0].ensure(n_locations * kNRounds, stream_);
     if (mc != nullptr) {
       bounds_[1].ensure(n_locations * kNRounds, stream_);
@@ -117,6 +122,7 @@ struct gpu_raptor_state::impl {
     for (auto& dq : query_) {
       dq.is_dest_.reserve((n_max_locations + 63U) / 64U, stream_);
       dq.dist_to_dest_.reserve(n_max_locations, stream_);
+      dq.dest_locs_.reserve(kInitialDestLocations, stream_);
     }
 
     // ==== RAPTOR ====
@@ -124,6 +130,8 @@ struct gpu_raptor_state::impl {
     round_touched_.resize(static_cast<std::size_t>(round_touched_stride_) *
                           kNRounds);
     time_at_dest_.resize(kNRounds);
+    starts_.reserve(kInitialStarts, stream_);
+    rec_out_.reserve(kInitialDestLocations * kNRounds, stream_);
 
     // ==== McRAPTOR ====
     if (mc != nullptr) {
@@ -153,6 +161,7 @@ struct gpu_raptor_state::impl {
 
       board_used_size_.resize(1U);
       counters_.resize(kNCounters);
+      counters_pin_.ensure(kNCounters);
 
       auto const n_boardings =
           std::min<std::size_t>(n_route_stops * kSmallRouteBagSize, boardings);
@@ -178,6 +187,10 @@ struct gpu_raptor_state::impl {
         g.count_.resize(1U);
         g.overflow_.resize(1U);
       }
+      guide_targets_.reserve(kInitialGuideTargets, stream_);
+      mc_starts_.reserve(kInitialStarts, stream_);
+      mc_rec_out_.reserve(kMaxBagSlots, stream_);
+      rec_count_.reserve(1U, stream_);
     }
   }
 
