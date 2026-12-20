@@ -31,7 +31,7 @@ jobs:
         run: mkdir -p ~/nigiri-build && mv ~/nigiri-build build
 
       - name: Configure
-        run: cmake --preset cuda -DCMAKE_CUDA_ARCHITECTURES="native"
+        run: cmake --preset cuda
 
       - name: Build
         run: cmake --build --preset cuda --target nigiri-test nigiri-benchmark nigiri-import
