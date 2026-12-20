@@ -103,8 +103,11 @@ routing_result pong(timetable const& tt,
   // ---- SETUP ----
   UTL_START_TIMING(setup);
   auto const qf = q.flip();
+  auto const& journey_q = kFwd ? q : qf;
   auto ping = ping_algo_t{tt, rtt, r_state, q};
   auto pong = pong_algo_t{tt, rtt, r_state, qf, false};
+  auto const prepared_ping = prepare_starts(SearchDir, tt, rtt, q);
+  auto const prepared_pong = prepare_starts(flip(SearchDir), tt, rtt, qf);
   UTL_STOP_TIMING(setup);
 
   // ========
@@ -144,7 +147,7 @@ routing_result pong(timetable const& tt,
     trace_pong("START_TIME={}", start_time);
 
     starts.clear();
-    get_starts(SearchDir, tt, rtt, start_time, q, starts);
+    get_starts(SearchDir, tt, rtt, start_time, q, prepared_ping, starts);
     ping.reset_arrivals();
     ping.next_start_time();
     ping.add_starts(starts);
@@ -184,7 +187,8 @@ routing_result pong(timetable const& tt,
     pong.reset_arrivals();
     auto const run_pong = [&](auto& po, journey& ping_j) {
       starts.clear();
-      get_starts(flip(SearchDir), tt, rtt, ping_j.dest_time_, qf, starts);
+      get_starts(flip(SearchDir), tt, rtt, ping_j.dest_time_, qf, prepared_pong,
+                 starts);
       po.next_start_time();
       po.add_starts(starts);
       auto pong_worst_time_at_dest =
@@ -214,7 +218,7 @@ routing_result pong(timetable const& tt,
                  ping_j.start_time_, match->dest_time_);
       if (!match->is_reconstructed_ && !match->error_) {
         try {
-          po.reconstruct(qf, *match);
+          po.reconstruct(qf, journey_q, *match);
         } catch (std::exception const& e) {
           match->error_ = true;
           log(log_lvl::error, "pong", "reconstruct failed: {}", e.what());

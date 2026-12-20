@@ -102,6 +102,7 @@ struct search {
         rtt_{rtt},
         state_{s},
         q_{std::move(q.sanitize(tt))},
+        flipped_q_{kFwd ? query{} : q_.flip()},
         search_interval_{utl::visit(
             q_.start_time_,
             [](interval<unixtime_t> const start_interval) {
@@ -321,7 +322,7 @@ private:
                 (is_ontrip() || search_interval_.contains(j.start_time_)) &&
                 j.travel_time() < fastest_direct_) {
               try {
-                algo_.reconstruct(q_, j);
+                algo_.reconstruct(q_, kFwd ? q_ : flipped_q_, j);
               } catch (std::exception const& e) {
                 j.error_ = true;
                 log(log_lvl::error, "search", "reconstruct failed: {}",
@@ -366,6 +367,7 @@ private:
   rt_timetable const* rtt_;
   search_state& state_;
   query q_;
+  query flipped_q_;
   interval<unixtime_t> search_interval_;
   search_stats stats_;
   duration_t fastest_direct_;

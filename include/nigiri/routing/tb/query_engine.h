@@ -107,7 +107,7 @@ struct query_engine {
       std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
       pareto_set<journey>& results);
 
-  void reconstruct(query const& q, journey& j) const;
+  void reconstruct(query const& q, query const& journey_q, journey& j) const;
 
 private:
   void seg_dest(std::uint8_t k, queue_idx_t);

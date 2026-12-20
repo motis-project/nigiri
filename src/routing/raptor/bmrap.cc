@@ -101,6 +101,7 @@ routing_result bmrap(timetable const& tt,
         return interval<unixtime_t>{t, t + duration_t{1}};
       });
   auto const qf = q.flip();
+  auto const& journey_q = kFwd ? q : qf;
   auto const qs = [&]() {  // the starts, no destinations
     auto x = qf;
     x.destination_.clear();
@@ -133,17 +134,19 @@ routing_result bmrap(timetable const& tt,
     }
   };
   auto const release_mc_on_exit = utl::finally{[&]() { release_mc(); }};
+  auto const prepared_fwd = prepare_starts(SearchDir, tt, rtt, q);
+  auto const prepared_bwd = prepare_starts(flip(SearchDir), tt, rtt, qf);
   setup_sw.lap(stats.setup_time_);
 
   auto starts = std::vector<start>{};
   auto const starts_fwd = [&](unixtime_t const t) -> std::vector<start> const& {
     starts.clear();
-    get_starts(SearchDir, tt, rtt, t, q, starts);
+    get_starts(SearchDir, tt, rtt, t, q, prepared_fwd, starts);
     return starts;
   };
   auto const starts_bwd = [&](unixtime_t const t) -> std::vector<start> const& {
     starts.clear();
-    get_starts(flip(SearchDir), tt, rtt, t, qf, starts);
+    get_starts(flip(SearchDir), tt, rtt, t, qf, prepared_bwd, starts);
     return starts;
   };
 
@@ -153,7 +156,7 @@ routing_result bmrap(timetable const& tt,
     for (auto& j : journeys) {
       if (!j.is_reconstructed_ && !j.error_) {
         try {
-          algo.reconstruct(rq, j);
+          algo.reconstruct(rq, journey_q, j);
         } catch (std::exception const& e) {
           j.error_ = true;
           log(log_lvl::error, "bmrap", "{} reconstruct failed: {}", phase,

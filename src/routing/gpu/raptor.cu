@@ -603,17 +603,11 @@ void gpu_raptor<SearchDir, WithBounds>::next_start_time() {
 // on the host, where the query offsets live.
 template <direction SearchDir, bool WithBounds>
 void gpu_raptor<SearchDir, WithBounds>::reconstruct(query const& q,
+                                                    query const& journey_q,
                                                     journey& j) {
   // The core legs (boarding station -> alighting station) come from the GPU
   // kernel (breadcrumb pointer chase), chronological.
   add_offset_legs(tt_, rtt_, SearchDir, q, j);
-  constexpr auto const is_fwd = SearchDir == direction::kForward;
-
-  // The journey's legs are chronological, but q is in search direction.
-  auto journey_q = q;
-  if constexpr (!is_fwd) {
-    journey_q.flip_dir();
-  }
   finalize_journey(tt_, rtt_, journey_q, j);
 }
 

@@ -490,8 +490,9 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
 
 template <direction SearchDir, typename Criteria>
 void gpu_mcraptor<SearchDir, Criteria>::reconstruct(query const& q,
+                                                    query const& journey_q,
                                                     journey& j) {
-  mc_reconstruct_offsets(tt_, rtt_, SearchDir, q, j);
+  mc_reconstruct_offsets(tt_, rtt_, SearchDir, q, journey_q, j);
   j.is_reconstructed_ = true;
 }
 

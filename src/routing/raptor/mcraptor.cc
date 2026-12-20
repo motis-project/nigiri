@@ -741,8 +741,10 @@ void mcraptor<SearchDir, Criteria>::collect_dest_journeys(
 }
 
 template <direction SearchDir, typename Criteria>
-void mcraptor<SearchDir, Criteria>::reconstruct(query const& q, journey& j) {
-  mc_reconstruct_offsets(tt_, rtt_, SearchDir, q, j);
+void mcraptor<SearchDir, Criteria>::reconstruct(query const& q,
+                                                query const& journey_q,
+                                                journey& j) {
+  mc_reconstruct_offsets(tt_, rtt_, SearchDir, q, journey_q, j);
   j.is_reconstructed_ = true;
 }
 
