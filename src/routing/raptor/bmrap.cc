@@ -228,8 +228,6 @@ routing_result bmrap(timetable const& tt,
         }
         fwd_bounds = ping.fill_bounds(slacked_k(ping_trips, query_max_k) + 1U,
                                       /*slot=*/0U);
-
-        sw.lap(stats.fwd_bounds_time_);
       }
 
       // ---- 2. PONG ----
@@ -304,7 +302,6 @@ routing_result bmrap(timetable const& tt,
                     static_cast<std::uint8_t>(run.max_k_ - 1U),
                     all_rounds(start_time), results);
         }
-        stats.slacked_pong_ = stats.slacked_pong_ + r.get_stats();
         auto const bounds = r.fill_bounds(max_k + 1U, /*slot=*/1U);
         mc_ping.set_bounds(bounds, bounds.max_k_);
         sw.lap(stats.slacked_pong_time_);
@@ -369,7 +366,6 @@ routing_result bmrap(timetable const& tt,
         auto const group_transfers =
             sr::max_element(group, {}, &journey::transfers_)->transfers_;
         if (utl::all_of(group, is_already_found)) {
-          ++stats.mc_pong_skipped_;
           for (auto const& r : s_state.results_) {
             if (r.dest_time_ == arr && r.transfers_ <= group_transfers) {
               update_loosest_dep(r.start_time_);
@@ -488,12 +484,7 @@ routing_result bmrap(timetable const& tt,
 
   utl::sort(s_state.results_, result_order);
 
-  stats.is_aligned_ = is_aligned;
   stats.anchors_ = all_anchors.size();
-  stats.ping_ = ping.get_stats();
-  stats.pong_ = pong.get_stats();
-  stats.mc_ping_ = mc_ping.get_stats();
-  stats.mc_pong_ = mc_pong.get_stats();
 
   return routing_result{
       .journeys_ = &s_state.results_,
