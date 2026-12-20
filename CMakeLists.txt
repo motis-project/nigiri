@@ -166,12 +166,10 @@ if (NIGIRI_CUDA)
     set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -isystem=${CMAKE_CURRENT_SOURCE_DIR}/cmake/cuda-glibc-compat --expt-relaxed-constexpr -lineinfo")
   endif()
 
-  enable_language(CUDA)
-
-  if (CMAKE_CUDA_ARCHITECTURES MATCHES "^[0-9]+$" AND CMAKE_CUDA_ARCHITECTURES LESS 60)
-    # The GPU code needs sm_60 or newer, CUDA 12 defaults to sm_52.
-    set(CMAKE_CUDA_ARCHITECTURES 60)
+  if (NOT DEFINED CMAKE_CUDA_ARCHITECTURES AND NOT DEFINED ENV{CUDAARCHS})
+    message(FATAL_ERROR "NIGIRI_CUDA: set CMAKE_CUDA_ARCHITECTURES (e.g. native)")
   endif()
+  enable_language(CUDA)
 
   find_package(CUDAToolkit REQUIRED)
   file(GLOB_RECURSE nigiri-gpu-files src/*.cu)
