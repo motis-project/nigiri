@@ -26,7 +26,11 @@ namespace nigiri::routing::gpu {
 struct gpu_raptor_state::impl {
   // mc != nullptr: also allocate McRAPTOR buffers
   impl(gpu_timetable const& gtt, gpu_mcraptor_limits const* mc)
-      : gtt_{&gtt}, tt_{gtt.impl_->to_device_timetable()} {
+      : device_{gtt.impl_->device_},
+        gtt_{&gtt},
+        tt_{gtt.impl_->to_device_timetable()} {
+    CUDA_CHECK(cudaSetDevice(device_));
+
     auto const n_locations = static_cast<std::size_t>(tt_.n_locations_);
     auto const n_route_stops = tt_.route_of_stop_.data_.size();
 
@@ -188,6 +192,7 @@ struct gpu_raptor_state::impl {
     }
   }
 
+  int device_;
   gpu_timetable const* gtt_;
 
   thrust::device_vector<std::uint32_t> any_marked_;

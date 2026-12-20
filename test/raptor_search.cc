@@ -221,8 +221,9 @@ std::optional<routing::gpu::gpu_timetable> make_gpu_tt(
   }
   if (rtt != nullptr) {
     // Re-upload every call: tests mutate rtt between searches.
-    const_cast<rt_timetable&>(*rtt).gpu_rtt_.ptr_ =
-        routing::gpu::make_gpu_rtt(tt, *rtt);
+    auto& slots = const_cast<rt_timetable&>(*rtt).gpu_rtt_.ptrs_;
+    slots.clear();
+    slots.emplace_back(routing::gpu::make_gpu_rtt(tt, *rtt));
   }
   return std::optional<routing::gpu::gpu_timetable>{std::in_place, tt};
 }

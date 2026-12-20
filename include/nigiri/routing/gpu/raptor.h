@@ -31,12 +31,12 @@ constexpr auto kRtLocationCapacity = 8192U;
 inline bool is_gpu_supported(query const& q,
                              rt_timetable const* rtt = nullptr) {
   return q.via_stops_.empty() &&
-         (rtt == nullptr || (rtt->gpu_rtt_.ptr_ != nullptr &&
+         (rtt == nullptr || (!rtt->gpu_rtt_.ptrs_.empty() &&
                              rtt->n_rt_locations() <= kRtLocationCapacity));
 }
 
 struct gpu_timetable {
-  explicit gpu_timetable(timetable const&);
+  explicit gpu_timetable(timetable const&, int device = 0);
   ~gpu_timetable();
 
   struct impl;
@@ -44,7 +44,7 @@ struct gpu_timetable {
 };
 
 struct gpu_rt_timetable {
-  gpu_rt_timetable(timetable const&, rt_timetable const&);
+  gpu_rt_timetable(timetable const&, rt_timetable const&, int device = 0);
   ~gpu_rt_timetable();
 
   struct impl;
@@ -53,7 +53,8 @@ struct gpu_rt_timetable {
 
 // Type-erased version for rt_timetable
 std::unique_ptr<void, void (*)(void*)> make_gpu_rtt(timetable const&,
-                                                    rt_timetable const&);
+                                                    rt_timetable const&,
+                                                    int device = 0);
 
 struct device_query;
 struct gpu_mcraptor_limits;
@@ -64,6 +65,8 @@ struct gpu_raptor_state {
   // second bound slot, allocated here, never later
   gpu_raptor_state(gpu_timetable const&, gpu_mcraptor_limits const& mc);
   ~gpu_raptor_state();
+
+  bool has_mc() const;
 
   struct impl;
   std::unique_ptr<impl> impl_;

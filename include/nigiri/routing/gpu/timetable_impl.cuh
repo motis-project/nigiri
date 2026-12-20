@@ -12,6 +12,7 @@
 #include "utl/verify.h"
 
 #include "nigiri/routing/gpu/breadcrumb.h"
+#include "nigiri/routing/gpu/cuda_check.cuh"
 #include "nigiri/routing/gpu/device_timetable.cuh"
 #include "nigiri/routing/gpu/raptor.h"
 #include "nigiri/routing/gpu/types.cuh"
@@ -73,8 +74,9 @@ struct gpu_timetable::impl {
     return v;
   }
 
-  explicit impl(timetable const& tt)
-      : n_locations_{tt.n_locations() + kRtLocationCapacity},
+  impl(timetable const& tt, int const device)
+      : device_{device},
+        n_locations_{tt.n_locations() + kRtLocationCapacity},
         n_routes_{tt.n_routes()},
         transfer_time_{to_device(tt.locations_.transfer_time_)},
         base_{to_device(build_base(tt))},
@@ -127,6 +129,9 @@ struct gpu_timetable::impl {
     return dt;
   }
 
+  ~impl() { CUDA_CHECK(cudaSetDevice(device_)); }
+
+  int device_;
   std::uint32_t n_locations_;
   std::uint32_t n_routes_;
 
@@ -209,8 +214,9 @@ struct gpu_rt_timetable::impl {
     return v;
   }
 
-  impl(timetable const& tt, rt_timetable const& rtt)
-      : n_rt_transports_{rtt.n_rt_transports()},
+  impl(timetable const& tt, rt_timetable const& rtt, int const device)
+      : device_{device},
+        n_rt_transports_{rtt.n_rt_transports()},
         base_day_idx_{rtt.base_day_idx_},
         location_rt_transports_{build_location_rt(rtt)},
         rt_transport_location_seq_{rtt.rt_transport_location_seq_},
@@ -288,6 +294,9 @@ struct gpu_rt_timetable::impl {
     return d;
   }
 
+  ~impl() { CUDA_CHECK(cudaSetDevice(device_)); }
+
+  int device_;
   std::uint32_t n_rt_transports_;
   day_idx_t base_day_idx_;
 

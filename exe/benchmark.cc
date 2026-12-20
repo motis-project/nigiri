@@ -53,6 +53,10 @@
 #include "nigiri/routing/gpu/mcraptor.h"
 #include "nigiri/routing/gpu/raptor.h"
 
+#if defined(NIGIRI_CUDA)
+#include "nigiri/routing/gpu/cuda_check.cuh"
+#endif
+
 #ifndef _WIN32
 #include <sys/resource.h>
 #endif
@@ -414,24 +418,20 @@ void dump_stats(
 
 template <typename AlgoState>
 struct worker_state {
-  template <typename... Args>
-  explicit worker_state(Args&&... args)
-      : rs_{std::make_unique<AlgoState>(std::forward<Args>(args)...)} {}
+  explicit worker_state(std::unique_ptr<AlgoState> rs) : rs_{std::move(rs)} {}
 
   search_state ss_;
   std::unique_ptr<AlgoState> rs_;
 };
 
-template <typename WorkerState,
-          typename Search,
-          typename... WorkerStateCtorArgs>
+template <typename WorkerState, typename Search, typename MakeState>
 result_set run_cell(queries_t const& queries,
                     result_set out,
                     std::ofstream& stats_out,
                     std::vector<unsigned> const& n_parallel,
                     direction const dir,
                     Search&& search,
-                    WorkerStateCtorArgs const&... ctor_args) {
+                    MakeState const& make_state) {
   out.res_.resize(queries.size());
   out.last_ontrip_.resize(queries.size());
   out.anchors_.resize(queries.size());
@@ -439,7 +439,7 @@ result_set run_cell(queries_t const& queries,
 
   auto const states = utl::to_vec(
       std::views::iota(0U, std::ranges::max(n_parallel)),
-      [&](unsigned) { return std::make_unique<WorkerState>(ctor_args...); });
+      [&](unsigned) { return std::make_unique<WorkerState>(make_state()); });
 
   out.latencies_.assign(queries.size(), 0.0);
   for (auto const n : n_parallel) {
@@ -516,7 +516,7 @@ struct check_summary {
 struct context {
   engine check_engine() const {
 #if defined(NIGIRI_CUDA)
-    return gpu_tt_.has_value() ? engine::kGpu : engine::kCpu;
+    return gpu_tts_.empty() ? engine::kCpu : engine::kGpu;
 #else
     return engine::kCpu;
 #endif
@@ -531,7 +531,7 @@ struct context {
   bool ontrip_check_;
   bool paging_validation_;
 #if defined(NIGIRI_CUDA)
-  std::optional<routing::gpu::gpu_timetable> const& gpu_tt_;
+  std::vector<std::unique_ptr<routing::gpu::gpu_timetable>> const& gpu_tts_;
   routing::gpu::gpu_mcraptor_limits const& mc_limits_;
 #endif
 };
@@ -543,13 +543,21 @@ auto with_state(context const& ctx,
                 Fn&& fn) {
 #if defined(NIGIRI_CUDA)
   if (e == engine::kGpu) {
-    return mc ? fn.template operator()<routing::gpu::gpu_raptor_state>(
-                    ctx.gpu_states_, *ctx.gpu_tt_, ctx.mc_limits_)
-              : fn.template operator()<routing::gpu::gpu_raptor_state>(
-                    ctx.gpu_states_, *ctx.gpu_tt_);
+    auto const n_devices = static_cast<unsigned>(ctx.gpu_tts_.size());
+    auto next = std::atomic<unsigned>{0U};
+    return fn.template operator()<routing::gpu::gpu_raptor_state>(
+        utl::to_vec(ctx.gpu_states_,
+                    [&](unsigned const n) { return n * n_devices; }),
+        [&] {
+          auto const& gtt = *ctx.gpu_tts_[next++ % n_devices];
+          return mc ? std::make_unique<routing::gpu::gpu_raptor_state>(
+                          gtt, ctx.mc_limits_)
+                    : std::make_unique<routing::gpu::gpu_raptor_state>(gtt);
+        });
   }
 #endif
-  return fn.template operator()<routing::raptor_state>(ctx.threads_);
+  return fn.template operator()<routing::raptor_state>(
+      ctx.threads_, [] { return std::make_unique<routing::raptor_state>(); });
 }
 
 result_set run_algo(context const& ctx,
@@ -570,7 +578,7 @@ result_set run_algo(context const& ctx,
   return with_state(
       ctx, e, a.mc_.has_value(),
       [&]<typename State>(std::vector<unsigned> const& n_parallel,
-                          auto const&... ctor_args) {
+                          auto const& make_state) {
         return run_cell<worker_state<State>>(
             qs, out, ctx.stats_out_, n_parallel, dir,
             [&](worker_state<State>& w,
@@ -593,7 +601,7 @@ result_set run_algo(context const& ctx,
                                      std::move(q), dir);
                   });
             },
-            ctor_args...);
+            make_state);
       });
 }
 
@@ -694,13 +702,13 @@ void check_searches(context const& ctx,
   with_state(
       ctx, ctx.check_engine(), true,
       [&]<typename State>(std::vector<unsigned> const& n_parallel,
-                          auto const&... ctor_args) {
+                          auto const& make_state) {
         using worker = std::optional<worker_state<State>>;
         utl::parallel_for_run_threadlocal<worker>(
             c.res_.size(),
             [&](worker& w, std::size_t const i) {
               if (!w.has_value()) {
-                w.emplace(ctor_args...);
+                w.emplace(make_state());
               }
 
               auto const search = [&](routing::query const& sq,
@@ -913,7 +921,7 @@ int main(int argc, char* argv[]) {
        "CPU worker thread counts to sweep (default: hardware "
        "concurrency)")  //
       ("gpu_states", bpo::value(&gpu_states_v)->multitoken(),
-       "concurrent GPU pipeline counts to sweep (default: 2)")  //
+       "concurrent GPU pipeline counts per device to sweep (default: 2)")  //
 #if defined(NIGIRI_CUDA)
       ("mc_et_tasks",
        bpo::value<std::uint32_t>()->notifier(
@@ -1169,12 +1177,18 @@ int main(int argc, char* argv[]) {
   auto const* const rtt_ptr = rtt.has_value() ? &*rtt : nullptr;
 
 #if defined(NIGIRI_CUDA)
-  auto gpu_tt = std::optional<routing::gpu::gpu_timetable>{};
+  auto gpu_tts = std::vector<std::unique_ptr<routing::gpu::gpu_timetable>>{};
   if (utl::any_of(algos,
                   [](algo const& a) { return a.runs_on(engine::kGpu); })) {
-    gpu_tt.emplace(tt);
-    if (rtt.has_value()) {
-      rtt->gpu_rtt_.ptr_ = routing::gpu::make_gpu_rtt(tt, *rtt);
+    auto n_devices = 0;
+    CUDA_CHECK(cudaGetDeviceCount(&n_devices));
+    for (auto d = 0; d != n_devices; ++d) {
+      gpu_tts.emplace_back(
+          std::make_unique<routing::gpu::gpu_timetable>(tt, d));
+      if (rtt.has_value()) {
+        rtt->gpu_rtt_.ptrs_.emplace_back(
+            routing::gpu::make_gpu_rtt(tt, *rtt, d));
+      }
     }
   }
 #endif
@@ -1196,7 +1210,7 @@ int main(int argc, char* argv[]) {
                            .ontrip_check_ = ontrip_check,
                            .paging_validation_ = paging_validation,
 #if defined(NIGIRI_CUDA)
-                           .gpu_tt_ = gpu_tt,
+                           .gpu_tts_ = gpu_tts,
                            .mc_limits_ = mc_limits
 #endif
   };

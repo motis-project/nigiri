@@ -43,19 +43,26 @@
 
 namespace nigiri::routing::gpu {
 
-gpu_timetable::gpu_timetable(timetable const& tt)
-    : impl_{std::make_unique<impl>(tt)} {}
+gpu_timetable::gpu_timetable(timetable const& tt, int const device) {
+  CUDA_CHECK(cudaSetDevice(device));
+  impl_ = std::make_unique<impl>(tt, device);
+}
 
 gpu_timetable::~gpu_timetable() = default;
 
-gpu_rt_timetable::gpu_rt_timetable(timetable const& tt, rt_timetable const& rtt)
-    : impl_{std::make_unique<impl>(tt, rtt)} {}
+gpu_rt_timetable::gpu_rt_timetable(timetable const& tt,
+                                   rt_timetable const& rtt,
+                                   int const device) {
+  CUDA_CHECK(cudaSetDevice(device));
+  impl_ = std::make_unique<impl>(tt, rtt, device);
+}
 
 gpu_rt_timetable::~gpu_rt_timetable() = default;
 
 std::unique_ptr<void, void (*)(void*)> make_gpu_rtt(timetable const& tt,
-                                                    rt_timetable const& rtt) {
-  return {new gpu_rt_timetable{tt, rtt},
+                                                    rt_timetable const& rtt,
+                                                    int const device) {
+  return {new gpu_rt_timetable{tt, rtt, device},
           [](void* p) { delete static_cast<gpu_rt_timetable*>(p); }};
 }
 
@@ -68,7 +75,10 @@ gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt,
 
 gpu_raptor_state::~gpu_raptor_state() = default;
 
+bool gpu_raptor_state::has_mc() const { return !impl_->breadcrumbs_.empty(); }
+
 gpu_raptor_state::impl::~impl() {
+  CUDA_CHECK(cudaSetDevice(device_));
   cudaStreamSynchronize(stream_);
   cudaStreamDestroy(stream_);
 }
@@ -81,9 +91,10 @@ gpu_raptor<SearchDir, WithBounds>::gpu_raptor(timetable const& tt,
                                               bool)
     : tt_{tt},
       rtt_{rtt},
-      gpu_rtt_{rtt == nullptr ? nullptr
-                              : static_cast<gpu_rt_timetable const*>(
-                                    rtt->gpu_rtt_.ptr_.get())},
+      gpu_rtt_{rtt == nullptr
+                   ? nullptr
+                   : static_cast<gpu_rt_timetable const*>(
+                         rtt->gpu_rtt_.ptrs_.at(state.impl_->device_).get())},
       n_locations_{state.impl_->tt_.n_locations_},
       state_{state},
       query_{q.destination_.empty() && q.td_dest_.empty()
@@ -94,6 +105,7 @@ gpu_raptor<SearchDir, WithBounds>::gpu_raptor(timetable const& tt,
       required_filters_{required_filters(q)},
       transfer_time_settings_{q.transfer_time_settings_},
       prf_idx_{q.prf_idx_} {
+  CUDA_CHECK(cudaSetDevice(state_.impl_->device_));
   utl::verify(rtt == nullptr || gpu_rtt_ != nullptr,
               "GPU raptor: rt search requires the uploaded device rt "
               "timetable (rt_timetable::gpu_rtt_)");
