@@ -736,10 +736,12 @@ void check_searches(context const& ctx,
               }
               if (ontrip) {
                 report(i,
-                       check_ontrip({ctx.tt_, qs[i].q_, dir}, c.at(i),
-                                    [&](routing::query const& rq) {
-                                      return search(rq, dir);
-                                    }),
+                       check_ontrip(
+                           {ctx.tt_, qs[i].q_, dir}, c.at(i),
+                           [&](routing::query const& rq) {
+                             return search(rq, dir);
+                           },
+                           c.algo_.crits()),
                        ontrip_problems);
               }
             },

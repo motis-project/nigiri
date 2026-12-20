@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -328,6 +329,7 @@ struct scenario {
     }
     q.start_time_ = dir == direction::kForward ? deps_ : arrs_;
     q.avoided_claszes_ = avoided_;
+    q.fastest_direct_ = fastest_direct_;
     return q;
   }
 
@@ -336,6 +338,7 @@ struct scenario {
   interval<unixtime_t> deps_{}, arrs_{};
   bool intermodal_{false};
   clasz_mask_t avoided_{to_mask(clasz::kAir)};
+  std::optional<duration_t> fastest_direct_{};
 };
 
 // `duration` from `from` on, until the next entry. valid_from is when the walk
@@ -617,6 +620,40 @@ TEST(mcraptor_criteria, destination_offset_counts_as_walking) {
   expect_engines(s, {"10:00 10:30 t0 c0 f0 s0"});
   expect_rows<non_transit_criteria>(
       s, {"10:00 10:30 t0 c10 f0 s0", "10:00 11:00 t0 c0 f0 s0"});
+}
+
+// Two ways to O9: walk 10 minutes to O1 and take O_NEAR (09:50 -> 10:30, 40
+// minutes, 10 minutes walking) or take O_FAR from O2 (10:00 -> 11:00, 60
+// minutes, no walking). The direct walk to the destination is a Pareto label
+// (travel time = fastest_direct, 0 transfers, its minutes as non-transit
+// minutes in 5 minute bins): it dominates every journey that is at least as
+// slow and, with the non-transit criterion, walks at least as long.
+TEST(mcraptor_criteria, direct_walk_dominates_with_non_transit) {
+  auto s = scenario{
+      .from_ = {{stop_loc("O1"), 10min, 0U}, {stop_loc("O2"), 0min, 0U}},
+      .to_ = {{stop_loc("O9"), 0min, 0U}},
+      .deps_ = {at(9, 30), at(10, 30)},
+      .arrs_ = {at(10, 15), at(11, 30)},
+      .intermodal_ = true,
+      .fastest_direct_ = 45min,
+  };
+
+  // 45 minute walk: O_FAR (60 minutes) is slower than walking. Without the
+  // non-transit criterion (plain RAPTOR and all engines compared against it,
+  // McRAPTOR with mode switches only) the walk dominates it. With the
+  // non-transit criterion O_FAR survives: it walks less (0 vs. 45 minutes).
+  expect_engines(s, {"09:50 10:30 t0 c0 f0 s0"});
+  expect_rows<non_transit_criteria>(
+      s, {"09:50 10:30 t0 c10 f0 s0", "10:00 11:00 t0 c0 f0 s0"});
+  expect_rows<mode_switches_criteria>(s, {"09:50 10:30 t0 c0 f0 s0"});
+
+  // 5 minute walk: both journeys are slower than walking. O_NEAR also walks
+  // longer (10 vs. 5 minutes), the walk dominates it under every criterion.
+  // O_FAR survives only with the non-transit criterion (no walking).
+  s.fastest_direct_ = 5min;
+  expect_engines(s, {});
+  expect_rows<non_transit_criteria>(s, {"10:00 11:00 t0 c0 f0 s0"});
+  expect_rows<mode_switches_criteria>(s, {});
 }
 
 // ---- time-dependent offsets ----

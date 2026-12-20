@@ -241,6 +241,14 @@ auto filter_pareto_front(result_view const& x, mc_crits const c) {
   });
 }
 
+auto filter_not_dominated_by_direct(query_context const& qc, mc_crits const c) {
+  return sv::filter(
+      [fastest_direct = get_fastest_direct(qc.tt_, qc.q_, qc.dir_),
+       non_transit = c.non_transit_](journey const& j) {
+        return !dominated_by_direct(j, fastest_direct, non_transit);
+      });
+}
+
 auto filter_restricted(std::vector<triple> const& anchors,
                        direction const search_dir) {
   return sv::filter([&anchors, search_dir](journey const& j) {
@@ -259,6 +267,7 @@ auto common_front(query_context const& qc,
   return x.journeys_  //
          | filter_common_window(qc, {x.interval_, other.interval_})  //
          | filter_checked_travel_time()  //
+         | filter_not_dominated_by_direct(qc, c)  //
          | filter_pareto_front(x, c);
 }
 
@@ -444,6 +453,7 @@ check_result check_no_early_stop(query_context const& qc,
   auto const n_front = [&](result_view const& x) {
     return sr::distance(x.journeys_  //
                         | filter_common_window(qc)  //
+                        | filter_not_dominated_by_direct(qc, c)  //
                         | filter_pareto_front(x, c));
   };
   auto const check = [&](result_view const x, result_view const y) {
@@ -463,7 +473,8 @@ check_result check_no_early_stop(query_context const& qc,
 check_result check_ontrip(
     query_context const& qc,
     result_view const x,
-    std::function<pareto_set<journey>(query const&)> const& search_range) {
+    std::function<pareto_set<journey>(query const&)> const& search_range,
+    mc_crits const c) {
   auto const* const t = std::get_if<unixtime_t>(&qc.q_.start_time_);
   if (t == nullptr) {
     return {};
@@ -485,7 +496,7 @@ check_result check_ontrip(
   auto from_t = pareto_set<journey>{};
   for (auto j : search_range(range_q)) {
     j.start_time_ = *t;
-    if (j.travel_time() < fastest_direct &&
+    if (!dominated_by_direct(j, fastest_direct, c.non_transit_) &&
         j.travel_time() <= qc.q_.max_travel_time_) {
       from_t.add(std::move(j));
     }

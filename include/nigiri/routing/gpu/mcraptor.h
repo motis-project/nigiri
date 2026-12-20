@@ -34,6 +34,7 @@ struct gpu_mcraptor {
   using algo_stats_t = raptor_stats;
 
   static constexpr bool kUseLowerBounds = true;
+  static constexpr bool kNonTransit = Criteria::kNonTransit;
   static constexpr auto const kDirIdx =
       SearchDir == direction::kForward ? 0U : 1U;
 

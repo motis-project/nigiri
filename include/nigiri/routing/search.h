@@ -78,6 +78,13 @@ struct search {
   using algo_state_t = typename Algo::algo_state_t;
   static constexpr auto const kFwd = (SearchDir == direction::kForward);
   static constexpr auto const kBwd = (SearchDir == direction::kBackward);
+  static constexpr auto const kNonTransit = [] {
+    if constexpr (requires { Algo::kNonTransit; }) {
+      return Algo::kNonTransit;
+    } else {
+      return false;
+    }
+  }();
 
   Algo init(algo_state_t& algo_state) {
     auto span = get_otel_tracer()->StartSpan("search::init");
@@ -212,7 +219,7 @@ struct search {
     if (is_pretrip()) {
       utl::erase_if(state_.results_, [&](journey const& j) {
         return !search_interval_.contains(j.start_time_) ||
-               j.travel_time() >= fastest_direct_ ||
+               dominated_by_direct(j, fastest_direct_, kNonTransit) ||
                j.travel_time() > q_.max_travel_time_;
       });
 
@@ -310,9 +317,11 @@ private:
           auto worst_time_at_dest =
               std::array<unixtime_t, kMaxTransfers + 2U>{};
           worst_time_at_dest.fill(
-              start_time + (kFwd ? 1 : -1) *
-                               (std::min(fastest_direct_, q_.max_travel_time_) +
-                                duration_t{1}));
+              start_time +
+              (kFwd ? 1 : -1) * ((kNonTransit ? q_.max_travel_time_
+                                              : std::min(fastest_direct_,
+                                                         q_.max_travel_time_)) +
+                                 duration_t{1}));
           algo_.execute(start_time, q_.max_transfers_, worst_time_at_dest,
                         state_.results_);
           kFwd ? ++stats_.n_execute_fwd_ : ++stats_.n_execute_bwd_;
@@ -320,7 +329,7 @@ private:
           for (auto& j : state_.results_) {
             if (!j.is_reconstructed_ && !j.error_ &&
                 (is_ontrip() || search_interval_.contains(j.start_time_)) &&
-                j.travel_time() < fastest_direct_) {
+                !dominated_by_direct(j, fastest_direct_, kNonTransit)) {
               try {
                 algo_.reconstruct(q_, kFwd ? q_ : flipped_q_, j);
               } catch (std::exception const& e) {

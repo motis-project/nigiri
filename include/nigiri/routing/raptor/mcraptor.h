@@ -97,6 +97,7 @@ struct mcraptor {
   using algo_stats_t = raptor_stats;
 
   static constexpr bool kUseLowerBounds = true;
+  static constexpr bool kNonTransit = Criteria::kNonTransit;
   static constexpr auto const kFwd = (SearchDir == direction::kForward);
   static constexpr auto const kDirIdx = kFwd ? 0U : 1U;
   static constexpr auto const kInvalid = kInvalidDelta<SearchDir>;

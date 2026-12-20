@@ -133,10 +133,11 @@ void expect_ontrip(timetable const& tt,
                    routing::query const& q,
                    direction const search_dir,
                    range_result const& r,
+                   mc_crits const c,
                    std::string_view const config) {
   expect_no_problems(
       routing::check_ontrip({tt, q, search_dir}, view(r, config),
-                            searcher<Criteria>(tt, rtt, search_dir)),
+                            searcher<Criteria>(tt, rtt, search_dir), c),
       fmt::format("{} from a fixed time vs range", config));
 }
 
@@ -174,7 +175,7 @@ range_result expect_superset(timetable const& tt,
   fronts[bits] = mc;
   expect_valid(tt, rtt, q, mc, crits_of(bits), config);
 
-  expect_ontrip<Criteria>(tt, rtt, q, search_dir, mc,
+  expect_ontrip<Criteria>(tt, rtt, q, search_dir, mc, crits_of(bits),
                           fmt::format("mcraptor ({})", config));
   expect_repeat<Criteria>(tt, rtt, q, search_dir, mc, crits_of(bits), config);
   return mc;
@@ -239,7 +240,7 @@ static std::array<range_result, 8U> search_range(timetable const& tt,
   auto raptor = run_search<routing::raptor_state>(tt, rtt, q, search_dir);
   expect_valid(tt, rtt, q, raptor, {}, "raptor");
   expect_repeat(tt, rtt, q, search_dir, raptor, {}, "raptor");
-  expect_ontrip<void>(tt, rtt, q, search_dir, raptor, "raptor");
+  expect_ontrip<void>(tt, rtt, q, search_dir, raptor, {}, "raptor");
   auto const mc = routing::mcraptor_supported(q, rtt);
   auto fronts = std::array<range_result, 8U>{raptor};
 
