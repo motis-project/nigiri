@@ -1,14 +1,12 @@
 #include "gtest/gtest.h"
 
-#include "nigiri/loader/hrd/load_timetable.h"
 #include "nigiri/loader/load.h"
 
-#include "hrd/hrd_timetable.h"
+#include "../abc_timetable.h"
 
 using namespace nigiri;
 using namespace nigiri::loader;
-using namespace nigiri::loader::hrd;
-using namespace nigiri::test_data::hrd_timetable;
+using namespace nigiri::test_data::abc_timetable;
 
 TEST(routing, lb_graph_distances_check) {
   auto const tt = loader::load(files_simple(), full_period());

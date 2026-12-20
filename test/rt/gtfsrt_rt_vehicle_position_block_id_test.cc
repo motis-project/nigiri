@@ -11,7 +11,6 @@
 #include "nigiri/rt/util.h"
 #include "nigiri/timetable.h"
 
-#include "../loader/hrd/hrd_timetable.h"
 #include "../raptor_search.h"
 
 #include "./util.h"

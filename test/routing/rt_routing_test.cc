@@ -13,8 +13,6 @@
 #include "nigiri/rt/gtfsrt_update.h"
 #include "nigiri/rt/rt_timetable.h"
 
-#include "../loader/hrd/hrd_timetable.h"
-
 #include "../raptor_search.h"
 #include "results_to_string.h"
 

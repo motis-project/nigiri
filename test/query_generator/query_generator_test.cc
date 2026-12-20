@@ -6,12 +6,12 @@
 #include "nigiri/query_generator/transport_mode.h"
 #include "nigiri/routing/query.h"
 
-#include "../loader/hrd/hrd_timetable.h"
+#include "../abc_timetable.h"
 
 using namespace date;
 using namespace nigiri;
 using namespace nigiri::loader;
-using namespace nigiri::test_data::hrd_timetable;
+using namespace nigiri::test_data::abc_timetable;
 using namespace nigiri::query_generation;
 
 TEST(query_generation, pretrip_station) {
