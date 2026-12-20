@@ -4,7 +4,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <algorithm>
+#include <array>
 #include <functional>
+#include <optional>
 #include <vector>
 
 #include "utl/helpers/algorithm.h"
@@ -79,10 +81,21 @@ bool outside_restriction(std::vector<triple> const& anchors, triple const& j) {
   if (utl::find(anchors, j) != end(anchors)) {
     return false;
   }
-  auto const* const a = anchor_of<SearchDir>(anchors, j.dep_, j.trips_);
+
+  auto j_anchor_by_trips =
+      std::array<std::optional<triple const*>, kMaxTransfers + 2U>{};
+  auto const anchor_of_trips = [&](unsigned const trips) {
+    auto& x = j_anchor_by_trips.at(trips);
+    if (!x.has_value()) {
+      x = anchor_of<SearchDir>(anchors, j.dep_, trips);
+    }
+    return *x;
+  };
+
+  auto const* const a = anchor_of_trips(j.trips_);
   return a == nullptr || utl::none_of(anchors, [&](triple const& o) {
            auto const is_o_in_anchors_of_j =
-               anchor_of<SearchDir>(anchors, j.dep_, o.trips_) == &o &&
+               anchor_of_trips(o.trips_) == &o &&
                !is_better<SearchDir>(a->arr_, o.arr_);
 
            auto const is_part_of_restricted_pareto_set =
