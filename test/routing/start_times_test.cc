@@ -10,12 +10,12 @@
 #include "nigiri/rt/rt_timetable.h"
 
 #include "nigiri/rt/frun.h"
-#include "../loader/hrd/hrd_timetable.h"
+#include "../abc_timetable.h"
 
 using namespace nigiri;
 using namespace nigiri::loader;
 using namespace nigiri::routing;
-using namespace nigiri::test_data::hrd_timetable;
+using namespace nigiri::test_data::abc_timetable;
 
 namespace {
 
