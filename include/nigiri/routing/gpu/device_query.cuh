@@ -10,6 +10,7 @@
 
 #include "utl/helpers/algorithm.h"
 
+#include "nigiri/for_each_meta.h"
 #include "nigiri/routing/dijkstra.h"
 #include "nigiri/routing/gpu/device_bitvec.cuh"
 #include "nigiri/routing/gpu/device_buffer.cuh"
@@ -131,8 +132,6 @@ struct device_query {
            bool const with_lb,
            cudaStream_t const stream) {
     auto const n = rtt == nullptr ? tt.n_locations() : rtt->n_locations();
-    auto const dests =
-        collect_destinations(tt, rtt, q.destination_, q.dest_match_mode_);
     is_intermodal_dest_ =
         q.dest_match_mode_ == location_match_mode::kIntermodal;
 
@@ -140,6 +139,8 @@ struct device_query {
       dest_locs_.upload_async(
           std::array{get_special_station(special_station::kEnd)}, stream);
     } else {
+      auto const dests =
+          collect_destinations(tt, rtt, q.destination_, q.dest_match_mode_);
       dest_locs_.upload_async(dests | std::views::transform(&offset::target_),
                               stream);
     }
@@ -160,9 +161,14 @@ struct device_query {
         is_intermodal_dest_ ? n : 0U,
         [&](std::uint16_t* const dist) {
           std::fill_n(dist, n, std::numeric_limits<std::uint16_t>::max());
-          for (auto const& d : dests) {
-            dist[to_idx(d.target_)] =
+          for (auto const& d : q.destination_) {
+            auto const duration =
                 static_cast<std::uint16_t>(d.duration_.count());
+            for_each_meta(tt, rtt, location_match_mode::kIntermodal, d.target_,
+                          [&](location_idx_t const l) {
+                            dist[to_idx(l)] =
+                                std::min(dist[to_idx(l)], duration);
+                          });
           }
         },
         stream);
