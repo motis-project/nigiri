@@ -186,8 +186,9 @@ routing_result bmrap(timetable const& tt,
     return utl::count_if(s_state.results_, [&](journey const& j) {
       return is_better(j.start_time_, start_time) &&
              !outside_restriction<SearchDir>(all_anchors, triple_of(j)) &&
-             (include_too_slow || (j.travel_time() < fastest_direct &&
-                                   j.travel_time() <= q.max_travel_time_));
+             (include_too_slow ||
+              (!dominated_by_direct(j, fastest_direct, Criteria::kNonTransit) &&
+               j.travel_time() <= q.max_travel_time_));
     });
   };
 
@@ -471,7 +472,7 @@ routing_result bmrap(timetable const& tt,
   utl::erase_if(s_state.results_, [&](journey const& j) {
     return !j.is_reconstructed_ || j.error_ ||
            !scanned.contains(j.start_time_) ||
-           j.travel_time() >= fastest_direct ||
+           dominated_by_direct(j, fastest_direct, Criteria::kNonTransit) ||
            j.travel_time() > q.max_travel_time_ ||
            outside_restriction<SearchDir>(all_anchors, triple_of(j));
   });

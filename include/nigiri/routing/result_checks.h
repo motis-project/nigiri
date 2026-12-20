@@ -94,7 +94,8 @@ check_result check_no_early_stop(query_context const&,
 check_result check_ontrip(
     query_context const&,
     result_view,
-    std::function<pareto_set<journey>(query const&)> const& search_range);
+    std::function<pareto_set<journey>(query const&)> const& search_range,
+    mc_crits);
 
 check_result check_backward(
     timetable const&,

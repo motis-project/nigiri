@@ -215,6 +215,9 @@ struct mc_criteria {
     (Dims::of_journey(j, f), ...);
     return bits(f);
   }
+
+  static constexpr bool kNonTransit =
+      (std::is_same_v<Dims, non_transit_dim> || ...);
 };
 
 // ---- the configurations (each one instantiated by both engines) ----
