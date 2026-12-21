@@ -178,12 +178,12 @@ if (NIGIRI_CUDA)
     # Keep device assertions when using host sanitizer. They push per thread
     # register usage past what the launch configuration can satisfy, so cap it
     # here - this build checks correctness, it is not measured.
-    set(nigiri-gpu-compile-options "-O3;-maxrregcount=64")
+    set(nigiri-gpu-compile-options "-maxrregcount=64")
   else()
-    set(nigiri-gpu-compile-options "-O3;-DNDEBUG")
+    set(nigiri-gpu-compile-options "-DNDEBUG")
   endif()
   set_target_properties(nigiri-gpu PROPERTIES
-          COMPILE_OPTIONS "${nigiri-gpu-compile-options}"
+          COMPILE_OPTIONS "${nigiri-gpu-compile-options};-diag-suppress=20208"
           WINDOWS_EXPORT_ALL_SYMBOLS ON
           CUDA_STANDARD 20
           COMPILE_WARNING_AS_ERROR OFF
