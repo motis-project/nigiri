@@ -223,7 +223,9 @@ std::optional<routing::gpu::gpu_timetable> make_gpu_tt(
     slots.clear();
     slots.emplace_back(routing::gpu::make_gpu_rtt(tt, *rtt));
   }
-  return std::optional<routing::gpu::gpu_timetable>{std::in_place, tt};
+  return std::optional<routing::gpu::gpu_timetable>{
+      std::in_place, tt, 0,
+      routing::gpu::gpu_limits{.mc_guide_labels_ = 1U << 16U}};
 }
 #endif
 
@@ -311,16 +313,14 @@ static std::array<range_result, 8U> search_range(timetable const& tt,
           // Compared on values, not legs: racing device inserts may pick
           // other trips of equal value.
           auto const gpu = run_search<routing::gpu::gpu_raptor_state, Criteria>(
-              tt, rtt, q, search_dir, *gpu_tt,
-              routing::gpu::gpu_mcraptor_limits{});
+              tt, rtt, q, search_dir, *gpu_tt, true);
           expect_same(tt, q, search_dir, cpu, gpu, false,
                       fmt::format("mcraptor {}", name),
                       fmt::format("gpu mcraptor {}", name));
           expect_valid(tt, rtt, q, gpu, c, fmt::format("gpu {}", name));
-          auto const gpu_bm = run_search<routing::gpu::gpu_raptor_state,
-                                         Criteria, engine::kBmrap>(
-              tt, rtt, q, search_dir, *gpu_tt,
-              routing::gpu::gpu_mcraptor_limits{.guide_labels_ = 1U << 16U});
+          auto const gpu_bm =
+              run_search<routing::gpu::gpu_raptor_state, Criteria,
+                         engine::kBmrap>(tt, rtt, q, search_dir, *gpu_tt, true);
           expect_same(tt, q, search_dir, bm, gpu_bm, false,
                       fmt::format("bmrap {}", name),
                       fmt::format("gpu bmrap {}", name));

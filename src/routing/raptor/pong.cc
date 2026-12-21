@@ -13,8 +13,6 @@
 #include "utl/timing.h"
 #include "utl/visit.h"
 
-#include "ctx/cancel.h"
-
 #include "nigiri/location_match_mode.h"
 #include "nigiri/logging.h"
 #include "nigiri/routing/direct.h"
@@ -142,7 +140,6 @@ routing_result pong(timetable const& tt,
                      2 * q.min_connection_count_)) &&
          tt.external_interval().contains(start_time) &&
          is_better(start_time, lookahead_end)) {
-    ctx::throw_if_cancelled();
     // ---- 1. PING ----
     trace_pong("START_TIME={}", start_time);
 

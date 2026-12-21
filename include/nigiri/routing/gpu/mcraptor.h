@@ -1,7 +1,6 @@
 #pragma once
 
 #include <memory>
-#include <optional>
 #include <span>
 #include <vector>
 
@@ -19,14 +18,6 @@
 #include "nigiri/types.h"
 
 namespace nigiri::routing::gpu {
-
-struct gpu_mcraptor_limits {
-  std::optional<std::uint32_t> et_tasks_{};
-  std::optional<std::uint32_t> boardings_{};
-  std::optional<std::uint32_t> bag_pool_blocks_{};
-  std::optional<std::uint32_t> breadcrumbs_{};
-  std::optional<std::uint32_t> guide_labels_{};
-};
 
 template <direction SearchDir, typename Criteria>
 struct gpu_mcraptor {

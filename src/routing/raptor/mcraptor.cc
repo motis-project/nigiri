@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <span>
 
+#include "ctx/cancel.h"
+
 #include "utl/verify.h"
 
 #include "nigiri/location_routes.h"
@@ -171,6 +173,8 @@ void mcraptor<SearchDir, Criteria>::execute(
     std::uint8_t const max_transfers,
     std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
     pareto_set<journey>& results) {
+  ctx::throw_if_cancelled();
+
   auto const end_k = max_transfers + 2U;
 
   auto const worst = kFwd ? std::ranges::max(worst_time_at_dest)

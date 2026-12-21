@@ -532,7 +532,6 @@ struct context {
   bool paging_validation_;
 #if defined(NIGIRI_CUDA)
   std::vector<std::unique_ptr<routing::gpu::gpu_timetable>> const& gpu_tts_;
-  routing::gpu::gpu_mcraptor_limits const& mc_limits_;
 #endif
 };
 
@@ -550,9 +549,7 @@ auto with_state(context const& ctx,
                     [&](unsigned const n) { return n * n_devices; }),
         [&] {
           auto const& gtt = *ctx.gpu_tts_[next++ % n_devices];
-          return mc ? std::make_unique<routing::gpu::gpu_raptor_state>(
-                          gtt, ctx.mc_limits_)
-                    : std::make_unique<routing::gpu::gpu_raptor_state>(gtt);
+          return std::make_unique<routing::gpu::gpu_raptor_state>(gtt, mc);
         });
   }
 #endif
@@ -893,7 +890,7 @@ int main(int argc, char* argv[]) {
       std::vector<unsigned>{std::max(std::thread::hardware_concurrency(), 1U)};
   auto gpu_states_v = std::vector<unsigned>{2U};
 #if defined(NIGIRI_CUDA)
-  auto mc_limits = routing::gpu::gpu_mcraptor_limits{};
+  auto limits = routing::gpu::gpu_limits{};
 #endif
 
   bpo::options_description desc("Allowed options");
@@ -927,16 +924,16 @@ int main(int argc, char* argv[]) {
 #if defined(NIGIRI_CUDA)
       ("mc_et_tasks",
        bpo::value<std::uint32_t>()->notifier(
-           [&](std::uint32_t const x) { mc_limits.et_tasks_ = x; }),
+           [&](std::uint32_t const x) { limits.mc_et_tasks_ = x; }),
        "GPU mcraptor state: et task slots per round (default: built in)")  //
       ("mc_bag_pool_blocks",
        bpo::value<std::uint32_t>()->notifier(
-           [&](std::uint32_t const x) { mc_limits.bag_pool_blocks_ = x; }),
+           [&](std::uint32_t const x) { limits.mc_bag_pool_blocks_ = x; }),
        "GPU mcraptor state: bag pool blocks (default: sized from the "
        "timetable)")  //
       ("mc_breadcrumbs",
        bpo::value<std::uint32_t>()->notifier(
-           [&](std::uint32_t const x) { mc_limits.breadcrumbs_ = x; }),
+           [&](std::uint32_t const x) { limits.mc_breadcrumbs_ = x; }),
        "GPU mcraptor state: breadcrumb arena per start time (default: sized "
        "from the timetable)")  //
 #endif
@@ -1186,7 +1183,7 @@ int main(int argc, char* argv[]) {
     CUDA_CHECK(cudaGetDeviceCount(&n_devices));
     for (auto d = 0; d != n_devices; ++d) {
       gpu_tts.emplace_back(
-          std::make_unique<routing::gpu::gpu_timetable>(tt, d));
+          std::make_unique<routing::gpu::gpu_timetable>(tt, d, limits));
       if (rtt.has_value()) {
         rtt->gpu_rtt_.ptrs_.emplace_back(
             routing::gpu::make_gpu_rtt(tt, *rtt, d));
@@ -1212,8 +1209,7 @@ int main(int argc, char* argv[]) {
                            .ontrip_check_ = ontrip_check,
                            .paging_validation_ = paging_validation,
 #if defined(NIGIRI_CUDA)
-                           .gpu_tts_ = gpu_tts,
-                           .mc_limits_ = mc_limits
+                           .gpu_tts_ = gpu_tts
 #endif
   };
   auto summary = check_summary{};

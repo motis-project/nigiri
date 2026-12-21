@@ -7,8 +7,6 @@
 #include "utl/timing.h"
 #include "utl/visit.h"
 
-#include "ctx/cancel.h"
-
 #include "nigiri/get_otel_tracer.h"
 #include "nigiri/logging.h"
 #include "nigiri/routing/direct.h"
@@ -140,7 +138,6 @@ struct search {
     }
 
     while (true) {
-      ctx::throw_if_cancelled();
       trace("start_time={}\n", search_interval_);
 
       search_interval();

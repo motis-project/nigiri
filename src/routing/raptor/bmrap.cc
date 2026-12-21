@@ -17,8 +17,6 @@
 #include "utl/verify.h"
 #include "utl/visit.h"
 
-#include "ctx/cancel.h"
-
 #include "nigiri/routing/get_fastest_direct.h"
 #include "nigiri/routing/gpu/mcraptor.h"
 #include "nigiri/routing/gpu/raptor.h"
@@ -202,8 +200,6 @@ routing_result bmrap(timetable const& tt,
                       2 * static_cast<int>(q.min_connection_count_)))) &&
          tt.external_interval().contains(start_time) &&
          is_better(start_time, lookahead_end)) {
-    ctx::throw_if_cancelled();
-
     // Anchors only go stale once the step passes the earliest anchor departure.
     if (!step_anchors_valid_until.has_value() ||
         is_better(*step_anchors_valid_until, start_time)) {

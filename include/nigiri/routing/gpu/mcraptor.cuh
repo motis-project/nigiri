@@ -13,6 +13,8 @@
 
 #include "thrust/device_vector.h"
 
+#include "ctx/cancel.h"
+
 #include "utl/helpers/algorithm.h"
 #include "utl/verify.h"
 
@@ -192,7 +194,7 @@ gpu_mcraptor<SearchDir, Criteria>::gpu_mcraptor(timetable const& tt,
               "gpu mcraptor: rt search requires the uploaded device rt "
               "timetable (rt_timetable::gpu_rtt_)");
   utl::verify(!state_.impl_->breadcrumbs_.empty(),
-              "gpu mcraptor: state without mc buffers (gpu_mcraptor_limits)");
+              "gpu mcraptor: state without mc buffers");
   auto& s = *state_.impl_;
   s.resize_rt(rtt == nullptr ? 0U : rtt->n_rt_transports());
   reset_arrivals();
@@ -319,6 +321,8 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
     std::uint8_t const max_transfers,
     std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
     pareto_set<journey>& results) {
+  ctx::throw_if_cancelled();
+
   auto& s = *state_.impl_;
   constexpr auto const kFwd = SearchDir == direction::kForward;
   s.et_result_dirty_ = true;  // board_ref_ lives in its et_result_

@@ -22,7 +22,7 @@
 using namespace date;
 using namespace nigiri;
 using namespace std::chrono_literals;
-using routing::gpu::gpu_mcraptor_limits;
+using routing::gpu::gpu_limits;
 
 namespace {
 
@@ -170,15 +170,16 @@ TEST(gpu_mcraptor, route_bag_sizes_match_cpu) {
     auto const cpu = run_cpu(f.tt_, q);
     ASSERT_EQ(f.n_, cpu.size()) << c.what_ << ": every trip of R is pareto";
 
-    auto const gtt = routing::gpu::gpu_timetable{f.tt_};
-    auto state = gpu_state{gtt, {}};
-    EXPECT_EQ(cpu, run(f.tt_, q, state)) << c.what_;
+    auto const expect_same = [&](gpu_limits const& limits, char const* what) {
+      auto const gtt = routing::gpu::gpu_timetable{f.tt_, 0, limits};
+      auto state = gpu_state{gtt, true};
+      EXPECT_EQ(cpu, run(f.tt_, q, state)) << c.what_ << what;
+    };
+    expect_same({}, "");
     // a single et task slot: no other boardable stop has stored boardings
-    auto one_slot = gpu_state{gtt, {.et_tasks_ = 1U}};
-    EXPECT_EQ(cpu, run(f.tt_, q, one_slot)) << c.what_ << ", one task slot";
+    expect_same({.mc_et_tasks_ = 1U}, ", one task slot");
     // room for a single stored boarding: the other stops become lookups
-    auto one_boarding = gpu_state{gtt, {.boardings_ = 1U}};
-    EXPECT_EQ(cpu, run(f.tt_, q, one_boarding)) << c.what_ << ", one boarding";
+    expect_same({.mc_boardings_ = 1U}, ", one boarding");
   }
 }
 
@@ -188,19 +189,19 @@ TEST(gpu_mcraptor, route_bag_sizes_match_cpu) {
 TEST(gpu_mcraptor, capacity_overflows_throw) {
   struct capacity_case {
     std::vector<unsigned> per_stop_;
-    gpu_mcraptor_limits limits_;
+    gpu_limits limits_;
     std::string_view flag_;  // in the message
     unsigned fits_;  // access stops of a search within the capacity
     char const* what_;
   };
   for (auto const& c : std::vector<capacity_case>{
            {{9U},
-            {.bag_pool_blocks_ = 0U},
+            {.mc_bag_pool_blocks_ = 0U},
             "bag=true",
             2U,
             "9 labels at S, 8 inline slots, no pool blocks"},
            {{4U},
-            {.breadcrumbs_ = 8U},
+            {.mc_breadcrumbs_ = 8U},
             "arena=true",
             1U,
             "3 breadcrumbs per journey (2 rides + egress), arena of 8"},
@@ -212,8 +213,8 @@ TEST(gpu_mcraptor, capacity_overflows_throw) {
     auto const f = fixture{c.per_stop_};
     ASSERT_EQ(f.n_, run_cpu(f.tt_, f.query(f.n_)).size()) << c.what_;
 
-    auto const gtt = routing::gpu::gpu_timetable{f.tt_};
-    auto state = gpu_state{gtt, c.limits_};
+    auto const gtt = routing::gpu::gpu_timetable{f.tt_, 0, c.limits_};
+    auto state = gpu_state{gtt, true};
     try {
       run(f.tt_, f.query(f.n_), state);
       ADD_FAILURE() << c.what_ << ": no capacity overflow";
@@ -228,6 +229,15 @@ TEST(gpu_mcraptor, capacity_overflows_throw) {
     ASSERT_EQ(c.fits_, cpu.size()) << c.what_;
     EXPECT_EQ(cpu, run(f.tt_, fits, state)) << c.what_ << ", after overflow";
   }
+}
+
+TEST(gpu_raptor, no_rt_capacity) {
+  auto const f = fixture{{4U}};
+  auto const q = f.query(f.n_);
+  auto const gtt = routing::gpu::gpu_timetable{
+      f.tt_, 0, {.rt_locations_ = 0U, .rt_transports_ = 0U}};
+  auto state = gpu_state{gtt, true};
+  EXPECT_EQ(run_cpu(f.tt_, q), run(f.tt_, q, state));
 }
 
 #endif
