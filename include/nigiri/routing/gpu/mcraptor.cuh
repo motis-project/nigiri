@@ -13,6 +13,8 @@
 
 #include "thrust/device_vector.h"
 
+#include "ctx/cancel.h"
+
 #include "utl/helpers/algorithm.h"
 #include "utl/verify.h"
 
@@ -319,6 +321,8 @@ void gpu_mcraptor<SearchDir, Criteria>::execute(
     std::uint8_t const max_transfers,
     std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
     pareto_set<journey>& results) {
+  ctx::throw_if_cancelled();
+
   auto& s = *state_.impl_;
   constexpr auto const kFwd = SearchDir == direction::kForward;
   s.et_result_dirty_ = true;  // board_ref_ lives in its et_result_

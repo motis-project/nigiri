@@ -13,8 +13,6 @@
 #include "utl/timing.h"
 #include "utl/visit.h"
 
-#include "ctx/cancel.h"
-
 #include "nigiri/location_match_mode.h"
 #include "nigiri/logging.h"
 #include "nigiri/routing/direct.h"
@@ -167,7 +165,6 @@ routing_result pong(timetable const& tt,
     auto ping_results = pareto_set<journey>{};
     ping.execute(start_time, q.max_transfers_, worst_time_at_dest,
                  ping_results);
-    ctx::throw_if_cancelled();
     kFwd ? ++result.search_stats_.n_execute_fwd_
          : ++result.search_stats_.n_execute_bwd_;
     if (ping_results.empty()) {
@@ -196,7 +193,6 @@ routing_result pong(timetable const& tt,
       pong_worst_time_at_dest.fill(ping_j.start_time_);
       po.execute(ping_j.dest_time_, ping_j.transfers_, pong_worst_time_at_dest,
                  s_state.results_);
-      ctx::throw_if_cancelled();
       kFwd ? ++result.search_stats_.n_execute_bwd_
            : ++result.search_stats_.n_execute_fwd_;
 

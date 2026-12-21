@@ -7,6 +7,8 @@
 #include <span>
 #include <vector>
 
+#include "ctx/cancel.h"
+
 #include "nigiri/common/delta_t.h"
 #include "nigiri/location_routes.h"
 #include "nigiri/routing/journey.h"
@@ -234,6 +236,8 @@ struct raptor {
       std::uint8_t const max_transfers,
       std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
       pareto_set<journey>& results) {
+    ctx::throw_if_cancelled();
+
     auto const end_k = max_transfers + 2U + start_round_;
     start_time_ = unix_to_delta(base(), start_time);
 
