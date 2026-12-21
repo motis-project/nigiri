@@ -238,7 +238,7 @@ TEST(transfer_rules, trip_pair_rule_walk_holds_for_its_trip) {
             std::string_view const second_start = {}) {
           auto q = test::exact_query(tt, from, to, times);
           if (!second_start.empty()) {
-            q.start_.push_back({lidx(tt, second_start), 0_minutes, 0U});
+            q.start_.add({lidx(tt, second_start), 0_minutes, 0U});
           }
           auto const res = raptor_search(tt, nullptr, std::move(q), dir);
           EXPECT_EQ(1U, res.size())
@@ -295,8 +295,10 @@ TEST(transfer_rules, direct_trip_pair_rule_walk_holds_for_its_trip) {
                                 std::string_view const hhmm) {
     auto q = test::station_query(tt, from, to, at(hhmm));
     auto first = std::optional<unixtime_t>{};
+    auto const direct_candidates =
+        routing::get_direct_candidates(tt, nullptr, q);
     for (auto&& legs : routing::get_direct_journeys<direction::kForward>(
-             tt, nullptr, q, at(hhmm))) {
+             tt, nullptr, q, direct_candidates, at(hhmm))) {
       if (!first.has_value() || legs.back().arr_time_ < *first) {
         first = legs.back().arr_time_;
       }
@@ -468,8 +470,9 @@ TEST(transfer_rules, leg_alternatives_after_trip_at_virtual_location) {
   }
   ASSERT_NE(j.legs_.size(), fb_leg);
 
+  auto cache = routing::direct_cache{};
   auto const alternatives =
-      routing::get_leg_alternatives(tt, nullptr, q, j, fb_leg, 3U);
+      routing::get_leg_alternatives(tt, nullptr, q, j, fb_leg, 3U, cache);
   auto const offers = [&](std::string_view const dep) {
     return utl::any_of(alternatives, [&](routing::journey const& alt) {
       return utl::any_of(alt.legs_, [&](routing::journey::leg const& l) {
@@ -503,8 +506,10 @@ TEST(transfer_rules, direct_intermodal_reaches_virtual_locations) {
         .start_ = {{lidx(tt, from), 1_minutes, 0U}},
         .destination_ = {{lidx(tt, to), 3_minutes, 0U}}};
     auto journeys = std::vector<std::vector<routing::journey::leg>>{};
+    auto const direct_candidates =
+        routing::get_direct_candidates(tt, nullptr, q);
     for (auto&& legs : routing::get_direct_journeys<direction::kForward>(
-             tt, nullptr, q, at("09:55"))) {
+             tt, nullptr, q, direct_candidates, at("09:55"))) {
       journeys.push_back(std::move(legs));
     }
     return journeys;
@@ -528,8 +533,10 @@ TEST(transfer_rules, direct_intermodal_reaches_virtual_locations) {
   // An exact start at U includes the location FC leaves from.
   auto const exact = test::exact_query(tt, "U", "N", at("10:30"));
   auto n_fc = 0U;
+  auto const direct_candidates =
+      routing::get_direct_candidates(tt, nullptr, exact);
   for (auto&& legs : routing::get_direct_journeys<direction::kForward>(
-           tt, nullptr, exact, at("10:30"))) {
+           tt, nullptr, exact, direct_candidates, at("10:30"))) {
     n_fc += static_cast<unsigned>(
         utl::count_if(legs, [](routing::journey::leg const& l) {
           return test::is_transit(l) && l.dep_time_ == at("10:33");
@@ -680,8 +687,9 @@ TEST(transfer_rules, leg_alternatives_show_rule_transfer_times) {
   auto const& j = *begin(res);
   ASSERT_EQ(5U, j.legs_.size());
   EXPECT_EQ(at("11:12"), j.legs_[2].dep_time_);
+  auto cache = routing::direct_cache{};
   auto const alternatives =
-      routing::get_leg_alternatives(tt, nullptr, q, j, 2U, 3U);
+      routing::get_leg_alternatives(tt, nullptr, q, j, 2U, 3U, cache);
   ASSERT_EQ(1U, alternatives.size());
   auto const& legs = alternatives.front().legs_;
   auto const transit = utl::find_if(legs, test::is_transit);
@@ -748,8 +756,9 @@ TEST(transfer_rules, leg_alternatives_keep_forbidden_transfer) {
   }
   ASSERT_NE(j.legs_.size(), t2_leg);
 
+  auto cache = routing::direct_cache{};
   auto const alternatives =
-      routing::get_leg_alternatives(tt, nullptr, q, j, t2_leg, 3U);
+      routing::get_leg_alternatives(tt, nullptr, q, j, t2_leg, 3U, cache);
   auto const offers = [&](std::string_view const dep) {
     return utl::any_of(alternatives, [&](routing::journey const& alt) {
       return utl::any_of(alt.legs_, [&](routing::journey::leg const& l) {

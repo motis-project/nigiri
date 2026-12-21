@@ -7,7 +7,6 @@
 #include <vector>
 
 #include "utl/get_or_create.h"
-#include "utl/lookup.h"
 
 #include "nigiri/for_each_meta.h"
 #include "nigiri/routing/dijkstra.h"
@@ -30,7 +29,7 @@ duration_t get_fastest_direct(timetable const& tt,
   };
 
   auto pq = std::priority_queue<label, std::vector<label>, std::greater<>>{};
-  for (auto const& s : q.start_) {
+  for (auto const& [_, s] : q.start_) {
     for_each_meta(tt, nullptr, q.start_match_mode_, s.target_,
                   [&](location_idx_t const start) {
                     if (tt.locations_.is_virt(start)) {
@@ -44,17 +43,6 @@ duration_t get_fastest_direct(timetable const& tt,
   for (auto const& [l, d] : dists) {
     if (d < max_dist) {
       pq.push(label{l, d});
-    }
-  }
-
-  auto dest_offsets = hash_map<location_idx_t, label::dist_t>{};
-  for (auto const o : q.destination_) {
-    auto const d = static_cast<label::dist_t>(o.duration().count());
-    if (auto const it = dest_offsets.find(o.target_);
-        it != end(dest_offsets) && it->second > d) {
-      it->second = d;
-    } else {
-      dest_offsets.emplace(o.target(), d);
     }
   }
 
@@ -84,7 +72,7 @@ duration_t get_fastest_direct(timetable const& tt,
         continue;
       }
 
-      if (!dest_offsets.contains(fp.target())) {
+      if (!q.destination_.contains(fp.target())) {
         continue;
       }
 
@@ -95,8 +83,9 @@ duration_t get_fastest_direct(timetable const& tt,
       }
     }
 
-    if (auto const d = utl::lookup(dest_offsets, l.l_)) {
-      auto const new_dist = l.d_ + static_cast<label::dist_t>(*d);
+    if (auto const it = q.destination_.find(l.l_); it != end(q.destination_)) {
+      auto const new_dist =
+          l.d_ + static_cast<label::dist_t>(it->second.duration().count());
       if (new_dist < max_dist && new_dist < end_dist) {
         end_dist = static_cast<label::dist_t>(new_dist);
       }

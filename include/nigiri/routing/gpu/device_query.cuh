@@ -161,7 +161,7 @@ struct device_query {
         is_intermodal_dest_ ? n : 0U,
         [&](std::uint16_t* const dist) {
           std::fill_n(dist, n, std::numeric_limits<std::uint16_t>::max());
-          for (auto const& d : q.destination_) {
+          for (auto const& [_, d] : q.destination_) {
             auto const duration =
                 static_cast<std::uint16_t>(d.duration_.count());
             for_each_meta(tt, rtt, location_match_mode::kIntermodal, d.target_,

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cinttypes>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <variant>
@@ -107,6 +108,38 @@ using start_time_t = std::variant<unixtime_t, interval<unixtime_t>>;
 
 using td_offsets_t = hash_map<location_idx_t, std::vector<routing::td_offset>>;
 
+struct offset_map_t : public hash_map<location_idx_t, offset> {
+  using map_t = hash_map<location_idx_t, offset>;
+  using map_t::map_t;
+
+  offset_map_t() = default;
+  offset_map_t(std::initializer_list<offset> const offsets) {
+    for (auto const& o : offsets) {
+      add(o);
+    }
+  }
+  offset_map_t(std::vector<offset> const& offsets) {
+    reserve(offsets.size());
+    for (auto const& o : offsets) {
+      add(o);
+    }
+  }
+
+  void add(offset const& o) {
+    auto const [it, inserted] = emplace(o.target(), o);
+    if (!inserted && o.duration() < it->second.duration()) {
+      it->second = o;
+    }
+  }
+
+  friend map_t::iterator begin(offset_map_t& m) { return m.begin(); }
+  friend map_t::iterator end(offset_map_t& m) { return m.end(); }
+  friend map_t::const_iterator begin(offset_map_t const& m) {
+    return m.begin();
+  }
+  friend map_t::const_iterator end(offset_map_t const& m) { return m.end(); }
+};
+
 struct query {
   void flip_dir();
   query flip() const;  // a copy for the other direction
@@ -129,7 +162,7 @@ struct query {
       nigiri::routing::location_match_mode::kExact};
   location_match_mode dest_match_mode_{
       nigiri::routing::location_match_mode::kExact};
-  std::vector<offset> start_{}, destination_{};
+  offset_map_t start_{}, destination_{};
   td_offsets_t td_start_{}, td_dest_{};
   duration_t max_start_offset_{kMaxTravelTime};
   std::uint8_t max_transfers_{kMaxTransfers};

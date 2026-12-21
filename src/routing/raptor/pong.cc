@@ -56,8 +56,9 @@ std::optional<std::array<journey::leg, 3U>> get_earliest_alternative(
     unixtime_t const from_arr,
     unixtime_t const to_dep) {
   auto const direct_query = make_alternative_query(tt, rtt, q, from, to);
-  auto cursor =
-      get_direct_journeys<direction::kForward>(tt, rtt, direct_query, from_arr);
+  auto const direct_candidates = get_direct_candidates(tt, rtt, direct_query);
+  auto cursor = get_direct_journeys<direction::kForward>(
+      tt, rtt, direct_query, direct_candidates, from_arr);
   if (!cursor) {
     return std::nullopt;
   }

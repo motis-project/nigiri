@@ -550,8 +550,9 @@ std::vector<unixtime_t> alternative_arrivals(
     }
   }
   auto arrivals = std::vector<unixtime_t>{};
+  auto cache = routing::direct_cache{};
   for (auto const& a :
-       routing::get_leg_alternatives(tt, &rtt, q, j, last_transit, 5U)) {
+       routing::get_leg_alternatives(tt, &rtt, q, j, last_transit, 5U, cache)) {
     arrivals.push_back(a.dest_time_);
   }
   return arrivals;

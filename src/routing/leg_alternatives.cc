@@ -5,6 +5,7 @@
 #include <optional>
 #include <ranges>
 
+#include "utl/get_or_create.h"
 #include "utl/helpers/algorithm.h"
 
 #include "nigiri/for_each_meta.h"
@@ -46,6 +47,7 @@ std::vector<journey> get_leg_alternatives(
     timetable const& tt,
     rt_timetable const* rtt,
     query const& direct_query,
+    direct_candidates const& direct_candidates,
     direction const search_dir,
     unixtime_t const anchor_time,
     std::optional<unixtime_t> const max_arrival,
@@ -80,11 +82,12 @@ std::vector<journey> get_leg_alternatives(
   if (search_dir == direction::kBackward) {
     // EARLIER ARRIVALS: search backward from the anchor time, taking the
     // latest alternatives.
-    for (auto&& j_alt : get_direct_journeys<direction::kBackward>(
-                            tt, rtt, direct_query, anchor_time) |
-                            std::views::transform(optimize) |
-                            std::views::filter(not_original) |
-                            std::views::take(max_alternatives)) {
+    for (auto&& j_alt :
+         get_direct_journeys<direction::kBackward>(
+             tt, rtt, direct_query, direct_candidates, anchor_time) |
+             std::views::transform(optimize) |
+             std::views::filter(not_original) |
+             std::views::take(max_alternatives)) {
       alternatives.push_back(MOVE_IF_NOT_MSVC_DBG(j_alt));
     }
   } else {
@@ -93,12 +96,13 @@ std::vector<journey> get_leg_alternatives(
     auto const fits_arrival = [&](std::vector<journey::leg> const& legs) {
       return !max_arrival.has_value() || legs.back().arr_time_ <= *max_arrival;
     };
-    for (auto&& j_alt : get_direct_journeys<direction::kForward>(
-                            tt, rtt, direct_query, anchor_time) |
-                            std::views::take_while(fits_arrival) |
-                            std::views::transform(optimize) |
-                            std::views::filter(not_original) |
-                            std::views::take(max_alternatives)) {
+    for (auto&& j_alt :
+         get_direct_journeys<direction::kForward>(
+             tt, rtt, direct_query, direct_candidates, anchor_time) |
+             std::views::take_while(fits_arrival) |
+             std::views::transform(optimize) |
+             std::views::filter(not_original) |
+             std::views::take(max_alternatives)) {
       alternatives.push_back(MOVE_IF_NOT_MSVC_DBG(j_alt));
     }
   }
@@ -111,7 +115,8 @@ std::vector<journey> get_leg_alternatives(timetable const& tt,
                                           query const& q,
                                           journey const& j,
                                           std::size_t const leg_idx,
-                                          std::size_t const max_alternatives) {
+                                          std::size_t const max_alternatives,
+                                          direct_cache& cache) {
   // Check if it's a transit leg.
   auto const is_transit = [](journey::leg const& l) {
     return std::holds_alternative<journey::run_enter_exit>(l.uses_);
@@ -140,12 +145,13 @@ std::vector<journey> get_leg_alternatives(timetable const& tt,
   auto const prev = has_prev ? prev_it->get_run() : std::nullopt;
   auto const next = has_next ? next_it->get_run() : std::nullopt;
 
-  auto direct_query = make_alternative_query(
-      tt, rtt, q,
-      has_prev ? search_location(tt, rtt, q.prf_idx_, *prev_it, true)
-               : location_idx_t::invalid(),
-      has_next ? search_location(tt, rtt, q.prf_idx_, *next_it, false)
-               : location_idx_t::invalid());
+  auto const from = has_prev
+                        ? search_location(tt, rtt, q.prf_idx_, *prev_it, true)
+                        : location_idx_t::invalid();
+  auto const to = has_next
+                      ? search_location(tt, rtt, q.prf_idx_, *next_it, false)
+                      : location_idx_t::invalid();
+  auto direct_query = make_alternative_query(tt, rtt, q, from, to);
   if (!has_prev) {
     direct_query.start_match_mode_ = q.start_match_mode_;
     direct_query.start_ = q.start_;
@@ -157,14 +163,18 @@ std::vector<journey> get_leg_alternatives(timetable const& tt,
     direct_query.td_dest_ = q.td_dest_;
   }
 
+  auto const& direct_candidates = utl::get_or_create(
+      cache.candidates_, std::pair{from, to},
+      [&]() { return get_direct_candidates(tt, rtt, direct_query); });
+
   auto const next_dep =
       has_next ? next_it->dep_time_ : j.legs_.back().arr_time_;
   if (!has_prev && has_next) {
     // First transit leg with a successor:
     // search backward from the next leg's departure.
-    return get_leg_alternatives(tt, rtt, direct_query, direction::kBackward,
-                                next_dep, std::nullopt, original_ree, prev,
-                                next, max_alternatives);
+    return get_leg_alternatives(tt, rtt, direct_query, direct_candidates,
+                                direction::kBackward, next_dep, std::nullopt,
+                                original_ree, prev, next, max_alternatives);
   }
 
   // Intermediate / single / last transit leg: search forward from the previous
@@ -172,8 +182,8 @@ std::vector<journey> get_leg_alternatives(timetable const& tt,
   // successor exists.
   auto const prev_arr =
       has_prev ? prev_it->arr_time_ : j.legs_.front().dep_time_;
-  return get_leg_alternatives(tt, rtt, direct_query, direction::kForward,
-                              prev_arr,
+  return get_leg_alternatives(tt, rtt, direct_query, direct_candidates,
+                              direction::kForward, prev_arr,
                               has_next ? std::optional{next_dep} : std::nullopt,
                               original_ree, prev, next, max_alternatives);
 }
