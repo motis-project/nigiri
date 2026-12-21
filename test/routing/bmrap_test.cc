@@ -12,7 +12,10 @@
 
 #include "utl/concat.h"
 #include "utl/helpers/algorithm.h"
+#include "utl/raii.h"
 #include "utl/to_vec.h"
+
+#include "ctx/cancel.h"
 
 #include "nigiri/routing/get_fastest_direct.h"
 #include "nigiri/routing/raptor/bmrap.h"
@@ -796,9 +799,9 @@ TEST(bmrap, guided_realization_survives_ties) {
       // a copy past its capacity runs the guided search unguided (complete,
       // only slower) instead of losing journeys; the mc ping's copy guides
       // the mc pong in both directions
-      auto const gtt = routing::gpu::gpu_timetable{tt};
-      auto small = routing::gpu::gpu_raptor_state{
-          gtt, routing::gpu::gpu_mcraptor_limits{.guide_labels_ = 1U}};
+      auto const gtt =
+          routing::gpu::gpu_timetable{tt, 0, {.mc_guide_labels_ = 1U}};
+      auto small = routing::gpu::gpu_raptor_state{gtt, true};
       auto ss = routing::search_state{};
       auto const& js =
           *routing::bmrap_search<
@@ -1033,4 +1036,49 @@ TEST(bmrap, opposed_window_dominated_from_past_its_end) {
             .journeys_));
     test::raptor_search(tt, nullptr, q, direction::kForward);  // the checks
   }
+}
+
+TEST(bmrap, cancel_at_every_check) {
+  auto const f = fixture{};
+
+  auto const check = [&](auto& state, direction const dir) {
+    auto const run = [&]() {
+      auto ss = routing::search_state{};
+      return tuples(*routing::bmrap_search<routing::non_transit_criteria>(
+                         f.tt_, nullptr, ss, state, f.make_query(dir), dir)
+                         .journeys_);
+    };
+    auto const expected = run();
+    auto const cancelled_at = [&](unsigned const n) {
+      auto n_checks = 0U;
+      auto c = ctx::cancel_conditions{
+          .should_cancel_ = [&]() { return n_checks++ == n; }};
+      ctx::this_cancel_conditions = &c;
+      auto const reset =
+          utl::finally{[]() { ctx::this_cancel_conditions = nullptr; }};
+      try {
+        run();
+        return false;
+      } catch (ctx::cancelled_exception const&) {
+        return true;
+      }
+    };
+
+    auto n = 0U;
+    for (; cancelled_at(n); ++n) {
+      EXPECT_EQ(expected, run()) << "after cancel at check " << n;
+    }
+    EXPECT_LE(5U, n);  // ping, pong, slacked pong, mc ping, mc pong
+  };
+
+  auto cpu = routing::raptor_state{};
+  check(cpu, direction::kForward);
+  check(cpu, direction::kBackward);
+
+#if defined(NIGIRI_CUDA)
+  auto const gtt = routing::gpu::gpu_timetable{f.tt_};
+  auto gpu = routing::gpu::gpu_raptor_state{gtt, true};
+  check(gpu, direction::kForward);
+  check(gpu, direction::kBackward);
+#endif
 }

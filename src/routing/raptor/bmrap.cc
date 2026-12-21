@@ -202,8 +202,6 @@ routing_result bmrap(timetable const& tt,
                       2 * static_cast<int>(q.min_connection_count_)))) &&
          tt.external_interval().contains(start_time) &&
          is_better(start_time, lookahead_end)) {
-    ctx::throw_if_cancelled();
-
     // Anchors only go stale once the step passes the earliest anchor departure.
     if (!step_anchors_valid_until.has_value() ||
         is_better(*step_anchors_valid_until, start_time)) {
@@ -224,6 +222,7 @@ routing_result bmrap(timetable const& tt,
                        .count();
         ping.execute(start_time, q.max_transfers_, all_rounds(worst_at_dest),
                      ping_results);
+        ctx::throw_if_cancelled();
         sw.lap(stats.ping_time_);
 
         auto ping_trips = std::uint8_t{0U};
@@ -255,6 +254,7 @@ routing_result bmrap(timetable const& tt,
             pong.add_starts(starts_bwd(dest_time));
             pong.execute(dest_time, max_transfers, all_rounds(start_time),
                          tight);
+            ctx::throw_if_cancelled();
             for (auto const& j : group) {
               utl::verify(utl::any_of(tight,
                                       [&](journey const& t) {
@@ -305,6 +305,7 @@ routing_result bmrap(timetable const& tt,
           r.execute(run.slacked_arr_,
                     static_cast<std::uint8_t>(run.max_k_ - 1U),
                     all_rounds(start_time), results);
+          ctx::throw_if_cancelled();
         }
         auto const bounds = r.fill_bounds(max_k + 1U, /*slot=*/1U);
         mc_ping.set_bounds(bounds, bounds.max_k_);
@@ -329,6 +330,7 @@ routing_result bmrap(timetable const& tt,
       mc_ping.execute(start_time,
                       static_cast<std::uint8_t>(get_step_anchors_max_k() - 1U),
                       all_rounds(mc_worst + kDir), mc_ping_results);
+      ctx::throw_if_cancelled();
       if (q.is_ontrip()) {
         reconstruct(mc_ping, q, mc_ping_results, "on-trip");
         for (auto& j : mc_ping_results) {
@@ -387,6 +389,7 @@ routing_result bmrap(timetable const& tt,
         mc_pong.set_guide_targets(targets);
         mc_pong.execute(arr, group_transfers, all_rounds(start_time - kDir),
                         step_results);
+        ctx::throw_if_cancelled();
         utl::erase_if(step_results, [&](journey const& j) {
           return j.start_time_ == arr &&
                  utl::none_of(group, [&](journey const& t) {
@@ -417,6 +420,7 @@ routing_result bmrap(timetable const& tt,
             mc_ping.next_start_time();
             mc_ping.add_starts(starts_fwd(d));
             mc_ping.execute(d, max_transfers, all_rounds(arr + kDir), fwd);
+            ctx::throw_if_cancelled();
             mc_ping.set_guide_targets({});
             reconstruct(mc_ping, q, fwd, "realize");
             for (auto& f : fwd) {

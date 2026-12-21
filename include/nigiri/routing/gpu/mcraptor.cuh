@@ -192,7 +192,7 @@ gpu_mcraptor<SearchDir, Criteria>::gpu_mcraptor(timetable const& tt,
               "gpu mcraptor: rt search requires the uploaded device rt "
               "timetable (rt_timetable::gpu_rtt_)");
   utl::verify(!state_.impl_->breadcrumbs_.empty(),
-              "gpu mcraptor: state without mc buffers (gpu_mcraptor_limits)");
+              "gpu mcraptor: state without mc buffers");
   auto& s = *state_.impl_;
   s.resize_rt(rtt == nullptr ? 0U : rtt->n_rt_transports());
   reset_arrivals();

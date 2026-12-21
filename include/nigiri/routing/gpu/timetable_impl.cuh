@@ -74,9 +74,10 @@ struct gpu_timetable::impl {
     return v;
   }
 
-  impl(timetable const& tt, int const device)
+  impl(timetable const& tt, int const device, gpu_limits const& limits)
       : device_{device},
-        n_locations_{tt.n_locations() + kRtLocationCapacity},
+        n_static_locations_{tt.n_locations()},
+        n_locations_{tt.n_locations() + limits.rt_locations_},
         n_routes_{tt.n_routes()},
         transfer_time_{to_device(tt.locations_.transfer_time_)},
         base_{to_device(build_base(tt))},
@@ -104,7 +105,7 @@ struct gpu_timetable::impl {
   device_timetable to_device_timetable() const {
     auto dt = device_timetable{
         .n_locations_ = n_locations_,
-        .n_static_locations_ = n_locations_ - kRtLocationCapacity,
+        .n_static_locations_ = n_static_locations_,
         .n_routes_ = n_routes_,
         .transfer_time_ = transfer_time_,
         .base_ = to_view(base_),
@@ -132,6 +133,7 @@ struct gpu_timetable::impl {
   ~impl() { CUDA_CHECK(cudaSetDevice(device_)); }
 
   int device_;
+  std::uint32_t n_static_locations_;
   std::uint32_t n_locations_;
   std::uint32_t n_routes_;
 
@@ -240,7 +242,7 @@ struct gpu_rt_timetable::impl {
         tt.transport_route_.size(), n_rt_transports_);
 
     auto const pad_to_rt_capacity = [&](bitvec_map<location_idx_t> v) {
-      v.resize(tt.n_locations() + kRtLocationCapacity);
+      v.resize(rtt.n_locations());
       return v.blocks_;
     };
     for (auto p = profile_idx_t{0U}; p != kNProfiles; ++p) {

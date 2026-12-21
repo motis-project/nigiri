@@ -28,8 +28,7 @@ inline constexpr auto kInitialDestLocations = 64U;
 inline constexpr auto kInitialGuideTargets = 64U;
 
 struct gpu_raptor_state::impl {
-  // mc != nullptr: also allocate McRAPTOR buffers
-  impl(gpu_timetable const& gtt, gpu_mcraptor_limits const* mc)
+  impl(gpu_timetable const& gtt, bool const mc)
       : device_{gtt.impl_->device_},
         gtt_{&gtt},
         tt_{gtt.impl_->to_device_timetable()} {
@@ -37,6 +36,7 @@ struct gpu_raptor_state::impl {
 
     auto const n_locations = static_cast<std::size_t>(tt_.n_locations_);
     auto const n_route_stops = tt_.route_of_stop_.data_.size();
+    auto const& limits = gtt.limits_;
 
     cudaStreamCreate(&stream_);
 
@@ -46,12 +46,12 @@ struct gpu_raptor_state::impl {
     auto mc_n_tasks = std::size_t{0U};
     auto mc_arena_cap = std::size_t{0U};
     auto mc_bag_pool_cap = std::size_t{0U};
-    if (mc != nullptr) {
-      mc_n_tasks = std::min<std::size_t>(n_route_stops,
-                                         mc->et_tasks_.value_or(kEtTaskMax));
-      mc_bag_pool_cap = mc->bag_pool_blocks_.value_or(
+    if (mc) {
+      mc_n_tasks = std::min<std::size_t>(
+          n_route_stops, limits.mc_et_tasks_.value_or(kEtTaskMax));
+      mc_bag_pool_cap = limits.mc_bag_pool_blocks_.value_or(
           std::clamp(tt_.n_locations_ / 2U, kBagPoolMin, kBagPoolMax));
-      mc_arena_cap = mc->breadcrumbs_.value_or(
+      mc_arena_cap = limits.mc_breadcrumbs_.value_or(
           std::clamp(tt_.n_locations_ * kArenaSizeLocationFactorHeuristic,
                      kArenaMin, kArenaMax));
       utl::verify(
@@ -85,10 +85,10 @@ struct gpu_raptor_state::impl {
     //   in RAPTOR: round_times | tmp | best
     // in McRAPTOR: bags | bag pool | chain heads | chain links
     auto const mc_round_time_words =
-        mc == nullptr ? 0U
-                      : (n_locations * kBagInlineSize) +
-                            (mc_bag_pool_cap * kBagPoolBlockSize) +
-                            (n_locations + mc_bag_pool_cap + 1U) / 2U;
+        !mc ? 0U
+            : (n_locations * kBagInlineSize) +
+                  (mc_bag_pool_cap * kBagPoolBlockSize) +
+                  (n_locations + mc_bag_pool_cap + 1U) / 2U;
     round_times_.resize(
         std::max(n_locations * (kNRounds + 2U /* rounds, tmp, best */),
                  mc_round_time_words),
@@ -111,15 +111,15 @@ struct gpu_raptor_state::impl {
     station_mark_.resize(n_loc_words);
     prev_station_mark_.resize(n_loc_words);
     route_mark_.resize(n_bitvec_words(tt_.n_routes_));
-    rt_transport_mark_.ensure(n_bitvec_words(kRtTransportCapacity), stream_);
+    rt_transport_mark_.ensure(n_bitvec_words(limits.rt_transports_), stream_);
     any_marked_.resize(1U);
     done_.resize(1U);
     done_pin_.ensure(1U);
     bounds_[0].ensure(n_locations * kNRounds, stream_);
-    if (mc != nullptr) {
+    if (mc) {
       bounds_[1].ensure(n_locations * kNRounds, stream_);
     }
-    auto const n_max_locations = n_locations + kRtLocationCapacity;
+    auto const n_max_locations = n_locations + limits.rt_locations_;
     for (auto& dq : query_) {
       dq.is_dest_.reserve((n_max_locations + 63U) / 64U, stream_);
       dq.dist_to_dest_.reserve(n_max_locations, stream_);
@@ -135,14 +135,14 @@ struct gpu_raptor_state::impl {
     rec_out_.reserve(kInitialDestLocations * kNRounds, stream_);
 
     // ==== McRAPTOR ====
-    if (mc != nullptr) {
+    if (mc) {
       for (auto& dq : query_) {
         dq.lb_.reserve(n_max_locations, stream_);
         dq.lb_host_.reserve(n_max_locations);
       }
-      large_routes_.resize(tt_.n_routes_ + kRtTransportCapacity);
+      large_routes_.resize(tt_.n_routes_ + limits.rt_transports_);
 
-      auto const boardings = mc->boardings_.value_or(kBoardingMax);
+      auto const boardings = limits.mc_boardings_.value_or(kBoardingMax);
       utl::verify(boardings <= (1U << board_ref::kFirstBits),
                   "gpu mcraptor: {} boardings exceed the board ref", boardings);
 
@@ -181,7 +181,7 @@ struct gpu_raptor_state::impl {
       pairwise_.resize(static_cast<std::size_t>(n_sms * sm_threads) /
                        kWarpSize * kPairwiseBufferSize);
 
-      guide_labels_.resize(mc->guide_labels_.value_or(kGuideLabels));
+      guide_labels_.resize(limits.mc_guide_labels_.value_or(kGuideLabels));
       for (auto& g : guide_) {
         g.begin_.resize(n_locations);
         g.n_.resize(n_locations);

@@ -43,9 +43,12 @@
 
 namespace nigiri::routing::gpu {
 
-gpu_timetable::gpu_timetable(timetable const& tt, int const device) {
+gpu_timetable::gpu_timetable(timetable const& tt,
+                             int const device,
+                             gpu_limits const& limits)
+    : limits_{limits} {
   CUDA_CHECK(cudaSetDevice(device));
-  impl_ = std::make_unique<impl>(tt, device);
+  impl_ = std::make_unique<impl>(tt, device, limits);
 }
 
 gpu_timetable::~gpu_timetable() = default;
@@ -66,12 +69,8 @@ std::unique_ptr<void, void (*)(void*)> make_gpu_rtt(timetable const& tt,
           [](void* p) { delete static_cast<gpu_rt_timetable*>(p); }};
 }
 
-gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt)
-    : impl_{std::make_unique<impl>(gtt, nullptr)} {}
-
-gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt,
-                                   gpu_mcraptor_limits const& mc)
-    : impl_{std::make_unique<impl>(gtt, &mc)} {}
+gpu_raptor_state::gpu_raptor_state(gpu_timetable const& gtt, bool const mc)
+    : impl_{std::make_unique<impl>(gtt, mc)} {}
 
 gpu_raptor_state::~gpu_raptor_state() = default;
 

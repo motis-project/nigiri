@@ -2,6 +2,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -24,22 +25,35 @@
 
 namespace nigiri::routing::gpu {
 
-constexpr auto kRtLocationCapacity = 8192U;
-constexpr auto kRtTransportCapacity = 1U << 21U;
+struct gpu_limits {
+  std::uint32_t rt_locations_{8192U};
+  std::uint32_t rt_transports_{1U << 21U};
+  std::optional<std::uint32_t> mc_et_tasks_{};
+  std::optional<std::uint32_t> mc_boardings_{};
+  std::optional<std::uint32_t> mc_bag_pool_blocks_{};
+  std::optional<std::uint32_t> mc_breadcrumbs_{};
+  std::optional<std::uint32_t> mc_guide_labels_{};
+};
 
-inline bool is_gpu_supported(rt_timetable const* rtt) {
-  return rtt == nullptr || (rtt->n_rt_locations() <= kRtLocationCapacity &&
-                            rtt->n_rt_transports() <= kRtTransportCapacity);
+inline bool is_gpu_supported(rt_timetable const* rtt,
+                             gpu_limits const& limits = {}) {
+  return rtt == nullptr || (rtt->n_rt_locations() <= limits.rt_locations_ &&
+                            rtt->n_rt_transports() <= limits.rt_transports_);
 }
 
 inline bool is_gpu_supported(query const& q,
-                             rt_timetable const* rtt = nullptr) {
-  return q.via_stops_.empty() && is_gpu_supported(rtt);
+                             rt_timetable const* rtt = nullptr,
+                             gpu_limits const& limits = {}) {
+  return q.via_stops_.empty() && is_gpu_supported(rtt, limits);
 }
 
 struct gpu_timetable {
-  explicit gpu_timetable(timetable const&, int device = 0);
+  explicit gpu_timetable(timetable const&,
+                         int device = 0,
+                         gpu_limits const& = {});
   ~gpu_timetable();
+
+  gpu_limits limits_;
 
   struct impl;
   std::unique_ptr<impl> impl_;
@@ -59,13 +73,10 @@ std::unique_ptr<void, void (*)(void*)> make_gpu_rtt(timetable const&,
                                                     int device = 0);
 
 struct device_query;
-struct gpu_mcraptor_limits;
 
 struct gpu_raptor_state {
-  explicit gpu_raptor_state(gpu_timetable const&);
-  // GPU McRAPTOR / BM-RAPTOR: also the mc buffers (capacities: mc) and the
-  // second bound slot, allocated here, never later
-  gpu_raptor_state(gpu_timetable const&, gpu_mcraptor_limits const& mc);
+  // mc: also allocate the McRAPTOR / BM-RAPTOR buffers
+  explicit gpu_raptor_state(gpu_timetable const&, bool mc = false);
   ~gpu_raptor_state();
 
   bool has_mc() const;
