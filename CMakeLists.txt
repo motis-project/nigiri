@@ -192,7 +192,7 @@ if (NIGIRI_CUDA)
           INSTALL_RPATH "$ORIGIN/../lib:$ORIGIN/"
   )
   target_include_directories(nigiri-gpu PUBLIC include ${CUDAToolkit_INCLUDE_DIRS})
-  target_link_libraries(nigiri-gpu PRIVATE cista fmt date unordered_dense geo utl)
+  target_link_libraries(nigiri-gpu PRIVATE cista ctx fmt date unordered_dense geo utl)
   target_link_libraries(nigiri-gpu PUBLIC CUDA::cudart)
 
   target_compile_definitions(nigiri-gpu PUBLIC NIGIRI_CUDA)
