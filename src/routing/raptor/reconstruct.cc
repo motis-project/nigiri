@@ -40,8 +40,8 @@ void map_to_bases(timetable const& tt, rt_timetable const* rtt, journey& j) {
 bool is_journey_start(timetable const& tt,
                       query const& q,
                       location_idx_t const l) {
-  return utl::any_of(q.start_, [&](offset const& o) {
-    return matches(tt, nullptr, q.start_match_mode_, o.target(), l);
+  return utl::any_of(q.start_, [&](auto const& e) {
+    return matches(tt, nullptr, q.start_match_mode_, e.first, l);
   });
 }
 
@@ -709,7 +709,7 @@ void reconstruct_journey_with_vias(timetable const& tt,
     if (q.dest_match_mode_ == location_match_mode::kIntermodal &&
         k == j.transfers_ + 1U) {
       trace_reconstruct("  CHECKING INTERMODAL DEST\n");
-      for (auto const& dest_offset : q.destination_) {
+      for (auto const& [_, dest_offset] : q.destination_) {
         auto const ret = find_dest_leg(k, l, dest_offset, false);
         if (ret.has_value()) {
           return std::move(*ret);

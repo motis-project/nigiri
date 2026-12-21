@@ -33,7 +33,7 @@ void dijkstra(timetable const& tt,
     m = std::min(static_cast<label::dist_t>(d.count()), m);
   };
 
-  for (auto const& start : q.destination_) {
+  for (auto const& [_, start] : q.destination_) {
     for_each_meta(
         tt, nullptr, q.dest_match_mode_, start.target_,
         [&](location_idx_t const x) { update_min(x, start.duration()); });

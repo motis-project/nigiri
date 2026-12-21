@@ -41,7 +41,7 @@ namespace nigiri::routing {
 bool mcraptor_supported(query const&, rt_timetable const*);
 
 struct mc_start {
-  std::vector<offset> const* offsets_{nullptr};
+  offset_map_t const* offsets_{nullptr};
   location_match_mode mode_{location_match_mode::kExact};
   td_offsets_t const* td_{nullptr};
 };
@@ -64,8 +64,8 @@ mc_start_label start_label(timetable const& tt,
   if (start.offsets_ != nullptr &&
       start.mode_ != location_match_mode::kIntermodal) {
     auto const b = rt::base(tt, rtt, l);
-    if (utl::any_of(*start.offsets_, [&](offset const& o) {
-          return rt::base(tt, rtt, o.target()) == b;
+    if (utl::any_of(*start.offsets_, [&](auto const& e) {
+          return rt::base(tt, rtt, e.first) == b;
         })) {
       label.walk_ = 0U;
       return label;

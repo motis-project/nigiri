@@ -34,7 +34,7 @@ void run_raptor(raptor<SearchDir, Rt, kVias, search_mode::kOneToAll>&& algo,
   auto results = pareto_set<journey>{};
   algo.next_start_time();
   auto starts = std::vector<start>{};
-  for (auto const& s : q.start_) {
+  for (auto const& [_, s] : q.start_) {
     auto const t = SearchDir == direction::kForward ? start_time + s.duration()
                                                     : start_time - s.duration();
     trace("init: time_at_stop={} at {}\n", t, location_idx_t{s.target()});

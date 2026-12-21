@@ -79,7 +79,8 @@ elseif (NOT MSVC)
         -Wall
         -Wextra
         -Wno-array-bounds
-        -Wno-maybe-uninitialized)
+        -Wno-maybe-uninitialized
+        -Wno-dangling-reference)
 else ()
   set(nigiri-compile-options /bigobj /constexpr:steps10000000)
 endif ()

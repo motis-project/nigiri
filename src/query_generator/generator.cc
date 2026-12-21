@@ -134,7 +134,7 @@ std::optional<start_dest_query> generator::random_query() {
       add_offsets_for_pos(sdq.q_.start_, start_coord.value(), s_.start_mode_);
     } else {
       sdq.start_ = start_loc_idx.value();
-      sdq.q_.start_.emplace_back(start_loc_idx.value(), 0_minutes, 0U);
+      sdq.q_.start_.add({start_loc_idx.value(), 0_minutes, 0U});
     }
 
     // add time to query
@@ -154,7 +154,7 @@ std::optional<start_dest_query> generator::random_query() {
                           s_.dest_mode_);
     } else {
       sdq.dest_ = dest_loc_idx.value();
-      sdq.q_.destination_.emplace_back(dest_loc_idx.value(), 0_minutes, 0U);
+      sdq.q_.destination_.add({dest_loc_idx.value(), 0_minutes, 0U});
     }
 
     if (routing::get_fastest_direct(
@@ -445,7 +445,7 @@ routing::query generator::make_query() const {
 }
 
 void generator::add_offsets_for_pos(
-    std::vector<routing::offset>& o,
+    routing::offset_map_t& o,
     geo::latlng const& pos,
     query_generation::transport_mode const& mode) const {
   for (auto const loc : locations_rtree_.in_radius(pos, mode.range())) {
@@ -455,8 +455,8 @@ void generator::add_offsets_for_pos(
                           tt_.locations_.coordinates_[location_idx_t{loc}]) /
             mode.speed_) +
         1};
-    o.emplace_back(location_idx_t{loc}, duration,
-                   routing::transport_mode_t{.mode_ = mode.mode_});
+    o.add({location_idx_t{loc}, duration,
+           routing::transport_mode_t{.mode_ = mode.mode_}});
   }
 }
 

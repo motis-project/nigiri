@@ -518,8 +518,8 @@ check_result check_backward(
     });
   };
 
-  if (utl::any_of(q.start_, [&](offset const& o) {
-        return rt::base(tt, rtt, o.target()) != o.target();
+  if (utl::any_of(q.start_, [&](auto const& e) {
+        return rt::base(tt, rtt, e.first) != e.first;
       })) {
     return {};
   }

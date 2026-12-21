@@ -85,8 +85,6 @@ query& query::sanitize(timetable const& tt) {
   sanitize_via_stops(tt, *this);
   utl::verify(via_stops_.size() <= kMaxVias,
               "too many via stops: {}, limit: {}", via_stops_.size(), kMaxVias);
-  utl::sort(start_);
-  utl::sort(destination_);
   return *this;
 }
 

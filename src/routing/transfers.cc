@@ -62,7 +62,7 @@ std::optional<journey::leg> get_offset_leg(
     unixtime_t const t,
     location_idx_t const l,
     special_station const special,
-    std::vector<offset> const& offsets,
+    offset_map_t const& offsets,
     td_offsets_t const& td_offsets,
     std::optional<unixtime_t> const least_walk_within) {
   auto const dir =
@@ -92,10 +92,8 @@ std::optional<journey::leg> get_offset_leg(
         !matches(tt, nullptr, location_match_mode::kIntermodal, target, l)) {
       continue;
     }
-    for (auto const& o : offsets) {
-      if (o.target() == target) {
-        update(o, o.duration());
-      }
+    if (auto const it = offsets.find(target); it != end(offsets)) {
+      update(it->second, it->second.duration());
     }
     if (auto const it = td_offsets.find(target); it != end(td_offsets)) {
       auto const option = [&](duration_t const d, td_offset const& x) {

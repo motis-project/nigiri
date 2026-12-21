@@ -90,7 +90,7 @@ std::optional<journey::leg> get_offset_leg(
     unixtime_t,
     location_idx_t,
     special_station,
-    std::vector<offset> const&,
+    offset_map_t const&,
     td_offsets_t const&,
     std::optional<unixtime_t> least_walk_within = std::nullopt);
 

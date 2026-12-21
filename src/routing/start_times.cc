@@ -8,6 +8,7 @@
 #include "utl/get_or_create.h"
 #include "utl/helpers/algorithm.h"
 #include "utl/lookup.h"
+#include "utl/to_vec.h"
 #include "utl/visit.h"
 
 #include "nigiri/for_each_meta.h"
@@ -304,13 +305,13 @@ prepared_starts prepare_starts(direction const search_dir,
     }
   };
 
-  for (auto const& o : q.start_) {
+  for (auto const& [_, o] : q.start_) {
     for_each_meta(
         tt, virt_rtt, q.start_match_mode_, o.target(),
         [&](location_idx_t const l) { update(l, o.duration(), false); });
   }
   if (q.start_match_mode_ != location_match_mode::kIntermodal) {
-    for (auto const& o : q.start_) {
+    for (auto const& [_, o] : q.start_) {
       for_each_meta(
           tt, virt_rtt, q.start_match_mode_, o.target(),
           [&](location_idx_t const l) {
@@ -437,30 +438,26 @@ void expand_td_offsets(timetable const& tt, rt_timetable const* rtt, query& q) {
 
 std::vector<offset> collect_destinations(timetable const& tt,
                                          rt_timetable const* rtt,
-                                         std::vector<offset> const& dest,
+                                         offset_map_t const& dest,
                                          location_match_mode const match_mode) {
   auto const intermodal = match_mode == location_match_mode::kIntermodal;
-  auto dests = std::vector<offset>{};
-  for (auto const& d : dest) {
+  auto shortest = offset_map_t{};
+  for (auto const& [_, d] : dest) {
     trace_start("DEST METAS OF {}\n", loc{tt, d.target_});
     for_each_meta(tt, intermodal ? rtt : nullptr, match_mode, d.target_,
                   [&](location_idx_t const l) {
                     if (intermodal || !tt.locations_.is_virt(l)) {
-                      dests.emplace_back(l, d.duration_, d.mode());
+                      shortest.add({l, d.duration_, d.mode()});
                     }
                     trace_start("  DEST META: {}, duration={}\n", loc{tt, l},
                                 d.duration_);
                   });
   }
 
+  auto dests = utl::to_vec(shortest, [](auto const& e) { return e.second; });
   utl::sort(dests, [](offset const& a, offset const& b) {
-    return std::tie(a.target_, a.duration_) < std::tie(b.target_, b.duration_);
+    return a.target_ < b.target_;
   });
-  dests.erase(std::unique(begin(dests), end(dests),
-                          [](offset const& a, offset const& b) {
-                            return a.target_ == b.target_;
-                          }),
-              end(dests));
   return dests;
 }
 
