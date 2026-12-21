@@ -49,7 +49,7 @@
 [pugixml]
   url=git@github.com:motis-project/pugixml.git
   branch=master
-  commit=bb45e30c5bf21b3599eb5b4b7fa20547043c3e24
+  commit=5ab3e33587a7c40d2ed1da4e450c284a531693a6
 [sol2]
   url=git@github.com:motis-project/sol2.git
   branch=master
