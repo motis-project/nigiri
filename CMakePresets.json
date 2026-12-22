@@ -142,6 +142,33 @@
       "environment": {
         "NVCC_CCBIN": "g++-14"
       }
+    },
+    {
+      "name": "cuda-sanitizer",
+      "displayName": "Linux CUDA Host C++-only ASan + UBSan",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/cuda-san",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "NIGIRI_CUDA": "ON",
+        "CMAKE_CUDA_ARCHITECTURES": "native",
+        "CMAKE_C_COMPILER": "gcc-14",
+        "CMAKE_CXX_COMPILER": "g++-14",
+        "CMAKE_CUDA_COMPILER": "/usr/local/cuda/bin/nvcc",
+        "CMAKE_CUDA_HOST_COMPILER": "g++-14",
+        "CTX_ASAN": "ON",
+        "CMAKE_C_FLAGS": "-fsanitize=address -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer",
+        "CMAKE_CUDA_FLAGS": "-Xcompiler=-fsanitize=address -Xcompiler=-fsanitize=undefined -Xcompiler=-fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O1 -g",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O1 -g",
+        "CMAKE_CUDA_FLAGS_RELWITHDEBINFO": "-O2 -g"
+      },
+      "environment": {
+        "NVCC_CCBIN": "g++-14",
+        "ASAN_OPTIONS": "protect_shadow_gap=0"
+      }
     }
   ],
   "buildPresets": [
@@ -180,6 +207,10 @@
     {
       "name": "cuda",
       "configurePreset": "cuda"
+    },
+    {
+      "name": "cuda-sanitizer",
+      "configurePreset": "cuda-sanitizer"
     }
   ]
 }
