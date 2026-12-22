@@ -189,11 +189,20 @@ struct fare_profile {
 };
 
 struct fare_option {
+  struct ticket {
+    std::uint32_t transfer_;
+    std::uint32_t leg_;
+    std::optional<std::uint32_t> rule_;
+    std::uint32_t product_;
+  };
+
   struct traveler {
     fare_profile profile_;
     std::optional<cost_t> total_;
-    std::vector<std::vector<fares::fare_product>> products_;
+    std::vector<ticket> tickets_;
   };
+
+  fares::fare_product const& get_product(timetable const&, ticket const&) const;
 
   std::vector<traveler> travelers_;
   std::vector<fare_transfer> transfers_;

@@ -635,15 +635,23 @@ bool is_applicable(fares const& f,
   return rider_ok && media_ok;
 }
 
-std::optional<fares::fare_product> cheapest(fares const& f,
-                                            auto&& products,
-                                            fare_profile const& pr) {
-  auto min = std::optional<fares::fare_product>{};
-  for (auto const p : products) {
-    for (auto const& x : f.fare_products_[p]) {
-      if (is_applicable(f, x, pr) && (!min || x.amount_ < min->amount_)) {
-        min = x;
-      }
+struct purchase {
+  fare_option::ticket ticket_;
+  fares::fare_product const* product_;
+};
+
+std::optional<purchase> cheapest(fares const& f,
+                                 fare_product_idx_t const p,
+                                 fare_profile const& pr,
+                                 fare_option::ticket t) {
+  auto min = std::optional<purchase>{};
+  auto const products = f.fare_products_[p];
+  for (auto i = 0U; i != products.size(); ++i) {
+    auto const& x = products[i];
+    if (is_applicable(f, x, pr) &&
+        (!min || x.amount_ < min->product_->amount_)) {
+      t.product_ = i;
+      min = purchase{t, &x};
     }
   }
   return min;
@@ -656,33 +664,46 @@ void for_each_fare_transfer_product(fares const& f,
                                     fare_profile const& pr,
                                     auto&& buy_fn) {
   using fare_transfer_type = fares::fare_transfer_rule::fare_transfer_type;
-  auto const buy_leg = [&](fare_leg const& l) {
+  auto const buy_leg = [&](std::uint32_t const leg) {
+    auto const& l = t.legs_[leg];
     auto const products =
         l.rule_ | sv::transform([](auto&& r) { return r.fare_product_; });
     if (!l.rule_.empty() &&
         !contains(products, fare_product_idx_t::invalid())) {
-      buy_fn(cheapest(f, products, pr));
+      auto min = std::optional<purchase>{};
+      for (auto r = 0U; r != l.rule_.size(); ++r) {
+        auto const x = cheapest(
+            f, l.rule_[r].fare_product_, pr,
+            {.transfer_ = 0U, .leg_ = leg, .rule_ = r, .product_ = 0U});
+        if (x.has_value() &&
+            (!min || x->product_->amount_ < min->product_->amount_)) {
+          min = x;
+        }
+      }
+      buy_fn(min);
     }
   };
 
   if (!t.rule_.has_value()) {
-    buy_leg(t.legs_.front());
+    buy_leg(0U);
     return;
   }
 
   auto const& r = *t.rule_;
   if (r.fare_product_ != fare_product_idx_t::invalid()) {
-    for (auto i = std::size_t{1U}; i != t.legs_.size(); ++i) {
-      buy_fn(cheapest(f, std::array{r.fare_product_}, pr));
+    for (auto i = 1U; i != t.legs_.size(); ++i) {
+      buy_fn(cheapest(
+          f, r.fare_product_, pr,
+          {.transfer_ = 0U, .leg_ = i, .rule_ = std::nullopt, .product_ = 0U}));
     }
   }
 
   switch (r.fare_transfer_type_) {
     case fare_transfer_type::kAB: break;
-    case fare_transfer_type::kAPlusAB: buy_leg(t.legs_.front()); break;
+    case fare_transfer_type::kAPlusAB: buy_leg(0U); break;
     case fare_transfer_type::kAPlusABPlusB:
-      for (auto const& l : t.legs_) {
-        buy_leg(l);
+      for (auto i = 0U; i != t.legs_.size(); ++i) {
+        buy_leg(i);
       }
       break;
   }
@@ -693,14 +714,14 @@ std::optional<cost_t> price_of(fares const& f,
                                fare_profile const& pr) {
   auto sum = cost_t{0};
   auto missing = false;
-  for_each_fare_transfer_product(
-      f, t, pr, [&](std::optional<fares::fare_product> const& x) {
-        if (x.has_value()) {
-          sum += x->amount_;
-        } else {
-          missing = true;
-        }
-      });
+  for_each_fare_transfer_product(f, t, pr,
+                                 [&](std::optional<purchase> const& x) {
+                                   if (x.has_value()) {
+                                     sum += x->product_->amount_;
+                                   } else {
+                                     missing = true;
+                                   }
+                                 });
   return t.rule_.has_value() && missing ? std::nullopt : std::optional{sum};
 }
 
@@ -825,23 +846,33 @@ fare_option::traveler buy(fares const& f,
                           fare_profile const& pr,
                           cost_t const total) {
   auto traveler = fare_option::traveler{pr, std::nullopt, {}};
-  for (auto const c : cover) {
-    auto& bought = traveler.products_.emplace_back();
-    for_each_fare_transfer_product(
-        f, cands.entries_[c], pr,
-        [&](std::optional<fares::fare_product> const& x) {
-          if (x.has_value()) {
-            bought.push_back(*x);
-          }
-        });
+  auto bought = std::vector<fares::fare_product const*>{};
+  for (auto i = 0U; i != cover.size(); ++i) {
+    for_each_fare_transfer_product(f, cands.entries_[cover[i]], pr,
+                                   [&](std::optional<purchase> const& x) {
+                                     if (x.has_value()) {
+                                       traveler.tickets_.push_back(x->ticket_);
+                                       traveler.tickets_.back().transfer_ = i;
+                                       bought.push_back(x->product_);
+                                     }
+                                   });
   }
-  auto const bought = traveler.products_ | sv::join;
   if (std::ranges::adjacent_find(bought, std::ranges::not_equal_to{},
-                                 &fares::fare_product::currency_code_) ==
-      bought.end()) {
+                                 [](fares::fare_product const* p) {
+                                   return p->currency_code_;
+                                 }) == bought.end()) {
     traveler.total_ = total;
   }
   return traveler;
+}
+
+fares::fare_product const& fare_option::get_product(timetable const& tt,
+                                                    ticket const& t) const {
+  auto const& transfer = transfers_[t.transfer_];
+  auto const& leg = transfer.legs_[t.leg_];
+  auto const p = t.rule_.has_value() ? leg.rule_[*t.rule_].fare_product_
+                                     : transfer.rule_->fare_product_;
+  return tt.fares_[leg.src_].fare_products_[p][t.product_];
 }
 
 // Computes for each fare profile (ridership category + fare media type) the
