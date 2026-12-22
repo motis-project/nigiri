@@ -28,8 +28,9 @@ struct import_context {
   //
   // -> filled by loaders during import
   // -> finalize: converts to compressed stop times
-  vector_map<route_idx_t, interval<std::uint32_t>> route_stop_time_ranges_;
-  vector<delta> route_stop_times_;
+  vector_map<route_idx_t, interval<std::uint64_t>> route_stop_time_ranges_;
+  cista::basic_vector<delta, cista::raw::ptr, false, std::uint64_t>
+      route_stop_times_;
 
   paged_vecvec<trip_idx_t, transport_range_t> trip_transport_ranges_;
 

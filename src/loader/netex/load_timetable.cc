@@ -1257,11 +1257,14 @@ bool applicable(dir const& d) {
 
 struct intermediate {
   void steal(intermediate& o) {
+    // Duplicates (e.g. "" defaults) stay owned by the source,
+    // objects parsed from its document may still point to them.
     auto const merge = [](auto& target, auto& source) {
       for (auto& [k, v] : source) {
-        target.emplace(k, std::move(v));
+        if (!target.contains(k)) {
+          target.emplace(k, std::move(v));
+        }
       }
-      source = {};
     };
 
     merge(notices_, o.notices_);
@@ -1401,7 +1404,7 @@ void load_timetable(loader_config const& config,
     if (!is_xml_file(f)) {
       continue;
     }
-    if (config.base_paths_.contains(f.filename()) ||
+    if (config.base_paths_.contains(f.filename().generic_string()) ||
         (f.generic_string().contains("SCHWEIZ") &&
          f.generic_string().contains("_1_1_"))) {
       base_files.push_back(f);
