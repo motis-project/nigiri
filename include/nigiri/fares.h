@@ -56,9 +56,6 @@ struct fares {
   };
 
   struct fare_leg_rule {
-    auto match_members() const;
-    friend bool operator==(fare_leg_rule const&, fare_leg_rule const&);
-
     friend std::ostream& operator<<(std::ostream&, fare_leg_rule const&);
 
     std::int32_t rule_priority_{0};
