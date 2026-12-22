@@ -1,5 +1,7 @@
 #include "nigiri/loader/gtfs/fares.h"
 
+#include <cmath>
+
 #include "utl/get_or_create.h"
 #include "utl/helpers/algorithm.h"
 #include "utl/lookup.h"
@@ -91,7 +93,7 @@ hash_map<std::string, fare_product_idx_t> parse_products(
     utl::csv_col<utl::cstr, UTL_NAME("fare_product_id")> fare_product_id_;
     utl::csv_col<utl::cstr, UTL_NAME("fare_product_name")> fare_product_name_;
     utl::csv_col<utl::cstr, UTL_NAME("fare_media_id")> fare_media_id_;
-    utl::csv_col<float, UTL_NAME("amount")> amount_;
+    utl::csv_col<double, UTL_NAME("amount")> amount_;
     utl::csv_col<utl::cstr, UTL_NAME("currency")> currency_;
     utl::csv_col<std::optional<utl::cstr>, UTL_NAME("rider_category_id")>
         rider_category_id_;
@@ -111,7 +113,7 @@ hash_map<std::string, fare_product_idx_t> parse_products(
             });
 
         f.fare_products_[product_idx].push_back(fares::fare_product{
-            .amount_ = *r.amount_,
+            .amount_ = static_cast<cost_t>(std::llround(*r.amount_ * 1000.0)),
             .name_ = tt.strings_.store(r.fare_product_name_->view()),
             .media_ = utl::lookup(media, r.fare_media_id_->view())
                           .value_or(fare_media_idx_t::invalid()),

@@ -6,6 +6,10 @@
 
 namespace nigiri {
 
+// ============
+// FARE STORAGE
+// ------------
+
 using fare_media_idx_t = cista::strong<std::uint32_t, struct _fare_media_idx>;
 using fare_product_idx_t =
     cista::strong<std::uint32_t, struct _fare_product_idx>;
@@ -19,6 +23,10 @@ using timeframe_group_idx_t =
     cista::strong<std::uint32_t, struct _timeframe_group_idx_t>;
 using leg_group_idx_t = cista::strong<std::uint32_t, struct _leg_group_idx_t>;
 using area_set_idx_t = cista::strong<std::uint32_t, struct _area_set_idx_t>;
+
+// Cost in thousandths of the currency unit:
+// exact for all currencies (ISO 4217 minor units <= 3)
+using cost_t = std::int64_t;
 
 struct area {
   string_idx_t id_;
@@ -40,7 +48,7 @@ struct fares {
   };
 
   struct fare_product {
-    float amount_;
+    cost_t amount_;
     string_idx_t name_;
     fare_media_idx_t media_;
     string_idx_t currency_code_;
@@ -170,11 +178,32 @@ struct fare_leg {
 struct fare_transfer {
   std::optional<fares::fare_transfer_rule> rule_;
   std::vector<fare_leg> legs_;
-  bool main_{false};  // part of the cheapest cover for the default traveler
 };
 
-std::vector<fare_transfer> get_fares(timetable const&,
-                                     rt_timetable const*,
-                                     routing::journey const&);
+// ================
+// FARE COMPUTATION
+// ----------------
+
+struct fare_profile {
+  bool operator==(fare_profile const&) const = default;
+
+  rider_category_idx_t rider_category_{rider_category_idx_t::invalid()};
+  fare_media_idx_t media_{fare_media_idx_t::invalid()};
+};
+
+struct fare_option {
+  struct traveler {
+    fare_profile profile_;
+    std::optional<cost_t> total_;
+    std::vector<std::vector<fares::fare_product>> products_;
+  };
+
+  std::vector<traveler> travelers_;
+  std::vector<fare_transfer> transfers_;
+};
+
+std::vector<fare_option> get_fare_options(timetable const&,
+                                          rt_timetable const*,
+                                          routing::journey const&);
 
 }  // namespace nigiri
