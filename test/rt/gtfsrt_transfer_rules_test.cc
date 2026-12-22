@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdint>
 #include <algorithm>
+#include <limits>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -24,6 +25,7 @@
 #include "nigiri/routing/leg_alternatives.h"
 #include "nigiri/routing/one_to_all.h"
 #include "nigiri/routing/query.h"
+#include "nigiri/routing/search.h"
 #include "nigiri/rt/create_rt_timetable.h"
 #include "nigiri/rt/frun.h"
 #include "nigiri/rt/gtfsrt_update.h"
@@ -177,7 +179,6 @@ std::vector<unixtime_t> direct_arrivals(
     std::string_view const to) {
   auto q = station_query(tt, od.first, od.second, at(from));
   q.slow_direct_ = true;
-  q.use_start_footpaths_ = true;
   auto res = pareto_set<routing::journey>{};
   routing::enrich_with_slow_direct<direction::kForward>(
       tt, &rtt, q, interval{at(from), at(to)}, res);
@@ -212,6 +213,9 @@ struct rt_case {
   unixtime_t (*after_)() = nullptr;
   std::optional<std::uint32_t> n_rt_transports_{};
   std::optional<std::uint32_t> n_rt_locations_{};
+  // Also with merged duplicates. Not for a rule at a stop the trip only
+  // reaches by a track change: merging does not copy it (copy_rules).
+  bool with_duplicates_{true};
 };
 
 std::ostream& operator<<(std::ostream& out, rt_case const& c) {
@@ -220,29 +224,52 @@ std::ostream& operator<<(std::ostream& out, rt_case const& c) {
 
 class gtfsrt_rules : public testing::TestWithParam<rt_case> {};
 
+// The network with duplicates Fd, Gd, Hd of F, G, H (same route and times,
+// also the next day), merged: F, G, H - the trips the rules and updates name -
+// are dropped, their rules are copied to the duplicates.
+timetable load_network_with_duplicates(std::string_view const rules) {
+  auto const feed = loader::mem_dir::read(test::network(
+      rules,
+      {.trips_ = {
+           {"Fd", "RF", {{"A", "10:00"}, {"S1", "10:30"}}, {}, 0U, 2U},
+           {"Gd", "RG", {{"S2", "10:40"}, {"B", "11:00"}}, {}, 0U, 2U},
+           {"Hd", "RH", {{"S1", "10:31"}, {"C", "11:00"}}, {}, 0U, 2U}}}));
+  return loader::load(
+      std::vector<loader::dir_source>{{feed, {}}}, {kDay, kDay + date::days{2}},
+      {.merge_dupes_intra_src_ = true,
+       .max_footpath_length_ = std::numeric_limits<std::uint16_t>::max()});
+}
+
 TEST_P(gtfsrt_rules, arrival) {
   auto const& c = GetParam();
-  auto const tt = load_network(c.rules_);
-  auto rtt = rt::create_rt_timetable(tt, kDay);
-  if (c.before_ != nullptr) {
-    EXPECT_EQ(c.before_(), arrival(tt, &rtt, c.od_));
-  }
-  update(tt, rtt, c.updates_);
-  for (auto const& u : c.updates_) {
-    for (auto const& stu : u.stus_) {
-      if (stu.assigned_.has_value()) {
-        EXPECT_EQ(*stu.assigned_,
-                  stop_id_at(tt, rtt, u.trip_id_,
-                             static_cast<stop_idx_t>(stu.seq_ - 1U)));
+  for (auto const duplicates : {false, true}) {
+    if (duplicates && !c.with_duplicates_) {
+      continue;
+    }
+    SCOPED_TRACE(duplicates ? "with merged duplicates" : "");
+    auto const tt = duplicates ? load_network_with_duplicates(c.rules_)
+                               : load_network(c.rules_);
+    auto rtt = rt::create_rt_timetable(tt, kDay);
+    if (c.before_ != nullptr) {
+      EXPECT_EQ(c.before_(), arrival(tt, &rtt, c.od_));
+    }
+    update(tt, rtt, c.updates_);
+    for (auto const& u : c.updates_) {
+      for (auto const& stu : u.stus_) {
+        if (stu.assigned_.has_value()) {
+          EXPECT_EQ(*stu.assigned_,
+                    stop_id_at(tt, rtt, u.trip_id_,
+                               static_cast<stop_idx_t>(stu.seq_ - 1U)));
+        }
       }
     }
-  }
-  EXPECT_EQ(c.after_(), arrival(tt, &rtt, c.od_));
-  if (c.n_rt_transports_.has_value()) {
-    EXPECT_EQ(*c.n_rt_transports_, rtt.n_rt_transports());
-  }
-  if (c.n_rt_locations_.has_value()) {
-    EXPECT_EQ(*c.n_rt_locations_, rtt.n_rt_locations());
+    EXPECT_EQ(c.after_(), arrival(tt, &rtt, c.od_));
+    if (c.n_rt_transports_.has_value()) {
+      EXPECT_EQ(*c.n_rt_transports_, rtt.n_rt_transports());
+    }
+    if (c.n_rt_locations_.has_value()) {
+      EXPECT_EQ(*c.n_rt_locations_, rtt.n_rt_locations());
+    }
   }
 }
 
@@ -523,8 +550,9 @@ std::vector<unixtime_t> alternative_arrivals(
     }
   }
   auto arrivals = std::vector<unixtime_t>{};
+  auto cache = routing::direct_cache{};
   for (auto const& a :
-       routing::get_leg_alternatives(tt, &rtt, q, j, last_transit, 5U)) {
+       routing::get_leg_alternatives(tt, &rtt, q, j, last_transit, 5U, cache)) {
     arrivals.push_back(a.dest_time_);
   }
   return arrivals;
@@ -711,8 +739,14 @@ INSTANTIATE_TEST_SUITE_P(
         // Entering a slow platform (trip-qualified: no virtual location at S3):
         // the rule only becomes binding through the track change.
         rt_case{"track_change_makes_trip_platform_rule_binding",
-                "S3,S2,2,120,,,,\nS3,S2,2,900,,,F,", move_f("S3"), kAtoB,
-                g_from_f, gl_from_f},
+                "S3,S2,2,120,,,,\nS3,S2,2,900,,,F,",
+                move_f("S3"),
+                kAtoB,
+                g_from_f,
+                gl_from_f,
+                {},
+                {},
+                false},
         // Entering a slow platform (route-qualified: F0 already stops at a
         // virtual location of S3).
         rt_case{"track_change_makes_route_platform_rule_binding",
@@ -722,8 +756,14 @@ INSTANTIATE_TEST_SUITE_P(
         // all, and G and GL both leave from S2. What is left is the next
         // feeder, P, two hours later.
         rt_case{"track_change_makes_forbidden_platform_rule_binding",
-                "S3,S2,2,120,,,,\nS3,S2,3,,,,F,", move_f("S3"), kAtoB, g_from_f,
-                [] { return at("13:20"); }},
+                "S3,S2,2,120,,,,\nS3,S2,3,,,,F,",
+                move_f("S3"),
+                kAtoB,
+                g_from_f,
+                [] { return at("13:20"); },
+                {},
+                {},
+                false},
         // ... also for a route pair whose departing side has no location of
         // its own in the schedule: G has to move, too. (P -> Q is banned, so
         // F -> Q is the only way to 13:20.)
@@ -1167,7 +1207,6 @@ TEST(gtfsrt_transfer_rules, start_offset_of_real_time_location_honours_rule) {
 
   auto q = station_query(tt, "Z", "B", at("10:32"));
   q.start_match_mode_ = routing::location_match_mode::kExact;
-  q.use_start_footpaths_ = true;
   auto const res = raptor_search(tt, &rtt, std::move(q), direction::kForward);
   ASSERT_EQ(1U, res.size());
   EXPECT_EQ(gl_from_f(), begin(res)->dest_time_);
@@ -1189,7 +1228,6 @@ TEST(gtfsrt_transfer_rules, start_walk_to_real_time_virtual_location) {
   ASSERT_EQ(1U, rtt.n_rt_locations()) << "precondition";
 
   auto q = test::exact_query(tt, "S1", "Z", interval{at("10:00"), at("10:15")});
-  q.use_start_footpaths_ = true;
   auto const res = raptor_search(tt, &rtt, std::move(q), direction::kForward);
   ASSERT_EQ(1U, res.size());
   auto const& j = *begin(res);
@@ -1225,7 +1263,6 @@ TEST(gtfsrt_transfer_rules, start_walk_to_real_time_virtual_location_of_via) {
 
   auto q = station_query(tt, "Z", "B", interval{at("10:00"), at("10:35")});
   q.start_match_mode_ = routing::location_match_mode::kExact;
-  q.use_start_footpaths_ = true;
   q.via_stops_ = {{lidx(tt, "S4"), 10_minutes}};
   auto const res = raptor_search(tt, &rtt, std::move(q), direction::kForward);
   ASSERT_EQ(1U, res.size());
@@ -1364,6 +1401,68 @@ TEST(gtfsrt_transfer_rules, banned_departure_keeps_walks_from_neighbours) {
   EXPECT_EQ(at("10:45"), arrival(tt, &rtt, std::pair{"A2", "B"}, "09:00"));
 }
 
+pareto_set<routing::journey> walk_journeys(timetable const& tt,
+                                           rt_timetable const& rtt,
+                                           char const* from,
+                                           char const* to,
+                                           std::string_view const hhmm) {
+  test::raptor_search(
+      tt, &rtt,
+      station_query(tt, from, to, interval{at(hhmm), at(hhmm) + 10_minutes}));
+  return test::raptor_search(tt, &rtt, station_query(tt, from, to, at(hhmm)),
+                             direction::kForward, true, {.non_transit_ = true});
+}
+
+// F has 15 min to change at S3 (other arrivals 6 min) and moves there: it
+// stands on a real-time virtual location of S3, 15 min of footpath away from
+// Y2. That footpath is a change within S3, no walk.
+//   Y1 (RY): S3 10:40 -> C 11:10   10 min after F: too short
+//   Y2 (RY): S3 10:50 -> C 11:20
+TEST(gtfsrt_transfer_rules, change_at_real_time_location_is_no_walk) {
+  auto const tt = load_network(
+      "S3,S3,2,360,,,,\nS3,S3,2,900,,,F,",
+      {.trips_ = {{"Y1", "RY", {{"S3", "10:40"}, {"C", "11:10"}}},
+                  {"Y2", "RY", {{"S3", "10:50"}, {"C", "11:20"}}}}});
+  auto rtt = rt::create_rt_timetable(tt, kDay);
+  update(tt, rtt, {{"F", {{.seq_ = 2U, .stop_id_ = "S1", .assigned_ = "S3"}}}});
+  ASSERT_LT(0U, rtt.n_rt_locations());
+  EXPECT_EQ(at("11:20"), arrival(tt, &rtt, kAtoC));
+  auto const js = walk_journeys(tt, rtt, "A", "C", "10:00");
+  ASSERT_EQ(1U, js.size());
+  EXPECT_EQ(at("11:20"), begin(js)->arrival_time());
+  EXPECT_EQ(0U, begin(js)->non_transit_minutes_);
+}
+
+// Y moves onto S4, where no arrival may change to it: all changes at S4 are
+// banned, or the changes to RY (Y then stands on a real-time virtual location
+// of its own). X1 is at S4 first, only the walk-in from X2 at S3 boards Y:
+// X1 must not change to Y (no walk: it would dominate) nor drop the walk-in.
+//   X1 (RX1): O 10:00 -> S4 10:30
+//   X2 (RX2): O 10:05 -> S3 10:31
+//   Y  (RY):  S3 10:40 -> E 11:00
+TEST(gtfsrt_transfer_rules, track_change_onto_banned_platform_keeps_walk_ins) {
+  for (auto const& [rules, n_rt_locations] :
+       {std::pair{"S4,S4,3,,,,,", 0U}, std::pair{"S4,S4,3,,,RY,,", 1U}}) {
+    auto const tt = load_network(
+        rules, {.stops_ = {{"O", 50.0, 5.8}, {"E", 50.0, 9.0}},
+                .trips_ = {{"X1", "RX1", {{"O", "10:00"}, {"S4", "10:30"}}},
+                           {"X2", "RX2", {{"O", "10:05"}, {"S3", "10:31"}}},
+                           {"Y", "RY", {{"S3", "10:40"}, {"E", "11:00"}}}}});
+    auto rtt = rt::create_rt_timetable(tt, kDay);
+    update(tt, rtt,
+           {{"Y", {{.seq_ = 1U, .stop_id_ = "S3", .assigned_ = "S4"}}}});
+    ASSERT_EQ("S4", stop_id_at(tt, rtt, "Y", 0U)) << rules;
+    ASSERT_EQ(n_rt_locations, rtt.n_rt_locations()) << rules;
+    EXPECT_EQ(at("11:00"), arrival(tt, &rtt, std::pair{"O", "E"})) << rules;
+    auto const js = walk_journeys(tt, rtt, "O", "E", "10:00");
+    ASSERT_EQ(1U, js.size()) << rules;
+    auto const& legs = begin(js)->legs_;
+    auto const first = utl::find_if(legs, test::is_transit);
+    ASSERT_NE(end(legs), first) << rules;
+    EXPECT_EQ(at("10:05"), first->dep_time_) << rules;
+  }
+}
+
 // The arrival at `to` of a search that starts where trip_id stops at `stop`
 // (its location, virtual or not), departing at hhmm.
 std::optional<unixtime_t> arrival(timetable const& tt,
@@ -1377,7 +1476,6 @@ std::optional<unixtime_t> arrival(timetable const& tt,
       .start_ = {{resolve(tt, rtt, trip_id)[stop].get_stop().location_idx(),
                   0_minutes, 0U}},
       .destination_ = {{lidx(tt, to), 0_minutes, 0U}}};
-  q.use_start_footpaths_ = true;
   return arrival(raptor_search(tt, &rtt, std::move(q), direction::kForward));
 }
 

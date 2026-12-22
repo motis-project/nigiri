@@ -62,6 +62,11 @@ int main(int ac, char** av) {
        bpo::value(&finalize_opt.merge_dupes_inter_src_)
            ->default_value(finalize_opt.merge_dupes_inter_src_),
        "merge duplicates between different sources")  //
+      ("merge_identical",
+       bpo::value(&finalize_opt.merge_identical_)
+           ->default_value(finalize_opt.merge_identical_),
+       "merge transports with the same times on different days (output: the "
+       "first trip's id on all days)")  //
       ("adjust_footpaths",
        bpo::value(&c.adjust_footpaths_)->default_value(c.adjust_footpaths_),
        "adjust footpath lengths")  //

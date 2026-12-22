@@ -70,7 +70,8 @@ if ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang")
         -Wno-nrvo
         -Wno-thread-safety-negative
         -Wno-unused-template
-        -Wno-unused-private-field)
+        -Wno-unused-private-field
+        -Wno-disabled-macro-expansion)
 elseif ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "AppleClang")
   set(nigiri-compile-options -Wall -Wextra)
 elseif (NOT MSVC)
@@ -78,7 +79,8 @@ elseif (NOT MSVC)
         -Wall
         -Wextra
         -Wno-array-bounds
-        -Wno-maybe-uninitialized)
+        -Wno-maybe-uninitialized
+        -Wno-dangling-reference)
 else ()
   set(nigiri-compile-options /bigobj /constexpr:steps10000000)
 endif ()
@@ -92,6 +94,7 @@ target_link_libraries(
   nigiri
   PUBLIC
   cista
+  ctx
   geo
   utl
   fmt
@@ -110,6 +113,7 @@ target_link_libraries(
   PRIVATE
   boost-iostreams
   zlibstatic
+  icui18n
 )
 target_compile_features(nigiri PUBLIC cxx_std_23)
 target_compile_options(nigiri PRIVATE ${nigiri-compile-options})
@@ -124,7 +128,7 @@ target_compile_features(nigiri-import PUBLIC cxx_std_23)
 # --- BENCHMARK ---
 file(GLOB_RECURSE nigiri-benchmark-files exe/benchmark.cc)
 add_executable(nigiri-benchmark ${nigiri-benchmark-files})
-target_link_libraries(nigiri-benchmark PRIVATE nigiri boost-program_options ianatzdb-res)
+target_link_libraries(nigiri-benchmark PRIVATE nigiri boost-program_options ianatzdb-res yaml-cpp)
 target_compile_features(nigiri-benchmark PUBLIC cxx_std_23)
 
 # --- QA ---
@@ -143,7 +147,7 @@ configure_file(
 file(GLOB_RECURSE nigiri-test-files test/*.cc)
 add_executable(nigiri-test ${nigiri-test-files})
 target_include_directories(nigiri-test PRIVATE include)
-target_link_libraries(nigiri-test nigiri gmock ianatzdb-res nigiri-generated)
+target_link_libraries(nigiri-test nigiri gmock ianatzdb-res nigiri-generated icuuc)
 target_compile_features(nigiri-test PUBLIC cxx_std_23)
 target_compile_options(nigiri-test PRIVATE ${nigiri-compile-options})
 
@@ -160,7 +164,11 @@ if (NIGIRI_CUDA)
   if (MSVC)
     set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -lineinfo")
   else()
-    set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} --expt-relaxed-constexpr -lineinfo")
+    set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -isystem=${CMAKE_CURRENT_SOURCE_DIR}/cmake/cuda-glibc-compat --expt-relaxed-constexpr -lineinfo")
+  endif()
+
+  if (NOT DEFINED CMAKE_CUDA_ARCHITECTURES AND NOT DEFINED ENV{CUDAARCHS})
+    message(FATAL_ERROR "NIGIRI_CUDA: set CMAKE_CUDA_ARCHITECTURES (e.g. native)")
   endif()
   enable_language(CUDA)
 
@@ -171,12 +179,12 @@ if (NIGIRI_CUDA)
     # Keep device assertions when using host sanitizer. They push per thread
     # register usage past what the launch configuration can satisfy, so cap it
     # here - this build checks correctness, it is not measured.
-    set(nigiri-gpu-compile-options "-O3;-maxrregcount=64")
+    set(nigiri-gpu-compile-options "-maxrregcount=64")
   else()
-    set(nigiri-gpu-compile-options "-O3;-DNDEBUG")
+    set(nigiri-gpu-compile-options "-DNDEBUG")
   endif()
   set_target_properties(nigiri-gpu PROPERTIES
-          COMPILE_OPTIONS "${nigiri-gpu-compile-options}"
+          COMPILE_OPTIONS "${nigiri-gpu-compile-options};-diag-suppress=20208"
           WINDOWS_EXPORT_ALL_SYMBOLS ON
           CUDA_STANDARD 20
           COMPILE_WARNING_AS_ERROR OFF
@@ -185,7 +193,7 @@ if (NIGIRI_CUDA)
           INSTALL_RPATH "$ORIGIN/../lib:$ORIGIN/"
   )
   target_include_directories(nigiri-gpu PUBLIC include ${CUDAToolkit_INCLUDE_DIRS})
-  target_link_libraries(nigiri-gpu PRIVATE cista fmt date unordered_dense geo utl)
+  target_link_libraries(nigiri-gpu PRIVATE cista ctx fmt date unordered_dense geo utl)
   target_link_libraries(nigiri-gpu PUBLIC CUDA::cudart)
 
   target_compile_definitions(nigiri-gpu PUBLIC NIGIRI_CUDA)

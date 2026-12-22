@@ -84,7 +84,7 @@ void load_timetable(loader_config const& config,
       tt.register_source_file((d.path() / kStopTimesFile).generic_string());
   auto timezones = tz_map{};
   auto const feed_info = read_feed_info(load(kFeedInfoFile).data());
-  auto i18n = read_translations(tt, feed_info.feed_lang_,
+  auto i18n = read_translations(tt, ctx.transliterator_, feed_info.feed_lang_,
                                 load(kTranslationsFile).data());
   auto [agencies, agency_ticketing] =
       read_agencies(src, tt, i18n, timezones, load(kAgencyFile).data(),
@@ -125,7 +125,8 @@ void load_timetable(loader_config const& config,
                   i18n, load(kStopTimesFile).data(), shapes_data != nullptr,
                   stops_accessible);
   load_fares(tt, ctx, d, service, routes, stops);
-  load_ticketing(tt, ctx, d, agency_ticketing, stops, routes, trip_data, src);
+  load_ticketing(tt, ctx, d, agencies, agency_ticketing, stops, routes,
+                 trip_data, src);
   utl::verify(tt.fares_.size() == to_idx(src) + 1U, "fares: size={} src={}",
               tt.fares_.size(), src);
 

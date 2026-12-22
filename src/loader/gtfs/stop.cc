@@ -212,7 +212,9 @@ std::pair<stops_map_t, location_accessible_map_t> read_stops(
   }
 
   auto accessible = location_accessible_map_t{};
-  for (auto const& [id, s] : stops) {
+  for (auto const* entry :
+       in_morton_order(stops, [](auto const& x) { return x.second->coord_; })) {
+    auto const& [id, s] = *entry;
     auto loc = location{
         tt,
         src,

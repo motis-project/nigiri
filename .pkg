@@ -5,11 +5,15 @@
 [cista]
   url=git@github.com:felixguendling/cista.git
   branch=master
-  commit=354b50591d72bac31e2eb22e9d70d600514424bf
+  commit=ba113bd7332123e9d91a65c285dc3d8293ad9a57
+[ctx]
+  url=git@github.com:motis-project/ctx.git
+  branch=master
+  commit=bdb7b5db7c08a45c5dff079d1bf4eac58c13cc73
 [date]
   url=git@github.com:motis-project/date.git
   branch=master
-  commit=ce88cc33b5551f66655614eeebb7c5b7189025fb
+  commit=27f0901418510a852a5bcb1d9c72a485698d0c19
 [fmt]
   url=git@github.com:motis-project/fmt.git
   branch=master
@@ -45,7 +49,7 @@
 [pugixml]
   url=git@github.com:motis-project/pugixml.git
   branch=master
-  commit=bb45e30c5bf21b3599eb5b4b7fa20547043c3e24
+  commit=5ab3e33587a7c40d2ed1da4e450c284a531693a6
 [sol2]
   url=git@github.com:motis-project/sol2.git
   branch=master
@@ -62,3 +66,11 @@
   url=git@github.com:motis-project/wyhash.git
   branch=master
   commit=1e012b57fc2227a9e583a57e2eacb3da99816d99
+[yaml-cpp]
+  url=git@github.com:triptix-tech/yaml-cpp.git
+  branch=master
+  commit=39f737443b05e4135e697cb91c2b7b18095acd53
+[icu]
+  url=git@github.com:motis-project/icu.git
+  branch=main
+  commit=b3a7a8683b5d94376cbd5afe98d79b36e11f5911

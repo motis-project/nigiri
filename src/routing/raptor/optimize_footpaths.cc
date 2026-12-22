@@ -1,11 +1,13 @@
 #include "nigiri/routing/raptor/reconstruct.h"
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 
 #include "utl/helpers/algorithm.h"
 #include "utl/overloaded.h"
 
+#include "nigiri/common/it_range.h"
 #include "nigiri/for_each_meta.h"
 #include "nigiri/routing/journey.h"
 #include "nigiri/routing/search_location.h"
@@ -16,6 +18,23 @@
 #include "nigiri/types.h"
 
 namespace nigiri::routing {
+
+template <typename Fn>
+void for_each_exact_offset(timetable const& tt,
+                           offset_map_t const& offsets,
+                           location_idx_t const l,
+                           Fn&& fn) {
+  if (auto const it = offsets.find(l); it != end(offsets)) {
+    fn(it->second);
+  }
+  if (to_idx(l) < tt.locations_.types_.size() &&
+      tt.locations_.types_[l] == location_type::kVirt) {
+    if (auto const it = offsets.find(tt.locations_.parents_[l]);
+        it != end(offsets)) {
+      fn(it->second);
+    }
+  }
+}
 
 trip_idx_t trip_at(rt::run_stop const& stp, event_type const ev_type) {
   return stp.fr_->is_scheduled() ? stp.get_trip_idx(ev_type)
@@ -50,34 +69,33 @@ void optimize_initial_departure(timetable const& tt,
     if (!stp.in_allowed()) {
       continue;
     }
-    for (auto const& o : offsets) {
-      if (offset_dur_best <= o.duration() ||
-          !matches(tt, nullptr, location_match_mode::kExact, o.target(),
-                   stp.get_location_idx())) {
-        continue;
-      }
+    for_each_exact_offset(tt, offsets, stp.get_location_idx(),
+                          [&](offset const& o) {
+                            if (offset_dur_best <= o.duration()) {
+                              return;
+                            }
 
-      auto const dep = stp.time(event_type::kDep);
-      auto const o_start = dep - o.duration();
-      if (offset_leg.dep_time_ <= o_start) {
-        offset_leg.to_ = stp.get_location_idx();
-        offset_leg.dep_time_ = o_start;
-        offset_leg.arr_time_ = dep;
-        offset_leg.uses_ = o;
-        transport_leg.from_ = stp.get_location_idx();
-        transport_leg.dep_time_ = dep;
-        ree.stop_range_.from_ = stp.stop_idx_;
-        offset_dur_best = o.duration();
-      }
-    }
+                            auto const dep = stp.time(event_type::kDep);
+                            auto const o_start = dep - o.duration();
+                            if (offset_leg.dep_time_ <= o_start) {
+                              offset_leg.to_ = stp.get_location_idx();
+                              offset_leg.dep_time_ = o_start;
+                              offset_leg.arr_time_ = dep;
+                              offset_leg.uses_ = o;
+                              transport_leg.from_ = stp.get_location_idx();
+                              transport_leg.dep_time_ = dep;
+                              ree.stop_range_.from_ = stp.stop_idx_;
+                              offset_dur_best = o.duration();
+                            }
+                          });
   }
 }
 
 location_idx_t exact_location(location_match_mode const mode,
-                              std::vector<offset> const& offsets,
+                              offset_map_t const& offsets,
                               location_idx_t const l) {
   return mode == location_match_mode::kExact && offsets.size() == 1U
-             ? offsets.front().target()
+             ? begin(offsets)->second.target()
              : l;
 }
 
@@ -184,25 +202,24 @@ void optimize_last_arrival(timetable const& tt,
     if (!stp.out_allowed()) {
       continue;
     }
-    for (auto const& o : *offsets) {
-      if (offset_dur_best <= o.duration() ||
-          !matches(tt, nullptr, location_match_mode::kExact, o.target(),
-                   stp.get_location_idx())) {
-        continue;
-      }
-      auto const arr = stp.time(event_type::kArr);
-      auto const o_end = arr + o.duration();
-      if (o_end <= offset_leg.arr_time_) {
-        offset_leg.from_ = stp.get_location_idx();
-        offset_leg.dep_time_ = arr;
-        offset_leg.arr_time_ = o_end;
-        offset_leg.uses_ = o;
-        transport_leg.to_ = stp.get_location_idx();
-        transport_leg.arr_time_ = arr;
-        ree.stop_range_.to_ = stp.stop_idx_ + 1U;
-        offset_dur_best = o.duration();
-      }
-    }
+    for_each_exact_offset(tt, *offsets, stp.get_location_idx(),
+                          [&](offset const& o) {
+                            if (offset_dur_best <= o.duration()) {
+                              return;
+                            }
+                            auto const arr = stp.time(event_type::kArr);
+                            auto const o_end = arr + o.duration();
+                            if (o_end <= offset_leg.arr_time_) {
+                              offset_leg.from_ = stp.get_location_idx();
+                              offset_leg.dep_time_ = arr;
+                              offset_leg.arr_time_ = o_end;
+                              offset_leg.uses_ = o;
+                              transport_leg.to_ = stp.get_location_idx();
+                              transport_leg.arr_time_ = arr;
+                              ree.stop_range_.to_ = stp.stop_idx_ + 1U;
+                              offset_dur_best = o.duration();
+                            }
+                          });
   }
 }
 
@@ -426,22 +443,14 @@ void optimize_transfers(timetable const& tt,
       continue;
     }
 
-    auto penalty_best = get_penalty(
-        tt,
-        adjusted_transfer_time(q.transfer_time_settings_,
-                               get<footpath>(leg_footpath.uses_).duration()),
-        leg_to.dep_time_ - leg_footpath.arr_time_, leg_from.to_, leg_to.from_,
-        trip_at(rt::frun{tt, rtt, ree_from.r_}[static_cast<stop_idx_t>(
-                    ree_from.stop_range_.to_ - 1U)],
-                event_type::kArr),
-        trip_at(rt::frun{tt, rtt, ree_to.r_}[ree_to.stop_range_.from_],
-                event_type::kDep));
+    auto penalty_best = std::numeric_limits<double>::max();
+    auto min_enter = stop_idx_t{0U};
     for (auto stp_from : fr_from) {
       if (!stp_from.out_allowed()) {
         continue;
       }
       auto const from_trip = trip_at(stp_from, event_type::kArr);
-      for (auto stp_to : fr_to) {
+      for (auto stp_to : it_range{fr_to.rbegin(), fr_to.rend()}) {
         if (!stp_to.in_allowed()) {
           continue;
         }
@@ -461,6 +470,13 @@ void optimize_transfers(timetable const& tt,
         auto const arr_fp = arr + fp_dur;
         if (arr_fp > dep) {
           continue;
+        }
+        if (stp_to.stop_idx_ < min_enter) {
+          break;
+        }
+        if (matches(tt, nullptr, location_match_mode::kEquivalent,
+                    stp_from.get_location_idx(), stp_to.get_location_idx())) {
+          min_enter = static_cast<stop_idx_t>(stp_to.stop_idx_ + 1U);
         }
         auto const to_trip = trip_at(stp_to, event_type::kDep);
         auto const penalty =
@@ -497,7 +513,13 @@ void optimize_footpaths(timetable const& tt,
   optimize_initial_start_footpath(tt, rtt, q, j);
   optimize_last_arrival(tt, rtt, q, j);
   optimize_final_egress_footpath(tt, rtt, q, j);
-  optimize_transfers(tt, rtt, q, j);
+  for (auto i = 0U; i != j.transfers_ + 1U; ++i) {
+    auto const before = j.legs_;
+    optimize_transfers(tt, rtt, q, j);
+    if (j.legs_ == before) {
+      break;
+    }
+  }
 }
 
 }  // namespace nigiri::routing

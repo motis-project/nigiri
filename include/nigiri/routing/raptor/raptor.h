@@ -2,20 +2,27 @@
 
 #include <cassert>
 #include <cstdlib>
+#include <algorithm>
 #include <limits>
 #include <span>
 #include <vector>
+
+#include "ctx/cancel.h"
 
 #include "nigiri/common/delta_t.h"
 #include "nigiri/location_routes.h"
 #include "nigiri/routing/journey.h"
 #include "nigiri/routing/limits.h"
 #include "nigiri/routing/pareto_set.h"
+#include "nigiri/routing/query.h"
+#include "nigiri/routing/raptor/bmrap_slack.h"
+#include "nigiri/routing/raptor/bounds_view.h"
 #include "nigiri/routing/raptor/debug.h"
 #include "nigiri/routing/raptor/raptor_state.h"
 #include "nigiri/routing/raptor/raptor_stats.h"
 #include "nigiri/routing/raptor/reconstruct.h"
 #include "nigiri/routing/search_location.h"
+#include "nigiri/routing/start_times.h"
 #include "nigiri/routing/transfer_time_settings.h"
 #include "nigiri/routing/transfers.h"
 #include "nigiri/rt/rt_timetable.h"
@@ -29,8 +36,8 @@ enum class search_mode { kOneToOne, kOneToAll };
 
 template <direction SearchDir,
           bool Rt,
-          via_offset_t Vias,
-          search_mode SearchMode>
+          via_offset_t Vias = 0U,
+          search_mode SearchMode = search_mode::kOneToOne>
 struct raptor {
   using algo_state_t = raptor_state;
   using algo_stats_t = raptor_stats;
@@ -40,7 +47,7 @@ struct raptor {
     delta const* offsets_{nullptr};
   };
 
-  static constexpr bool kUseLowerBounds = true;
+  static constexpr bool kUseLowerBounds = SearchMode == search_mode::kOneToOne;
 
   u8_minutes get_transfer_time(location_idx_t const l) const {
     return routing::get_transfer_time(tt_, Rt ? rtt_ : nullptr, l);
@@ -68,24 +75,11 @@ struct raptor {
   }
   static auto dir(auto a) { return (kFwd ? 1 : -1) * a; }
 
-  raptor(
-      timetable const& tt,
-      rt_timetable const* rtt,
-      raptor_state& state,
-      bitvec const& is_dest,
-      std::array<bitvec, kMaxVias> const& is_via,
-      std::vector<std::uint16_t> const& dist_to_dest,
-      hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_dest,
-      std::vector<std::uint16_t> const& lb,
-      std::vector<via_stop> const& via_stops,
-      day_idx_t const base,
-      clasz_mask_t const allowed_claszes,
-      bool const require_bike_transport,
-      bool const require_car_transport,
-      bool const is_wheelchair,
-      bool const no_compulsory_reservation,
-      transfer_time_settings const& tts,
-      profile_idx_t const prf_idx)
+  raptor(timetable const& tt,
+         rt_timetable const* rtt,
+         raptor_state& state,
+         query const& q,
+         bool const with_lb = true)
       : tt_{tt},
         rtt_{rtt},
         n_days_{tt_.internal_interval_days().size().count()},
@@ -96,21 +90,15 @@ struct raptor {
         tmp_{state_.get_tmp<Vias>()},
         best_{state_.get_best<Vias>()},
         round_times_{state.get_round_times<Vias>()},
-        is_dest_{is_dest},
-        is_via_{is_via},
-        dist_to_end_{dist_to_dest},
-        td_dist_to_end_{td_dist_to_dest},
-        lb_{lb},
-        via_stops_{via_stops},
-        base_{base},
-        bounds_{std::as_const(state_).template get_bounds<Vias>()},
-        prf_idx_{prf_idx},
-        allowed_claszes_{allowed_claszes},
-        require_bike_transport_{require_bike_transport},
-        require_car_transport_{require_car_transport},
-        no_compulsory_reservation_{no_compulsory_reservation},
-        is_wheelchair_{is_wheelchair},
-        transfer_time_settings_{tts} {
+        dest_{q.destination_.empty() && q.td_dest_.empty()
+                  ? state_.no_dest_
+                  : state_.dest_[kFwd ? 0U : 1U]},
+        base_{base_day(tt, q)},
+        prf_idx_{q.prf_idx_},
+        allowed_claszes_{q.allowed_claszes_},
+        required_filters_{required_filters(q)},
+        transfer_time_settings_{q.transfer_time_settings_} {
+    dest_.set(tt, rtt, q, SearchDir, with_lb && kUseLowerBounds);
     assert(Vias == via_stops_.size());
 
     if constexpr (SearchMode == search_mode::kOneToAll) {
@@ -134,12 +122,18 @@ struct raptor {
 
   algo_stats_t get_stats() const { return stats_; }
 
-  void fill_bounds(std::size_t const n_rows) {
+  // The round times as bounds for a search in the other direction (pong,
+  // bmrap): row i = at most i trips, in the state's `slot`.
+  bounds_view fill_bounds(std::size_t const n_rows, unsigned const slot = 0U) {
     auto& s = state_;
     auto const n = static_cast<std::size_t>(s.n_locations_);
 
     auto const src = std::as_const(s).template get_round_times<Vias>();
-    auto dst = s.template get_bounds<Vias>();
+    auto* const data = s.bounds_storage_[slot].data();
+    auto dst = flat_matrix_view<std::array<delta_t, Vias + 1>>{
+        {reinterpret_cast<std::array<delta_t, Vias + 1>*>(data), n * kNRounds},
+        kNRounds,
+        n};
 
     // Copy k=0 verbatim (rest is folded from here).
     for (auto x = std::size_t{0U}; x != n; ++x) {
@@ -169,26 +163,46 @@ struct raptor {
       }
     }
 
-    if constexpr (Rt) {
-      if (has_profile_td_footpaths(prf_idx_)) {
-        // td_footpaths have no upper bound -> disable pruning
-        constexpr auto const kPassAll =
-            kFwd ? std::numeric_limits<delta_t>::min()
-                 : std::numeric_limits<delta_t>::max();
-        auto const& td_stops = (kFwd ? rtt_->has_td_footpaths_out_
-                                     : rtt_->has_td_footpaths_in_)[prf_idx_];
-        td_stops.for_each_set_bit([&](location_idx_t const x) {
-          for (auto k = std::size_t{0U}; k != n_rows; ++k) {
-            for (auto v = std::size_t{0U}; v != Vias + 1U; ++v) {
-              dst[k][to_idx(x)][v] = kPassAll;
-            }
+    // Adjust for transfer time.
+    // e.g. FWD train arrival at 10:00 -> +5 min transfer = round time 10:05
+    //      BWD train departure at 10:05 -> -5 min transfer = round time 10:00
+    //      -> without adjustment, 10:00 < 10:05 gets rejected
+    //      -> FWD has to write round time 10:05 - 5min transfer = 10:00
+    //        (footpath arrivals have weaker pruning)
+    constexpr auto const kPassAll = kFwd ? std::numeric_limits<delta_t>::min()
+                                         : std::numeric_limits<delta_t>::max();
+    for (auto x = std::size_t{0U}; x != n; ++x) {
+      auto const l = location_idx_t{x};
+      auto const transfer_time = get_transfer_time(l);
+      auto const off =
+          dir(adjusted_transfer_time(transfer_time_settings_,
+                                     static_cast<int>(transfer_time.count())) +
+              via_stays(l));
+      for (auto k = std::size_t{0U}; k != n_rows; ++k) {
+        for (auto& b : dst[k][x]) {
+          if (transfer_time == kNoTransferAllowed) {
+            b = kPassAll;
+          } else if (b != kInvalid) {
+            b = clamp(b - off);
           }
-        });
+        }
       }
     }
+
+    return {.data_ = data,
+            .n_locations_ = static_cast<std::uint32_t>(n),
+            .max_k_ = static_cast<std::uint8_t>(n_rows - 1U)};
   }
 
-  void set_bounds(unsigned const last_round) { bounds_last_k_ = last_round; }
+  void produce_bounds() { produce_bounds_ = true; }
+
+  void set_start_round(unsigned const k) { start_round_ = k; /* staggered */ }
+
+  void prune_with_slack() { prune_with_slack_ = true; }
+
+  void set_bounds(bounds_view const& b, unsigned const last_k) {
+    bounds_ = b.shifted<Vias>(last_k);
+  }
 
   void reset_arrivals() {
     utl::fill(time_at_dest_, kInvalid);
@@ -209,18 +223,12 @@ struct raptor {
     }
   }
 
-  void add_start(location_idx_t const l,
-                 unixtime_t const t,
-                 via_offset_t const v = 0U) {
-    trace_upd(
-        "adding start [fwd={}] {}: {}, v={} [current: best={}, round={} => "
-        "best={}]\n",
-        kFwd, loc{tt_, l}, t, v, to_unix(best_[to_idx(l)][v]),
-        to_unix(round_times_[0U][to_idx(l)][v]),
-        get_best(t, to_unix(best_[to_idx(l)][v])));
-    round_times_[0U][to_idx(l)][v] =
-        get_best(to_delta(t), round_times_[0U][to_idx(l)][v]);
-    state_.station_mark_.set(to_idx(l), true);
+  void add_starts(std::span<start const> const starts) {
+    for (auto const& s : starts) {
+      auto& t = round_times_[start_round_][to_idx(s.stop_)][s.v_];
+      t = get_best(to_delta(s.time_at_stop_), t);
+      state_.station_mark_.set(to_idx(s.stop_), true);
+    }
   }
 
   void execute(
@@ -228,7 +236,10 @@ struct raptor {
       std::uint8_t const max_transfers,
       std::array<unixtime_t, kMaxTransfers + 2U> const& worst_time_at_dest,
       pareto_set<journey>& results) {
-    auto const end_k = std::min(max_transfers, kMaxTransfers) + 2U;
+    ctx::throw_if_cancelled();
+
+    auto const end_k = max_transfers + 2U + start_round_;
+    start_time_ = unix_to_delta(base(), start_time);
 
     for (auto k = 0U; k != time_at_dest_.size(); ++k) {
       time_at_dest_[k] =
@@ -240,7 +251,7 @@ struct raptor {
     if constexpr (SearchMode == search_mode::kOneToAll) {
       update_one_to_all_arrivals(0U);
     }
-    for (auto k = 1U; k != end_k; ++k) {
+    for (auto k = start_round_ + 1U; k != end_k; ++k) {
       for (auto i = 0U; i != n_locations_; ++i) {
         for (auto v = 0U; v != Vias + 1; ++v) {
           best_[i][v] = get_best(round_times_[k][i][v], best_[i][v]);
@@ -275,123 +286,25 @@ struct raptor {
       std::swap(state_.prev_station_mark_, state_.station_mark_);
       utl::fill(state_.station_mark_.blocks_, 0U);
 
-      bool const clasz_filter = allowed_claszes_ != all_clasz_allowed();
-      uint8_t const filters =
-          static_cast<uint8_t>(clasz_filter << 4) |
-          static_cast<uint8_t>(require_bike_transport_ << 3) |
-          static_cast<uint8_t>(require_car_transport_ << 2) |
-          static_cast<uint8_t>(is_wheelchair_ << 1) |
-          static_cast<uint8_t>(no_compulsory_reservation_ << 0);
-
-      any_marked |= [&]() {
-        switch (filters) {
-          case 0b00000:
-            return loop_routes<false, false, false, false, false>(k);
-          case 0b00001: return loop_routes<false, false, false, false, true>(k);
-          case 0b00010: return loop_routes<false, false, false, true, false>(k);
-          case 0b00011: return loop_routes<false, false, false, true, true>(k);
-          case 0b00100: return loop_routes<false, false, true, false, false>(k);
-          case 0b00101: return loop_routes<false, false, true, false, true>(k);
-          case 0b00110: return loop_routes<false, false, true, true, false>(k);
-          case 0b00111: return loop_routes<false, false, true, true, true>(k);
-          case 0b01000: return loop_routes<false, true, false, false, false>(k);
-          case 0b01001: return loop_routes<false, true, false, false, true>(k);
-          case 0b01010: return loop_routes<false, true, false, true, false>(k);
-          case 0b01011: return loop_routes<false, true, false, true, true>(k);
-          case 0b01100: return loop_routes<false, true, true, false, false>(k);
-          case 0b01101: return loop_routes<false, true, true, false, true>(k);
-          case 0b01110: return loop_routes<false, true, true, true, false>(k);
-          case 0b01111: return loop_routes<false, true, true, true, true>(k);
-          case 0b10000: return loop_routes<true, false, false, false, false>(k);
-          case 0b10001: return loop_routes<true, false, false, false, true>(k);
-          case 0b10010: return loop_routes<true, false, false, true, false>(k);
-          case 0b10011: return loop_routes<true, false, false, true, true>(k);
-          case 0b10100: return loop_routes<true, false, true, false, false>(k);
-          case 0b10101: return loop_routes<true, false, true, false, true>(k);
-          case 0b10110: return loop_routes<true, false, true, true, false>(k);
-          case 0b10111: return loop_routes<true, false, true, true, true>(k);
-          case 0b11000: return loop_routes<true, true, false, false, false>(k);
-          case 0b11001: return loop_routes<true, true, false, false, true>(k);
-          case 0b11010: return loop_routes<true, true, false, true, false>(k);
-          case 0b11011: return loop_routes<true, true, false, true, true>(k);
-          case 0b11100: return loop_routes<true, true, true, false, false>(k);
-          case 0b11101: return loop_routes<true, true, true, false, true>(k);
-          case 0b11110: return loop_routes<true, true, true, true, false>(k);
-          case 0b11111: return loop_routes<true, true, true, true, true>(k);
-          default: std::unreachable();
+      auto const dispatch_filtered = [&](auto&& fn) {
+        switch ((static_cast<unsigned>(allowed_claszes_ != all_clasz_allowed())
+                 << 1U) |
+                static_cast<unsigned>(required_filters_ != 0U)) {
+          case 0b00: return fn.template operator()<false, false>();
+          case 0b01: return fn.template operator()<false, true>();
+          case 0b10: return fn.template operator()<true, false>();
+          default: return fn.template operator()<true, true>();
         }
-      }();
-
+      };
+      any_marked |=
+          dispatch_filtered([&]<bool WithClaszFilter, bool WithFilters>() {
+            return loop_routes<WithClaszFilter, WithFilters>(k);
+          });
       if constexpr (Rt) {
-        any_marked |= [&]() {
-          switch (filters) {
-            case 0b00000:
-              return loop_rt_routes<false, false, false, false, false>(k);
-            case 0b00001:
-              return loop_rt_routes<false, false, false, false, true>(k);
-            case 0b00010:
-              return loop_rt_routes<false, false, false, true, false>(k);
-            case 0b00011:
-              return loop_rt_routes<false, false, false, true, true>(k);
-            case 0b00100:
-              return loop_rt_routes<false, false, true, false, false>(k);
-            case 0b00101:
-              return loop_rt_routes<false, false, true, false, true>(k);
-            case 0b00110:
-              return loop_rt_routes<false, false, true, true, false>(k);
-            case 0b00111:
-              return loop_rt_routes<false, false, true, true, true>(k);
-            case 0b01000:
-              return loop_rt_routes<false, true, false, false, false>(k);
-            case 0b01001:
-              return loop_rt_routes<false, true, false, false, true>(k);
-            case 0b01010:
-              return loop_rt_routes<false, true, false, true, false>(k);
-            case 0b01011:
-              return loop_rt_routes<false, true, false, true, true>(k);
-            case 0b01100:
-              return loop_rt_routes<false, true, true, false, false>(k);
-            case 0b01101:
-              return loop_rt_routes<false, true, true, false, true>(k);
-            case 0b01110:
-              return loop_rt_routes<false, true, true, true, false>(k);
-            case 0b01111:
-              return loop_rt_routes<false, true, true, true, true>(k);
-            case 0b10000:
-              return loop_rt_routes<true, false, false, false, false>(k);
-            case 0b10001:
-              return loop_rt_routes<true, false, false, false, true>(k);
-            case 0b10010:
-              return loop_rt_routes<true, false, false, true, false>(k);
-            case 0b10011:
-              return loop_rt_routes<true, false, false, true, true>(k);
-            case 0b10100:
-              return loop_rt_routes<true, false, true, false, false>(k);
-            case 0b10101:
-              return loop_rt_routes<true, false, true, false, true>(k);
-            case 0b10110:
-              return loop_rt_routes<true, false, true, true, false>(k);
-            case 0b10111:
-              return loop_rt_routes<true, false, true, true, true>(k);
-            case 0b11000:
-              return loop_rt_routes<true, true, false, false, false>(k);
-            case 0b11001:
-              return loop_rt_routes<true, true, false, false, true>(k);
-            case 0b11010:
-              return loop_rt_routes<true, true, false, true, false>(k);
-            case 0b11011:
-              return loop_rt_routes<true, true, false, true, true>(k);
-            case 0b11100:
-              return loop_rt_routes<true, true, true, false, false>(k);
-            case 0b11101:
-              return loop_rt_routes<true, true, true, false, true>(k);
-            case 0b11110:
-              return loop_rt_routes<true, true, true, true, false>(k);
-            case 0b11111:
-              return loop_rt_routes<true, true, true, true, true>(k);
-            default: std::unreachable();
-          }
-        }();
+        any_marked |=
+            dispatch_filtered([&]<bool WithClaszFilter, bool WithFilters>() {
+              return loop_rt_routes<WithClaszFilter, WithFilters>(k);
+            });
       }
 
       if (!any_marked) {
@@ -443,13 +356,14 @@ struct raptor {
     });
   }
 
-  void reconstruct(query const& q, journey& j) {
+  void reconstruct(query const& q, query const& journey_q, journey& j) {
     if constexpr (SearchMode == search_mode::kOneToAll) {
       return;
     }
     trace("reconstruct({} - {}, {} transfers", j.departure_time(),
           j.arrival_time(), j.transfers_);
-    reconstruct_journey<SearchDir>(tt_, rtt_, q, state_, j, base(), base_);
+    reconstruct_journey<SearchDir>(tt_, rtt_, q, journey_q, state_, j, base(),
+                                   base_);
   }
 
   delta_t to_delta(unixtime_t const t) const {
@@ -461,7 +375,11 @@ private:
     return tt_.internal_interval_days().from_ + as_int(base_) * date::days{1};
   }
 
+  // no lower bounds (lb_ empty): 0 / reachable
   std::uint16_t get_lb(std::uint32_t const i) const {
+    if (lb_.empty()) {
+      return 0U;
+    }
     if constexpr (kUseLowerBounds) {
       assert(i < lb_.size());
       return lb_[i];
@@ -471,6 +389,9 @@ private:
   }
 
   bool lb_reachable(std::uint32_t const i) const {
+    if (lb_.empty()) {
+      return true;
+    }
     if constexpr (kUseLowerBounds) {
       assert(i < lb_.size());
       return lb_[i] != kUnreachable;
@@ -489,46 +410,19 @@ private:
     return is_better_or_eq(a, b);
   }
 
-  bool within_bounds(unsigned const k,
-                     std::size_t const l,
-                     delta_t const t,
-                     std::size_t const v) const {
-    if (bounds_last_k_ == 0U) {
-      return true;
-    }
-
-    assert(k <= bounds_last_k_);
-    assert(v <= Vias);
-
-    auto const row = bounds_[bounds_last_k_ - k];
-    auto const slot = Vias - v;
-    auto const via_stays = [&](std::size_t const stop) {
-      auto stays = 0;
-      if constexpr (Vias != 0U) {
-        for (auto w = std::size_t{0U}; w != Vias; ++w) {
-          if (is_via_[w][static_cast<bitvec::size_type>(stop)]) {
-            stays += static_cast<int>(via_stops_[w].stay_.count());
-          }
+  int via_stays(location_idx_t const l) const {
+    auto stays = 0;
+    if constexpr (Vias != 0U) {
+      for (auto w = std::size_t{0U}; w != Vias; ++w) {
+        if (is_via_[w][to_idx(l)]) {
+          stays += static_cast<int>(via_stops_[w].stay_.count());
         }
       }
-      return stays;
-    };
-
-    auto const transfer_time = get_transfer_time(location_idx_t{l});
-    return transfer_time == kNoTransferAllowed ||
-           is_better_or_eq(t,
-                           row[l][slot] +
-                               dir(adjusted_transfer_time(
-                                   transfer_time_settings_,
-                                   static_cast<int>(transfer_time.count()))) +
-                               dir(via_stays(l)));
+    }
+    return stays;
   }
 
-  template <bool WithClaszFilter,
-            bool WithBikeFilter,
-            bool WithCarFilter,
-            bool WithWheelchairFilter,
-            bool WithReservationNotRequiredFilter>
+  template <bool WithClaszFilter, bool WithFilters>
   bool loop_routes(unsigned const k) {
     auto any_marked = false;
     state_.route_mark_.for_each_set_bit([&](auto const r_idx) {
@@ -540,81 +434,26 @@ private:
         }
       }
 
-      auto filters = static_cast<uint8_t>(0);
-
-      auto const apply_filter = [&](route_flag const f) {
-        auto const flag_set_on_all_sections =
-            tt_.route_flags_[f].test(r_idx * 2);
-        if (!flag_set_on_all_sections) {
-          auto const flag_set_on_some_sections =
-              tt_.route_flags_[f].test(r_idx * 2 + 1);
-          if (!flag_set_on_some_sections) {
-            return false;
-          }
-          filters |=
-              static_cast<uint8_t>(1 << (route_flag::kNumRouteFlags - f - 1));
-          return true;
-        }
-        return true;
-      };
-
-      if constexpr (WithBikeFilter) {
-        if (!apply_filter(route_flag::kBikesAllowed)) {
-          return;
-        }
-      }
-
-      if constexpr (WithCarFilter) {
-        if (!apply_filter(route_flag::kCarsAllowed)) {
-          return;
-        }
-      }
-
-      if constexpr (WithWheelchairFilter) {
-        if (!apply_filter(route_flag::kWheelchairAccessible)) {
-          return;
-        }
-      }
-
-      if constexpr (WithReservationNotRequiredFilter) {
-        if (!apply_filter(route_flag::kReservationNotRequired)) {
-          return;
-        }
+      // a required filter on no section -> skip, on some -> kill sections
+      auto const section_mask =
+          WithFilters ? get_section_mask(static_cast<std::uint32_t>(r_idx),
+                                         required_filters_, tt_.route_flags_)
+                      : filter_mask_t{0U};
+      if ((section_mask & kNotAllowed) != 0U) {
+        return;
       }
 
       ++stats_.n_routes_visited_;
       trace("┊ ├k={} updating route {}\n", k, r);
 
-      any_marked |= [&]() {
-        switch (filters) {
-          case 0b0000: return update_route<false, false, false, false>(k, r);
-          case 0b0001: return update_route<false, false, false, true>(k, r);
-          case 0b0010: return update_route<false, false, true, false>(k, r);
-          case 0b0011: return update_route<false, false, true, true>(k, r);
-          case 0b0100: return update_route<false, true, false, false>(k, r);
-          case 0b0101: return update_route<false, true, false, true>(k, r);
-          case 0b0110: return update_route<false, true, true, false>(k, r);
-          case 0b0111: return update_route<false, true, true, true>(k, r);
-          case 0b1000: return update_route<true, false, false, false>(k, r);
-          case 0b1001: return update_route<true, false, false, true>(k, r);
-          case 0b1010: return update_route<true, false, true, false>(k, r);
-          case 0b1011: return update_route<true, false, true, true>(k, r);
-          case 0b1100: return update_route<true, true, false, false>(k, r);
-          case 0b1101: return update_route<true, true, false, true>(k, r);
-          case 0b1110: return update_route<true, true, true, false>(k, r);
-          case 0b1111: return update_route<true, true, true, true>(k, r);
-          default: std::unreachable();
-        }
-      }();
+      any_marked |= section_mask != 0U
+                        ? update_route<WithFilters, true>(k, r, section_mask)
+                        : update_route<WithFilters, false>(k, r, section_mask);
     });
     return any_marked;
   }
 
-  template <bool WithClaszFilter,
-            bool WithBikeFilter,
-            bool WithCarFilter,
-            bool WithWheelchairFilter,
-            bool WithReservationNotRequiredFilter>
+  template <bool WithClaszFilter, bool WithFilters>
   bool loop_rt_routes(unsigned const k) {
     auto any_marked = false;
     state_.rt_transport_mark_.for_each_set_bit([&](auto const rt_t_idx) {
@@ -627,88 +466,23 @@ private:
         }
       }
 
-      auto filters = static_cast<uint8_t>(0);
-
-      auto const apply_filter = [&](route_flag const f) {
-        auto const flag_set_on_all_sections =
-            rtt_->rt_transport_flags_[f].test(rt_t_idx * 2);
-        if (!flag_set_on_all_sections) {
-          auto const flag_set_on_some_sections =
-              rtt_->rt_transport_flags_[f].test(rt_t_idx * 2 + 1);
-          if (!flag_set_on_some_sections) {
-            return false;
-          }
-          filters |=
-              static_cast<uint8_t>(1 << (route_flag::kNumRouteFlags - f - 1));
-          return true;
-        }
-        return true;
-      };
-
-      if constexpr (WithBikeFilter) {
-        if (!apply_filter(route_flag::kBikesAllowed)) {
-          return;
-        }
-      }
-
-      if constexpr (WithCarFilter) {
-        if (!apply_filter(route_flag::kCarsAllowed)) {
-          return;
-        }
-      }
-
-      if constexpr (WithWheelchairFilter) {
-        if (!apply_filter(route_flag::kWheelchairAccessible)) {
-          return;
-        }
-      }
-
-      if constexpr (WithReservationNotRequiredFilter) {
-        if (!apply_filter(route_flag::kReservationNotRequired)) {
-          return;
-        }
+      // a required filter on no section -> skip, on some -> kill sections
+      auto const section_mask =
+          WithFilters
+              ? get_section_mask(static_cast<std::uint32_t>(rt_t_idx),
+                                 required_filters_, rtt_->rt_transport_flags_)
+              : filter_mask_t{0U};
+      if ((section_mask & kNotAllowed) != 0U) {
+        return;
       }
 
       ++stats_.n_routes_visited_;
       trace("┊ ├k={} updating rt transport {}\n", k, rt_t);
 
-      any_marked |= [&]() {
-        switch (filters) {
-          case 0b0000:
-            return update_rt_transport<false, false, false, false>(k, rt_t);
-          case 0b0001:
-            return update_rt_transport<false, false, false, true>(k, rt_t);
-          case 0b0010:
-            return update_rt_transport<false, false, true, false>(k, rt_t);
-          case 0b0011:
-            return update_rt_transport<false, false, true, true>(k, rt_t);
-          case 0b0100:
-            return update_rt_transport<false, true, false, false>(k, rt_t);
-          case 0b0101:
-            return update_rt_transport<false, true, false, true>(k, rt_t);
-          case 0b0110:
-            return update_rt_transport<false, true, true, false>(k, rt_t);
-          case 0b0111:
-            return update_rt_transport<false, true, true, true>(k, rt_t);
-          case 0b1000:
-            return update_rt_transport<true, false, false, false>(k, rt_t);
-          case 0b1001:
-            return update_rt_transport<true, false, false, true>(k, rt_t);
-          case 0b1010:
-            return update_rt_transport<true, false, true, false>(k, rt_t);
-          case 0b1011:
-            return update_rt_transport<true, false, true, true>(k, rt_t);
-          case 0b1100:
-            return update_rt_transport<true, true, false, false>(k, rt_t);
-          case 0b1101:
-            return update_rt_transport<true, true, false, true>(k, rt_t);
-          case 0b1110:
-            return update_rt_transport<true, true, true, false>(k, rt_t);
-          case 0b1111:
-            return update_rt_transport<true, true, true, true>(k, rt_t);
-          default: std::unreachable();
-        }
-      }();
+      any_marked |=
+          section_mask != 0U
+              ? update_rt_transport<WithFilters, true>(k, rt_t, section_mask)
+              : update_rt_transport<WithFilters, false>(k, rt_t, section_mask);
     });
     return any_marked;
   }
@@ -780,7 +554,7 @@ private:
           auto const relax = [&](int const transfer_time) {
             auto const fp_target_time =
                 clamp(tmp_time + transfer_time + dir(stay.count()));
-            if (bounds_last_k_ == 0U &&
+            if ((bounds_.data_ == nullptr || produce_bounds_) &&
                 is_better(fp_target_time, best_[i][target_v])) {
               round_times_[k][i][target_v] =
                   get_best(fp_target_time, round_times_[k][i][target_v]);
@@ -802,7 +576,8 @@ private:
               ++stats_.fp_update_prevented_by_lower_bound_;
               return;
             }
-            if (!within_bounds(k, i, fp_target_time, target_v)) {
+            if (!bounds_.within<SearchDir, Vias>(k, i, fp_target_time,
+                                                 target_v)) {
               return;
             }
 
@@ -882,7 +657,7 @@ private:
                           dir(adjusted_transfer_time(transfer_time_settings_,
                                                      fp.duration().count()) +
                               stay.count()));
-                if (bounds_last_k_ == 0U &&
+                if ((bounds_.data_ == nullptr || produce_bounds_) &&
                     is_better(fp_target_time, best_[target][target_v])) {
                   round_times_[k][target][target_v] = get_best(
                       fp_target_time, round_times_[k][target][target_v]);
@@ -908,7 +683,8 @@ private:
                         to_unix(time_at_dest_[k]));
                     continue;
                   }
-                  if (!within_bounds(k, target, fp_target_time, target_v)) {
+                  if (!bounds_.within<SearchDir, Vias>(
+                          k, target, fp_target_time, target_v)) {
                     continue;
                   }
 
@@ -1001,7 +777,7 @@ private:
                       via_stay(v, start_v) + via_stay(start_v, target_v);
                   auto const fp_target_time =
                       clamp(tmp_time + dir(duration.count() + stay.count()));
-                  if (bounds_last_k_ == 0U &&
+                  if ((bounds_.data_ == nullptr || produce_bounds_) &&
                       is_better(fp_target_time, best_[target][target_v])) {
                     round_times_[k][target][target_v] = get_best(
                         fp_target_time, round_times_[k][target][target_v]);
@@ -1027,7 +803,8 @@ private:
                           to_unix(time_at_dest_[k]));
                       continue;
                     }
-                    if (!within_bounds(k, target, fp_target_time, target_v)) {
+                    if (!bounds_.within<SearchDir, Vias>(
+                            k, target, fp_target_time, target_v)) {
                       continue;
                     }
 
@@ -1103,7 +880,7 @@ private:
                 loc{tt_, location_idx_t{kIntermodalTarget}},
                 to_unix(best_[kIntermodalTarget][Vias]), to_unix(end_time));
 
-            if (is_better_loose(end_time, time_at_dest_[k])) {
+            if (improves_intermodal_target(k, end_time)) {
               round_times_[k][kIntermodalTarget][Vias] = end_time;
               best_[kIntermodalTarget][Vias] = end_time;
               update_time_at_dest(k, end_time);
@@ -1130,7 +907,7 @@ private:
             loc{tt_, location_idx_t{kIntermodalTarget}},
             to_unix(best_[kIntermodalTarget][Vias]), to_unix(end_time));
 
-        if (is_better_loose(end_time, time_at_dest_[k])) {
+        if (improves_intermodal_target(k, end_time)) {
           round_times_[k][kIntermodalTarget][Vias] = end_time;
           best_[kIntermodalTarget][Vias] = end_time;
           update_time_at_dest(k, end_time);
@@ -1176,11 +953,19 @@ private:
     });
   }
 
-  template <bool WithSectionBikeFilter,
-            bool WithSectionCarFilter,
-            bool WithSectionWheelchairFilter,
-            bool WithSectionReservationNotRequiredFilter>
-  bool update_rt_transport(unsigned const k, rt_transport_idx_t const rt_t) {
+  template <bool WithFilters>
+  bool wheelchair() const {
+    if constexpr (WithFilters) {
+      return (required_filters_ & kWheelchairSections) != 0U;
+    } else {
+      return false;
+    }
+  }
+
+  template <bool WithFilters, bool WithSectionFilter>
+  bool update_rt_transport(unsigned const k,
+                           rt_transport_idx_t const rt_t,
+                           filter_mask_t const section_mask) {
     auto const stop_seq = rtt_->rt_transport_location_seq_[rt_t];
     auto const rt_stop_virts = profile_uses_rt_virts(prf_idx_)
                                    ? rtt_->rt_stop_virts(rt_t)
@@ -1203,28 +988,13 @@ private:
       auto const is_first = i == 0U;
       auto const is_last = i == n_stops - 1U;
 
-      auto const apply_filter = [&](route_flag const f) {
-        if (!is_first &&
-            !rtt_->rt_flags_per_section_[f][rt_t]
-                                        [kFwd ? stop_idx - 1 : stop_idx]) {
+      if constexpr (WithSectionFilter) {
+        if (!is_first && section_killed(rt_t, section_mask,
+                                        static_cast<unsigned>(
+                                            kFwd ? stop_idx - 1 : stop_idx),
+                                        rtt_->rt_flags_per_section_)) {
           et.fill(false);
         }
-      };
-
-      if constexpr (WithSectionBikeFilter) {
-        apply_filter(route_flag::kBikesAllowed);
-      }
-
-      if constexpr (WithSectionCarFilter) {
-        apply_filter(route_flag::kCarsAllowed);
-      }
-
-      if constexpr (WithSectionWheelchairFilter) {
-        apply_filter(route_flag::kWheelchairAccessible);
-      }
-
-      if constexpr (WithSectionReservationNotRequiredFilter) {
-        apply_filter(route_flag::kReservationNotRequired);
       }
 
       if ((kFwd && stop_idx != 0U) || (kBwd && stop_idx != n_stops - 1U)) {
@@ -1243,7 +1013,7 @@ private:
             rt_t, stop_idx, kFwd ? event_type::kArr : event_type::kDep);
         for (auto j = 0U; j != Vias + 1; ++j) {
           auto const v = Vias - j;
-          if (et[v] && stp.can_finish<SearchDir>(is_wheelchair_)) {
+          if (et[v] && stp.can_finish<SearchDir>(wheelchair<WithFilters>())) {
             auto current_best = get_best(round_times_[k - 1][l_idx][v],
                                          tmp_[l_idx][v], best_[l_idx][v]);
 
@@ -1251,7 +1021,7 @@ private:
                 lb_reachable(l_idx) &&
                 is_better_loose(by_transport + dir(get_lb(l_idx)),
                                 time_at_dest_[k]) &&
-                within_bounds(k, l_idx, by_transport, v)) {
+                bounds_.within<SearchDir, Vias>(k, l_idx, by_transport, v)) {
               trace_upd(
                   "┊ │k={}    RT | name={}, dbg={}, "
                   "time_by_transport={}, "
@@ -1279,7 +1049,7 @@ private:
         break;
       }
 
-      if (is_last || !(stp.can_start<SearchDir>(is_wheelchair_)) ||
+      if (is_last || !(stp.can_start<SearchDir>(wheelchair<WithFilters>())) ||
           !state_.prev_station_mark_[l_idx]) {
         continue;
       }
@@ -1296,11 +1066,10 @@ private:
     return any_marked;
   }
 
-  template <bool WithSectionBikeFilter,
-            bool WithSectionCarFilter,
-            bool WithSectionWheelchairFilter,
-            bool WithSectionReservationNotRequiredFilter>
-  bool update_route(unsigned const k, route_idx_t const r) {
+  template <bool WithFilters, bool WithSectionFilter>
+  bool update_route(unsigned const k,
+                    route_idx_t const r,
+                    filter_mask_t const section_mask) {
     auto const stop_seq = tt_.route_location_seq_[r];
     bool any_marked = false;
 
@@ -1337,27 +1106,13 @@ private:
       auto const is_first = i == 0U;
       auto const is_last = i == n_stops - 1U;
 
-      auto const apply_filter = [&](route_flag const f) {
-        if (!is_first && !tt_.route_flags_per_section_[f][r][kFwd ? stop_idx - 1
-                                                                  : stop_idx]) {
+      if constexpr (WithSectionFilter) {
+        if (!is_first && section_killed(r, section_mask,
+                                        static_cast<unsigned>(
+                                            kFwd ? stop_idx - 1 : stop_idx),
+                                        tt_.route_flags_per_section_)) {
           et = {};
         }
-      };
-
-      if constexpr (WithSectionBikeFilter) {
-        apply_filter(route_flag::kBikesAllowed);
-      }
-
-      if constexpr (WithSectionCarFilter) {
-        apply_filter(route_flag::kCarsAllowed);
-      }
-
-      if constexpr (WithSectionWheelchairFilter) {
-        apply_filter(route_flag::kWheelchairAccessible);
-      }
-
-      if constexpr (WithSectionReservationNotRequiredFilter) {
-        apply_filter(route_flag::kReservationNotRequired);
       }
 
       if constexpr (Vias != 0U) {
@@ -1393,7 +1148,7 @@ private:
           if (!ride.is_valid()) {
             continue;
           }
-          if (!stp.can_finish<SearchDir>(is_wheelchair_)) {
+          if (!stp.can_finish<SearchDir>(wheelchair<WithFilters>())) {
             trace(
                 "┊ │k={} cs={}    *** NO UPD: in_allowed={}, "
                 "out_allowed={}, label_allowed={}\n",
@@ -1416,7 +1171,7 @@ private:
               lb_reachable(l_idx) &&
               is_better_loose(by_transport + dir(get_lb(l_idx)),
                               time_at_dest_[k]) &&
-              within_bounds(k, l_idx, by_transport, cs)) {
+              bounds_.within<SearchDir, Vias>(k, l_idx, by_transport, cs)) {
             trace_upd(
                 "┊ │k={} cs={}    name={}, dbg={}, "
                 "time_by_transport={}, "
@@ -1446,7 +1201,7 @@ private:
         }
       }
 
-      if (is_last || !stp.can_start<SearchDir>(is_wheelchair_) ||
+      if (is_last || !stp.can_start<SearchDir>(wheelchair<WithFilters>()) ||
           !state_.prev_station_mark_[l_idx]) {
         continue;
       }
@@ -1625,12 +1380,29 @@ private:
 
   bool is_intermodal_dest() const { return !dist_to_end_.empty(); }
 
+  bool improves_intermodal_target(unsigned const k, delta_t const t) const {
+    return
+        // might be slacked -> necessary but not sufficient in slacked runs
+        is_better_loose(t, time_at_dest_[k]) &&
+
+        // best_ alone misses time_at_dest_'s pruning (worst_time_at_dest
+        // bounds) => both checks are needed
+        is_better_or_eq(t, best_[kIntermodalTarget][Vias]);
+  }
+
   void update_time_at_dest(unsigned const k, delta_t const t) {
     if constexpr (SearchMode == search_mode::kOneToAll) {
       return;
     }
+    auto const travel = static_cast<double>(dir(t - start_time_));
+    auto const slacked =
+        !prune_with_slack_
+            ? t
+            : clamp(
+                  static_cast<int>(start_time_) +
+                  dir(static_cast<int>(std::llround(slacked_travel(travel)))));
     for (auto i = k; i != time_at_dest_.size(); ++i) {
-      time_at_dest_[i] = get_best(time_at_dest_[i], t);
+      time_at_dest_[i] = get_best(time_at_dest_[i], slacked);
     }
   }
 
@@ -1645,23 +1417,24 @@ private:
   std::span<std::array<delta_t, Vias + 1>> tmp_;
   std::span<std::array<delta_t, Vias + 1>> best_;
   flat_matrix_view<std::array<delta_t, Vias + 1>> round_times_;
-  bitvec const& is_dest_;
-  std::array<bitvec, kMaxVias> const& is_via_;
-  std::vector<std::uint16_t> const& dist_to_end_;
-  hash_map<location_idx_t, std::vector<td_offset>> const& td_dist_to_end_;
-  std::vector<std::uint16_t> const& lb_;
-  std::vector<via_stop> const& via_stops_;
+  unsigned start_round_{0U};
+  delta_t start_time_{0};
+  bool prune_with_slack_{false};
+  destinations& dest_;
+  bitvec const& is_dest_{dest_.is_dest_};
+  std::array<bitvec, kMaxVias> const& is_via_{dest_.is_via_};
+  std::vector<std::uint16_t> const& dist_to_end_{dest_.dist_to_dest_};
+  td_offsets_t const& td_dist_to_end_{dest_.td_dist_to_dest_};
+  std::vector<std::uint16_t> const& lb_{dest_.lb_};
+  std::vector<via_stop> const& via_stops_{dest_.via_stops_};
   std::array<delta_t, kMaxTransfers + 2> time_at_dest_;
   day_idx_t base_;
   raptor_stats stats_;
-  flat_matrix_view<std::array<delta_t, Vias + 1U> const> bounds_;
-  unsigned bounds_last_k_{0U};
+  bounds_view bounds_{};
+  bool produce_bounds_{false};
   profile_idx_t prf_idx_{0U};
   clasz_mask_t allowed_claszes_;
-  bool require_bike_transport_;
-  bool require_car_transport_;
-  bool no_compulsory_reservation_;
-  bool is_wheelchair_;
+  filter_mask_t required_filters_;
   transfer_time_settings transfer_time_settings_;
 };
 

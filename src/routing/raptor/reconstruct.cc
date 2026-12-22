@@ -40,8 +40,8 @@ void map_to_bases(timetable const& tt, rt_timetable const* rtt, journey& j) {
 bool is_journey_start(timetable const& tt,
                       query const& q,
                       location_idx_t const l) {
-  return utl::any_of(q.start_, [&](offset const& o) {
-    return matches(tt, nullptr, q.start_match_mode_, o.target(), l);
+  return utl::any_of(q.start_, [&](auto const& e) {
+    return matches(tt, nullptr, q.start_match_mode_, e.first, l);
   });
 }
 
@@ -133,10 +133,13 @@ void place_footpaths(timetable const& tt,
 void finalize_journey(timetable const& tt,
                       rt_timetable const* rtt,
                       query const& q,
-                      journey& j) {
+                      journey& j,
+                      bool const optimize_fps) {
   place_footpaths(tt, rtt, q, j);
   map_to_bases(tt, rtt, j);
-  optimize_footpaths(tt, rtt, q, j);
+  if (optimize_fps) {
+    optimize_footpaths(tt, rtt, q, j);
+  }
   fix_transfer_durations(tt, rtt, q, j);
   map_to_bases(tt, rtt, j);
   j.is_reconstructed_ = true;
@@ -159,9 +162,8 @@ std::optional<journey::leg> find_start_footpath(timetable const& tt,
   auto const is_better_or_eq = [](auto a, auto b) {
     return kFwd ? a <= b : a >= b;
   };
-  auto const is_ontrip = holds_alternative<unixtime_t>(q.start_time_);
   auto const start_matches = [&](delta_t const a, delta_t const b) {
-    return is_ontrip ? is_better_or_eq(a, b) : a == b;
+    return q.is_ontrip() ? is_better_or_eq(a, b) : a == b;
   };
 
   auto const leg_start_location =
@@ -251,6 +253,7 @@ template <direction SearchDir, via_offset_t Vias>
 void reconstruct_journey_with_vias(timetable const& tt,
                                    rt_timetable const* rtt,
                                    query const& q,
+                                   query const& journey_q,
                                    raptor_state const& raptor_state,
                                    journey& j,
                                    date::sys_days const base,
@@ -268,9 +271,8 @@ void reconstruct_journey_with_vias(timetable const& tt,
                                   stop_idx_t const stop_idx) {
     return search_location(q.prf_idx_, fr[stop_idx]);
   };
-  auto const is_ontrip = holds_alternative<unixtime_t>(q.start_time_);
   auto const start_matches = [&](delta_t const a, delta_t const b) {
-    return is_ontrip ? is_better_or_eq(a, b) : a == b;
+    return q.is_ontrip() ? is_better_or_eq(a, b) : a == b;
   };
 
   auto const round_times = raptor_state.get_round_times<Vias>();
@@ -279,8 +281,8 @@ void reconstruct_journey_with_vias(timetable const& tt,
 
   auto const find_start_in_prev_round =
       [&](unsigned const k, rt::run const& r, stop_idx_t const finish_stop_idx,
-          delta_t, std::array<bool, kNumRouteFlags> const section_flags)
-      -> std::optional<journey::leg> {
+          delta_t,
+          filter_mask_t const section_mask) -> std::optional<journey::leg> {
     auto const fr = rt::frun{tt, rtt, r};
     auto const n_stops =
         kFwd ? finish_stop_idx + 1U : fr.size() - finish_stop_idx;
@@ -329,16 +331,10 @@ void reconstruct_journey_with_vias(timetable const& tt,
         auto const stp = fr[stop_idx];
         auto const l = stp.get_location_idx();
 
-        auto violates_section_flags = false;
-        for (auto f = 0U; f != kNumRouteFlags; ++f) {
-          if (section_flags[f] &&
-              !stp.is_flag_set(static_cast<route_flag>(f),
-                               kFwd ? event_type::kDep : event_type::kArr)) {
-            violates_section_flags = true;
-            break;
-          }
-        }
-        if (violates_section_flags) {
+        if (any_filter(section_mask, [&](route_flag const f) {
+              return !stp.is_flag_set(
+                  f, kFwd ? event_type::kDep : event_type::kArr);
+            })) {
           break;
         }
 
@@ -397,8 +393,7 @@ void reconstruct_journey_with_vias(timetable const& tt,
 
   auto const get_route_transport =
       [&](unsigned const k, delta_t const time, route_idx_t const r,
-          stop_idx_t const stop_idx,
-          std::array<bool, kNumRouteFlags> const section_flags,
+          stop_idx_t const stop_idx, filter_mask_t const section_mask,
           bool const is_td_footpath) -> std::optional<journey::leg> {
     auto const [day, mam] = split_day_mam(base_day_idx, time);
 
@@ -457,7 +452,7 @@ void reconstruct_journey_with_vias(timetable const& tt,
            .stop_range_ =
                interval<stop_idx_t>{0, static_cast<stop_idx_t>(
                                            tt.route_location_seq_[r].size())}},
-          stop_idx, unix_to_delta(base, ev_time), section_flags);
+          stop_idx, unix_to_delta(base, ev_time), section_mask);
       if (leg.has_value()) {
         return leg;
       }
@@ -467,26 +462,7 @@ void reconstruct_journey_with_vias(timetable const& tt,
     return std::nullopt;
   };
 
-  // The sections of transport/route i that need checking for the query's
-  // required route flags (flags: [on all sections, on some sections] bits per
-  // i), nullopt if no section has one of them.
-  auto const get_section_flags = [&](auto const& flags, std::uint32_t const i)
-      -> std::optional<std::array<bool, kNumRouteFlags>> {
-    auto section_flags = std::array<bool, kNumRouteFlags>{};
-    for (auto const& [is_required, f] :
-         {std::pair{q.require_bike_transport_, kBikesAllowed},
-          std::pair{q.require_car_transport_, kCarsAllowed},
-          std::pair{is_wheelchair, kWheelchairAccessible},
-          std::pair{q.no_compulsory_reservation_, kReservationNotRequired}}) {
-      if (is_required && !flags[f].test(i * 2U)) {
-        if (!flags[f].test(i * 2U + 1U)) {
-          return std::nullopt;
-        }
-        section_flags[f] = true;
-      }
-    }
-    return section_flags;
-  };
+  auto const required_filters = routing::required_filters(q);
 
   auto const get_transport =
       [&](unsigned const k, location_idx_t const l, delta_t const time,
@@ -501,9 +477,9 @@ void reconstruct_journey_with_vias(timetable const& tt,
           continue;
         }
 
-        auto const section_flags =
-            get_section_flags(rtt->rt_transport_flags_, rt_t.v_);
-        if (!section_flags.has_value()) {
+        auto const section_mask = get_section_mask(rt_t.v_, required_filters,
+                                                   rtt->rt_transport_flags_);
+        if ((section_mask & kNotAllowed) != 0U) {
           continue;
         }
 
@@ -524,7 +500,7 @@ void reconstruct_journey_with_vias(timetable const& tt,
           }
 
           auto leg =
-              find_start_in_prev_round(k, fr, stop_idx, time, *section_flags);
+              find_start_in_prev_round(k, fr, stop_idx, time, section_mask);
           if (leg.has_value()) {
             return leg;
           }
@@ -537,8 +513,9 @@ void reconstruct_journey_with_vias(timetable const& tt,
         continue;
       }
 
-      auto const section_flags = get_section_flags(tt.route_flags_, r.v_);
-      if (!section_flags.has_value()) {
+      auto const section_mask =
+          get_section_mask(r.v_, required_filters, tt.route_flags_);
+      if ((section_mask & kNotAllowed) != 0U) {
         continue;
       }
 
@@ -553,7 +530,7 @@ void reconstruct_journey_with_vias(timetable const& tt,
         }
 
         auto leg = get_route_transport(k, time, r, static_cast<stop_idx_t>(i),
-                                       *section_flags, is_td_footpath);
+                                       section_mask, is_td_footpath);
         if (leg.has_value()) {
           return leg;
         }
@@ -732,7 +709,7 @@ void reconstruct_journey_with_vias(timetable const& tt,
     if (q.dest_match_mode_ == location_match_mode::kIntermodal &&
         k == j.transfers_ + 1U) {
       trace_reconstruct("  CHECKING INTERMODAL DEST\n");
-      for (auto const& dest_offset : q.destination_) {
+      for (auto const& [_, dest_offset] : q.destination_) {
         auto const ret = find_dest_leg(k, l, dest_offset, false);
         if (ret.has_value()) {
           return std::move(*ret);
@@ -898,17 +875,14 @@ void reconstruct_journey_with_vias(timetable const& tt,
 
   // Journey is always returned in order START -> END (as presented to user) but
   // is reconstructed in opposite direction as search direction (query
-  // direction). If direction is kBackward, flip query to match journey
-  auto journey_q = q;
-  if constexpr (!kFwd) {
-    journey_q.flip_dir();
-  }
-
+  // direction). If direction is kBackward, journey_q is the flipped query to
+  // match journey
   if constexpr (kFwd) {
     std::reverse(begin(j.legs_), end(j.legs_));
   }
 
-  finalize_journey(tt, rtt, journey_q, j);
+  finalize_journey(tt, rtt, journey_q, j,
+                   !raptor_state.skip_optimize_footpaths_);
 
 #if defined(NIGIRI_TRACE_RECUSTRUCT)
   j.print(std::cout, tt, true);
@@ -919,6 +893,7 @@ template <direction SearchDir>
 void reconstruct_journey(timetable const& tt,
                          rt_timetable const* rtt,
                          query const& q,
+                         query const& journey_q,
                          raptor_state const& raptor_state,
                          journey& j,
                          date::sys_days const base,
@@ -929,19 +904,20 @@ void reconstruct_journey(timetable const& tt,
   switch (q.via_stops_.size()) {
     case 0:
       return reconstruct_journey_with_vias<SearchDir, 0>(
-          tt, rtt, q, raptor_state, j, base, base_day_idx);
+          tt, rtt, q, journey_q, raptor_state, j, base, base_day_idx);
     case 1:
       return reconstruct_journey_with_vias<SearchDir, 1>(
-          tt, rtt, q, raptor_state, j, base, base_day_idx);
+          tt, rtt, q, journey_q, raptor_state, j, base, base_day_idx);
     case 2:
       return reconstruct_journey_with_vias<SearchDir, 2>(
-          tt, rtt, q, raptor_state, j, base, base_day_idx);
+          tt, rtt, q, journey_q, raptor_state, j, base, base_day_idx);
   }
   std::unreachable();
 }
 
 template void reconstruct_journey<direction::kForward>(timetable const&,
                                                        rt_timetable const*,
+                                                       query const&,
                                                        query const&,
                                                        raptor_state const&,
                                                        journey&,
@@ -950,6 +926,7 @@ template void reconstruct_journey<direction::kForward>(timetable const&,
 
 template void reconstruct_journey<direction::kBackward>(timetable const&,
                                                         rt_timetable const*,
+                                                        query const&,
                                                         query const&,
                                                         raptor_state const&,
                                                         journey&,

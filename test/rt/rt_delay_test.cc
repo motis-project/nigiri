@@ -115,7 +115,6 @@ TEST(rt, delay_test) {
                                           sys_days{2019_y / May / 1} + 9h},
       .start_match_mode_ = routing::location_match_mode::kEquivalent,
       .dest_match_mode_ = routing::location_match_mode::kEquivalent,
-      .use_start_footpaths_ = true,
       .start_ = {{tt.locations_.location_id_to_idx_.at({"A", source_idx_t{0}}),
                   0_minutes, 0U}},
       .destination_ = {{tt.locations_.location_id_to_idx_.at(
@@ -127,8 +126,6 @@ TEST(rt, delay_test) {
       .extend_interval_later_ = false,
       .prf_idx_ = 0,
       .allowed_claszes_ = routing::all_clasz_allowed(),
-      .require_bike_transport_ = false,
-      .require_car_transport_ = false,
       .via_stops_ = {}};
 
   auto const result =
@@ -139,6 +136,36 @@ TEST(rt, delay_test) {
 
   auto const expected_arrival = sys_days{2019_y / May / 1} + 9h;
   EXPECT_EQ(to_unix(journey->dest_time_), to_unix(expected_arrival));
+}
+
+TEST(rt, time_takes_precedence_over_delay) {
+  auto const tt =
+      loader::load(test_files(), {2019_y / March / 25, 2019_y / November / 1});
+  auto rtt = rt::create_rt_timetable(tt, date::sys_days{2019_y / May / 1});
+
+  // Arrival at B: scheduled 09:00Z, time = 09:10Z, conflicting delay = +3min.
+  rt::gtfsrt_update_buf(tt, rtt, source_idx_t{0}, "tag",
+                        rt::json_to_protobuf(R"({
+ "header": {
+  "gtfsRealtimeVersion": "2.0",
+  "incrementality": "FULL_DATASET",
+  "timestamp": "1556697600"
+ },
+ "entity": [{
+  "id": "1",
+  "tripUpdate": {
+   "trip": {"tripId": "T1", "startDate": "20190501"},
+   "stopTimeUpdate": [
+    {"stopSequence": 2, "arrival": {"time": "1556701800", "delay": 180}}
+   ]
+  }
+ }]
+})"));
+
+  auto const fr = resolve(tt, &rtt, "T1", "20190501");
+  ASSERT_TRUE(fr.is_rt());
+  EXPECT_EQ(sys_days{2019_y / May / 1} + 9h + 10min,
+            fr[1].time(event_type::kArr));
 }
 
 TEST(rt, stop_time_update_matching) {

@@ -1,10 +1,25 @@
 #include "nigiri/routing/query.h"
 
+#include <algorithm>
+
 #include "utl/verify.h"
+#include "utl/visit.h"
 
 #include "nigiri/for_each_meta.h"
+#include "nigiri/timetable.h"
 
 namespace nigiri::routing {
+
+day_idx_t base_day(timetable const& tt, query const& q) {
+  auto const i = utl::visit(
+      q.start_time_, [](interval<unixtime_t> const x) { return x; },
+      [](unixtime_t const t) { return interval<unixtime_t>{t, t}; });
+  return day_idx_t{std::chrono::duration_cast<date::days>(
+                       std::chrono::round<std::chrono::days>(
+                           i.from_ + (i.to_ - i.from_) / 2) -
+                       tt.internal_interval().from_)
+                       .count()};
+}
 
 bool query::operator==(query const& o) const {
   auto const eq = [](auto&& a, auto&& b) {
@@ -43,6 +58,18 @@ void sanitize_via_stops(timetable const& tt, query& q) {
   }
 }
 
+bool query::is_aligned(direction const search_dir) const {
+  return is_ontrip() ||
+         (search_dir == direction::kForward ? extend_interval_later_
+                                            : extend_interval_earlier_);
+}
+
+query query::flip() const {
+  auto f = *this;
+  f.flip_dir();
+  return f;
+}
+
 void query::flip_dir() {
   std::swap(start_, destination_);
   std::swap(td_start_, td_dest_);
@@ -51,17 +78,13 @@ void query::flip_dir() {
 }
 
 query& query::sanitize(timetable const& tt) {
-  utl::verify(start_match_mode_ != location_match_mode::kIntermodal ||
-                  !use_start_footpaths_,
-              "intermodal start is incompatible with use_start_footpaths");
   if (max_travel_time_.count() < 0 || max_travel_time_ > kMaxTravelTime) {
     max_travel_time_ = kMaxTravelTime;
   }
+  max_transfers_ = std::min(max_transfers_, kMaxTransfers);
   sanitize_via_stops(tt, *this);
   utl::verify(via_stops_.size() <= kMaxVias,
               "too many via stops: {}, limit: {}", via_stops_.size(), kMaxVias);
-  utl::sort(start_);
-  utl::sort(destination_);
   return *this;
 }
 

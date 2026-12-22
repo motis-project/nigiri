@@ -1,6 +1,7 @@
 #include "nigiri/routing/direct.h"
 
 #include <queue>
+#include <tuple>
 
 #include "utl/concat.h"
 #include "utl/erase_duplicates.h"
@@ -28,7 +29,7 @@ std::optional<journey::leg> lookup_offset(timetable const& tt,
                                           location_idx_t const loc,
                                           unixtime_t const t,
                                           event_type const ev,
-                                          std::vector<offset> const& offsets,
+                                          offset_map_t const& offsets,
                                           td_offsets_t const& td_offsets) {
   return get_offset_leg(
       tt, ev, t, loc,
@@ -42,9 +43,8 @@ std::optional<journey::leg> lookup_footpath(location_idx_t const loc,
                                             timetable const& tt,
                                             rt_timetable const* rtt,
                                             query const& q,
-                                            std::vector<offset> const& offs,
-                                            location_match_mode const mode,
-                                            bool const use_footpaths) {
+                                            offset_map_t const& offs,
+                                            location_match_mode const mode) {
   auto const virt_rtt = rt_virts(rtt, q.prf_idx_);
   auto const is_boarding = ev == event_type::kDep;
   auto const td_search_dir =
@@ -58,7 +58,7 @@ std::optional<journey::leg> lookup_footpath(location_idx_t const loc,
   auto best_raw = duration_t::max();
   auto best_source = location_idx_t{};
 
-  for (auto const& o : offs) {
+  for (auto const& [_, o] : offs) {
     auto const o_duration = o.duration();
     for_each_meta(tt, virt_rtt, mode, o.target(), [&](location_idx_t const l) {
       // kExact: changes and walks start at the stop itself, not at the
@@ -81,12 +81,6 @@ std::optional<journey::leg> lookup_footpath(location_idx_t const loc,
       // A walk leaves (reaches) a start (destination) stop at the stop: the
       // walks of its virtual locations hold for the trips stopping there.
       if (l != o.target() && tt.locations_.is_virt(l)) {
-        return;
-      }
-
-      // Changing to a location of the same stop is no walk.
-      if (l != loc && !use_footpaths &&
-          rt::base(tt, rtt, l) != rt::base(tt, rtt, loc)) {
         return;
       }
 
@@ -137,8 +131,7 @@ std::optional<journey::leg> lookup_access(query const& q,
     return lookup_offset(tt, rt::base(tt, rtt, loc), t, ev, offs, td_offs);
   }
 
-  auto const use_footpaths = is_boarding ? q.use_start_footpaths_ : true;
-  return lookup_footpath(loc, t, ev, tt, rtt, q, offs, mode, use_footpaths);
+  return lookup_footpath(loc, t, ev, tt, rtt, q, offs, mode);
 }
 
 hash_set<location_idx_t> collect_locations(timetable const& tt,
@@ -150,13 +143,12 @@ hash_set<location_idx_t> collect_locations(timetable const& tt,
   auto const& offsets = is_boarding ? q.start_ : q.destination_;
   auto const& td_offsets = is_boarding ? q.td_start_ : q.td_dest_;
   auto const mode = is_boarding ? q.start_match_mode_ : q.dest_match_mode_;
-  auto const use_footpaths = is_boarding ? q.use_start_footpaths_ : true;
 
   auto locs = hash_set<location_idx_t>{};
 
   auto const insert = [&](location_idx_t const l) { locs.insert(l); };
   if (mode == location_match_mode::kIntermodal) {
-    for (auto const& o : offsets) {
+    for (auto const& [_, o] : offsets) {
       for_each_meta(tt, virt_rtt, mode, o.target(), insert);
     }
   } else {
@@ -168,14 +160,10 @@ hash_set<location_idx_t> collect_locations(timetable const& tt,
         rtt == nullptr
             ? nullptr
             : (is_boarding ? &rtt->td_footpaths_out_ : &rtt->td_footpaths_in_);
-    for (auto const& o : offsets) {
+    for (auto const& [_, o] : offsets) {
       for_each_meta(
           tt, virt_rtt, mode, o.target(), [&](location_idx_t const l) {
             locs.insert(l);
-            if (!use_footpaths) {
-              return;
-            }
-
             for (auto const fp : get_transfers(
                      tt, rtt, q.prf_idx_,
                      is_boarding ? direction::kForward : direction::kBackward,
@@ -203,21 +191,17 @@ hash_set<location_idx_t> collect_locations(timetable const& tt,
   return locs;
 }
 
-bool sections_violate_constraints(
-    rt::frun const& fr,
-    unsigned const from_section_idx,
-    unsigned const to_section_idx,
-    std::array<bool, kNumRouteFlags> const flags) {
-  if (utl::none_of(flags, [](auto f) { return f; })) {
-    return false;
-  }
-  for (auto i = from_section_idx; i != to_section_idx; ++i) {
+bool sections_violate_constraints(rt::frun const& fr,
+                                  unsigned const from_section_idx,
+                                  unsigned const to_section_idx,
+                                  filter_mask_t const required_filters) {
+  for (auto i = from_section_idx; required_filters != 0U && i != to_section_idx;
+       ++i) {
     auto const section_start = static_cast<stop_idx_t>(i);
-    for (auto f = 0U; f < kNumRouteFlags; ++f) {
-      if (flags[f] && !fr[section_start].is_flag_set(static_cast<route_flag>(f),
-                                                     event_type::kDep)) {
-        return true;
-      }
+    if (any_filter(required_filters, [&](route_flag const f) {
+          return !fr[section_start].is_flag_set(f, event_type::kDep);
+        })) {
+      return true;
     }
   }
   return false;
@@ -305,6 +289,9 @@ utl::generator<std::vector<journey::leg>> route_gen(
           tt.event_time(tr, boarding_idx, event_type::kDep);
       auto const alighting_time =
           tt.event_time(tr, alighting_idx, event_type::kArr);
+      if (kFwd ? boarding_time < time : alighting_time > time) {
+        continue;
+      }
 
       auto const boarding_walk = lookup_access(q, tt, rtt, boarding_loc,
                                                boarding_time, event_type::kDep);
@@ -363,6 +350,9 @@ utl::generator<std::vector<journey::leg>> rt_gen(
       search_location(rtt, q.prf_idx_, rt_idx, boarding_idx);
   auto const alighting_loc =
       search_location(rtt, q.prf_idx_, rt_idx, alighting_idx);
+  if (kFwd ? boarding_time < time : alighting_time > time) {
+    co_return;
+  }
 
   auto const boarding_walk =
       lookup_access(q, tt, &rtt, boarding_loc, boarding_time, event_type::kDep);
@@ -426,28 +416,11 @@ void for_each_pair(LocSeq const& loc_seq,
 
 }  // namespace
 
-template <direction Dir>
-utl::generator<std::vector<journey::leg>> get_direct_journeys(
-    timetable const& tt,
-    rt_timetable const* rtt,
-    query const& q_in,
-    unixtime_t const time) {
-  auto const q = q_in;
-  constexpr auto kFwd = Dir == direction::kForward;
-  bool const is_wheelchair = q.prf_idx_ == kWheelchairProfile;
-  auto flags = std::array{q.require_bike_transport_, q.require_car_transport_,
-                          is_wheelchair, q.no_compulsory_reservation_};
-
-  // Storage for generators and their current head.
-  auto gens = std::vector<utl::generator<std::vector<journey::leg>>>{};
-  auto heads = std::vector<std::vector<journey::leg>>{};
-  auto const add_gen = [&](utl::generator<std::vector<journey::leg>>&& g) {
-    if (g) {
-      heads.emplace_back(g());
-      gens.emplace_back(std::move(g));
-    }
-  };
-
+direct_candidates get_direct_candidates(timetable const& tt,
+                                        rt_timetable const* rtt,
+                                        query const& q) {
+  auto s = direct_candidates{};
+  auto const required_filters = routing::required_filters(q);
   auto const boarding_locs = collect_locations(tt, rtt, q, event_type::kDep);
   auto const alighting_locs = collect_locations(tt, rtt, q, event_type::kArr);
 
@@ -469,13 +442,9 @@ utl::generator<std::vector<journey::leg>> get_direct_journeys(
           [](utl::op, route_idx_t) {},
           [&](route_idx_t const r, route_idx_t) {
             if (!is_allowed(q.allowed_claszes_, tt.route_clasz_[r]) ||
-                (q.require_bike_transport_ &&
-                 !tt.is_flag_set(kBikesAllowed, r)) ||
-                (q.require_car_transport_ &&
-                 !tt.is_flag_set(kCarsAllowed, r)) ||
-                (is_wheelchair && !tt.is_flag_set(kWheelchairAccessible, r)) ||
-                (q.no_compulsory_reservation_ &&
-                 !tt.is_flag_set(kReservationNotRequired, r))) {
+                any_filter(required_filters, [&](route_flag const f) {
+                  return !tt.is_flag_set(f, r);
+                })) {
               return;
             }
 
@@ -489,10 +458,11 @@ utl::generator<std::vector<journey::leg>> get_direct_journeys(
             for_each_pair(tt.route_location_seq_[r], {}, boarding_locs,
                           alighting_locs, q.prf_idx_,
                           [&](stop_idx_t const a, stop_idx_t const b) {
-                            if (sections_violate_constraints(fr, a, b, flags)) {
+                            if (sections_violate_constraints(
+                                    fr, a, b, required_filters)) {
                               return;
                             }
-                            add_gen(route_gen<Dir>(tt, rtt, r, a, b, q, time));
+                            s.routes_.push_back({r, a, b});
                           });
           }});
 
@@ -519,14 +489,9 @@ utl::generator<std::vector<journey::leg>> get_direct_journeys(
             [&](rt_transport_idx_t const x, rt_transport_idx_t) {
               if (!is_allowed(q.allowed_claszes_,
                               rtt->rt_transport_section_clasz_[x].front()) ||
-                  (q.require_bike_transport_ &&
-                   !rtt->is_flag_set(kBikesAllowed, x)) ||
-                  (q.require_car_transport_ &&
-                   !rtt->is_flag_set(kCarsAllowed, x)) ||
-                  (is_wheelchair &&
-                   !rtt->is_flag_set(kWheelchairAccessible, x)) ||
-                  (q.no_compulsory_reservation_ &&
-                   !rtt->is_flag_set(kReservationNotRequired, x))) {
+                  any_filter(required_filters, [&](route_flag const f) {
+                    return !rtt->is_flag_set(f, x);
+                  })) {
                 return;
               }
 
@@ -537,19 +502,48 @@ utl::generator<std::vector<journey::leg>> get_direct_journeys(
                           {0U, static_cast<stop_idx_t>(
                                    rtt->rt_transport_location_seq_[x].size())},
                       .rt_ = x}};
-              for_each_pair(
-                  rtt->rt_transport_location_seq_[x],
-                  profile_uses_rt_virts(q.prf_idx_)
-                      ? rtt->rt_stop_virts(x)
-                      : std::span<location_idx_t const>{},
-                  boarding_locs, alighting_locs, q.prf_idx_,
-                  [&](stop_idx_t const a, stop_idx_t const b) {
-                    if (sections_violate_constraints(fr, a, b, flags)) {
-                      return;
-                    }
-                    add_gen(rt_gen<Dir>(tt, *rtt, x, a, b, q, time));
-                  });
+              for_each_pair(rtt->rt_transport_location_seq_[x],
+                            profile_uses_rt_virts(q.prf_idx_)
+                                ? rtt->rt_stop_virts(x)
+                                : std::span<location_idx_t const>{},
+                            boarding_locs, alighting_locs, q.prf_idx_,
+                            [&](stop_idx_t const a, stop_idx_t const b) {
+                              if (sections_violate_constraints(
+                                      fr, a, b, required_filters)) {
+                                return;
+                              }
+                              s.rt_transports_.push_back({x, a, b});
+                            });
             }});
+  }
+  return s;
+}
+
+template <direction Dir>
+utl::generator<std::vector<journey::leg>> get_direct_journeys(
+    timetable const& tt,
+    rt_timetable const* rtt,
+    query const& q_in,
+    direct_candidates const& direct_candidates,
+    unixtime_t const time) {
+  auto const q = q_in;
+  constexpr auto kFwd = Dir == direction::kForward;
+
+  // Storage for generators and their current head.
+  auto gens = std::vector<utl::generator<std::vector<journey::leg>>>{};
+  auto heads = std::vector<std::vector<journey::leg>>{};
+  auto const add_gen = [&](utl::generator<std::vector<journey::leg>>&& g) {
+    if (g) {
+      heads.emplace_back(g());
+      gens.emplace_back(std::move(g));
+    }
+  };
+
+  for (auto const& [r, a, b] : direct_candidates.routes_) {
+    add_gen(route_gen<Dir>(tt, rtt, r, a, b, q, time));
+  }
+  for (auto const& [x, a, b] : direct_candidates.rt_transports_) {
+    add_gen(rt_gen<Dir>(tt, *rtt, x, a, b, q, time));
   }
 
   // ==========================
@@ -591,7 +585,9 @@ void enrich_with_slow_direct(timetable const& tt,
   auto shortest_duration = duration_t::max();
 
   auto const time_threshold = kFwd ? time.from_ : time.to_;
-  for (auto&& legs : get_direct_journeys<Dir>(tt, rtt, q, time_threshold)) {
+  auto const direct_candidates = get_direct_candidates(tt, rtt, q);
+  for (auto&& legs : get_direct_journeys<Dir>(tt, rtt, q, direct_candidates,
+                                              time_threshold)) {
     auto const t_check = kFwd ? legs.front().dep_time_ : legs.back().arr_time_;
     if (!time.contains(t_check)) {
       if (kFwd ? t_check >= time.to_ : t_check < time.from_) {
@@ -630,12 +626,14 @@ template utl::generator<std::vector<journey::leg>>
 get_direct_journeys<direction::kForward>(timetable const&,
                                          rt_timetable const*,
                                          query const&,
+                                         direct_candidates const&,
                                          unixtime_t);
 
 template utl::generator<std::vector<journey::leg>>
 get_direct_journeys<direction::kBackward>(timetable const&,
                                           rt_timetable const*,
                                           query const&,
+                                          direct_candidates const&,
                                           unixtime_t);
 
 template void enrich_with_slow_direct<direction::kForward>(

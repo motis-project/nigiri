@@ -11,7 +11,9 @@
 
 #include "nigiri/common/delta_t.h"
 #include "nigiri/common/flat_matrix_view.h"
+#include "nigiri/routing/destinations.h"
 #include "nigiri/routing/limits.h"
+#include "nigiri/routing/raptor/mcraptor_state.h"
 
 namespace nigiri {
 struct timetable;
@@ -81,29 +83,16 @@ struct raptor_state {
             n_locations_};
   }
 
-  template <via_offset_t Vias>
-  flat_matrix_view<std::array<delta_t, Vias + 1>> get_bounds() {
-    return {{reinterpret_cast<std::array<delta_t, Vias + 1>*>(
-                 bounds_storage_.data()),
-             n_locations_ * (kMaxTransfers + 2)},
-            kMaxTransfers + 2U,
-            n_locations_};
-  }
+  bool skip_optimize_footpaths_{false};
 
-  template <via_offset_t Vias>
-  flat_matrix_view<std::array<delta_t, Vias + 1> const> get_bounds() const {
-    return {{reinterpret_cast<std::array<delta_t, Vias + 1> const*>(
-                 bounds_storage_.data()),
-             n_locations_ * (kMaxTransfers + 2)},
-            kMaxTransfers + 2U,
-            n_locations_};
-  }
-
+  std::array<destinations, 2U> dest_;
+  destinations no_dest_;
+  mcraptor_state mc_;
   unsigned n_locations_{};
   std::vector<delta_t> tmp_storage_;
   std::vector<delta_t> best_storage_;
   std::vector<delta_t> round_times_storage_;
-  std::vector<delta_t> bounds_storage_;
+  std::array<std::vector<delta_t>, 2U> bounds_storage_;
   cista::raw::flat_matrix<delta_t> one_to_all_arrivals_;
   bitvec station_mark_;
   bitvec prev_station_mark_;

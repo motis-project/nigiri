@@ -1,17 +1,21 @@
 #include "nigiri/loader/init_finish.h"
 
+#include <algorithm>
 #include <numeric>
 
 #include "utl/enumerate.h"
 
 #include "geo/box.h"
 
+#include "nigiri/loader/apply_transfer_rules.h"
 #include "nigiri/loader/build_footpaths.h"
 #include "nigiri/loader/build_lb_graph.h"
 #include "nigiri/loader/compress_stop_times.h"
 #include "nigiri/loader/import_context.h"
+#include "nigiri/loader/merge_duplicates.h"
 #include "nigiri/loader/register.h"
 #include "nigiri/flex.h"
+#include "nigiri/logging.h"
 #include "nigiri/special_stations.h"
 #include "nigiri/timetable.h"
 
@@ -50,6 +54,28 @@ void build_location_tree(timetable& tt) {
     box.extend(tt.locations_.coordinates_[l]);
     tt.locations_.rtree_.insert(box.min_.lnglat_float(),
                                 box.max_.lnglat_float(), l);
+  }
+}
+
+void break_parent_cycles(timetable& tt, import_context& ctx) {
+  auto& parents = tt.locations_.parents_;
+  auto n_broken = 0U;
+  for (auto l = location_idx_t{0U}; l != tt.n_locations(); ++l) {
+    auto const root = tt.locations_.get_root_idx(l);
+    auto const parent = parents[root];
+    if (parent == location_idx_t::invalid()) {
+      continue;
+    }
+    auto siblings = ctx.children_[parent];
+    siblings.erase(std::remove(begin(siblings), end(siblings), root),
+                   end(siblings));
+    parents[root] = location_idx_t::invalid();
+    ++n_broken;
+  }
+
+  if (n_broken != 0U) {
+    log(log_lvl::error, "nigiri.loader.parent_cycles",
+        "removed {} parent cycles", n_broken);
   }
 }
 
@@ -208,6 +234,7 @@ void finalize(timetable& tt,
               finalize_options const& opt,
               shapes_storage* shapes) {
   tt.location_routes_.resize(tt.n_locations());
+  break_parent_cycles(tt, ctx);
 
   {
     auto const timer = scoped_timer{"loader.compact_trip_ids"};
@@ -260,7 +287,14 @@ void finalize(timetable& tt,
                        std::tie(tt.providers_[b].src_, tt.providers_[b].id_);
               });
   }
-  build_footpaths(tt, ctx, opt, shapes);
+  if (opt.merge_dupes_intra_src_ || opt.merge_dupes_inter_src_ ||
+      opt.merge_identical_) {
+    merge_duplicates(tt, ctx, shapes, opt.merge_threshold_,
+                     opt.merge_dupes_intra_src_, opt.merge_dupes_inter_src_,
+                     opt.merge_identical_, opt.merge_stats_dir_, opt.src_tags_);
+  }
+  auto walks = build_footpaths(tt, ctx, opt);
+  apply_transfer_rules(tt, ctx, shapes, walks);
   {
     auto const timer = scoped_timer{"loader.compress_stop_times"};
     compress_stop_times(tt, ctx);
@@ -269,8 +303,10 @@ void finalize(timetable& tt,
     auto const timer = scoped_timer{"loader.lb_graph"};
     for (auto prf = profile_idx_t{0U}; prf != kNProfiles; ++prf) {
       if (!tt.locations_.footpaths_out_[prf].empty()) {
-        build_lb_graph<direction::kForward>(tt, prf);
-        build_lb_graph<direction::kBackward>(tt, prf);
+        build_lb_graph<direction::kForward>(tt, prf,
+                                            opt.lb_graph_footpath_factor_[prf]);
+        build_lb_graph<direction::kBackward>(
+            tt, prf, opt.lb_graph_footpath_factor_[prf]);
       }
     }
   }
@@ -299,7 +335,9 @@ void finalize(timetable& tt,
               bool const merge_dupes_inter_src,
               std::uint16_t const max_footpath_length) {
   finalize(tt, ctx,
-           {merge_dupes_intra_src, merge_dupes_inter_src, max_footpath_length});
+           {.merge_dupes_intra_src_ = merge_dupes_intra_src,
+            .merge_dupes_inter_src_ = merge_dupes_inter_src,
+            .max_footpath_length_ = max_footpath_length});
 }
 
 }  // namespace nigiri::loader

@@ -481,7 +481,7 @@ struct rt_timetable {
     gpu_rtt_slot(gpu_rtt_slot const&) { /* start empty, upload after update */ }
     gpu_rtt_slot(gpu_rtt_slot&&) = default;
     gpu_rtt_slot& operator=(gpu_rtt_slot&&) = default;
-    std::unique_ptr<void, void (*)(void*)> ptr_{nullptr, [](void*) {}};
+    std::vector<std::unique_ptr<void, void (*)(void*)>> ptrs_;
   };
   gpu_rtt_slot gpu_rtt_;
 

@@ -48,24 +48,27 @@ translation_idx_t timetable::register_translation(std::string_view s) {
   auto idx = translations_.size();
   translations_.emplace_back(std::initializer_list<std::string_view>{s});
   translation_language_.emplace_back({kDefaultLang});
+  translation_has_international_.resize(idx + 1U);
   assert(translations_.size() == translation_language_.size());
   return translation_idx_t{idx};
 }
 
-translation_idx_t timetable::register_translation(translated_str_t const& s) {
+translation_idx_t timetable::register_translation(
+    translated_str_t const& s, bool const has_international) {
   auto idx = translations_.size();
   utl::visit(
       s,
       [&](std::vector<translation> const& x) {
         using std::views::transform;
-        translations_.emplace_back(
-            x | transform([](translation const& t) { return t.get_text(); }));
+        translations_.emplace_back(x | transform(&translation::get_text));
         translation_language_.emplace_back(
             x | transform([&](translation const& t) {
               return languages_.store(t.get_language());
             }));
       },
       [&](std::string_view const& x) { register_translation(x); });
+  translation_has_international_.resize(idx + 1U);
+  translation_has_international_.set(translation_idx_t{idx}, has_international);
   assert(idx == translations_.size() - 1);
   assert(translations_.size() == translation_language_.size());
   return translation_idx_t{idx};
@@ -78,7 +81,8 @@ std::string_view timetable::get_default_translation(
 
 std::string_view timetable::translate(lang_t const& lang,
                                       translation_idx_t const t) const {
-  if (!lang.has_value()) {
+  if (!lang.has_value() || t == translation_idx_t::invalid() ||
+      translations_[t].size() == 1U) {
     return get_default_translation(t);
   }
 
@@ -94,6 +98,11 @@ std::string_view timetable::translate(lang_t const& lang,
         return text;
       }
     }
+  }
+
+  // No exact match: the international version, if any.
+  if (translation_has_international_.test(t)) {
+    return translations_[t][kInternationalIdx].view();
   }
 
   return get_default_translation(t);

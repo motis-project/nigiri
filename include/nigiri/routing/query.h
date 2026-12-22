@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cinttypes>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <variant>
@@ -10,6 +11,7 @@
 #include "nigiri/footpath.h"
 #include "nigiri/location_match_mode.h"
 #include "nigiri/routing/clasz_mask.h"
+#include "nigiri/routing/filter_mask.h"
 #include "nigiri/routing/limits.h"
 #include "nigiri/routing/transfer_time_settings.h"
 #include "nigiri/td_footpath.h"
@@ -106,8 +108,52 @@ using start_time_t = std::variant<unixtime_t, interval<unixtime_t>>;
 
 using td_offsets_t = hash_map<location_idx_t, std::vector<routing::td_offset>>;
 
+struct offset_map_t : public hash_map<location_idx_t, offset> {
+  using map_t = hash_map<location_idx_t, offset>;
+  using map_t::map_t;
+
+  offset_map_t() = default;
+  offset_map_t(std::initializer_list<offset> const offsets) {
+    for (auto const& o : offsets) {
+      add(o);
+    }
+  }
+  offset_map_t(std::vector<offset> const& offsets) {
+    reserve(offsets.size());
+    for (auto const& o : offsets) {
+      add(o);
+    }
+  }
+
+  void add(offset const& o) {
+    auto const [it, inserted] = emplace(o.target(), o);
+    if (!inserted && o.duration() < it->second.duration()) {
+      it->second = o;
+    }
+  }
+
+  friend map_t::iterator begin(offset_map_t& m) { return m.begin(); }
+  friend map_t::iterator end(offset_map_t& m) { return m.end(); }
+  friend map_t::const_iterator begin(offset_map_t const& m) {
+    return m.begin();
+  }
+  friend map_t::const_iterator end(offset_map_t const& m) { return m.end(); }
+};
+
 struct query {
   void flip_dir();
+  query flip() const;  // a copy for the other direction
+  // Aligned:
+  //   - FWD (arriveBy=false) + extend later
+  //   - BWD (arriveBy=true) + extend earlier
+  //   - on-trip
+  // Opposed:
+  //   - FWD (arriveBy=false) + extend earlier
+  //   - BWD (arriveBy=true) + extend later
+  bool is_aligned(direction) const;
+  bool is_ontrip() const {
+    return std::holds_alternative<unixtime_t>(start_time_);
+  }
   query& sanitize(timetable const&);
   bool operator==(query const& o) const;
 
@@ -116,21 +162,20 @@ struct query {
       nigiri::routing::location_match_mode::kExact};
   location_match_mode dest_match_mode_{
       nigiri::routing::location_match_mode::kExact};
-  bool use_start_footpaths_{false};
-  std::vector<offset> start_{}, destination_{};
+  offset_map_t start_{}, destination_{};
   td_offsets_t td_start_{}, td_dest_{};
   duration_t max_start_offset_{kMaxTravelTime};
   std::uint8_t max_transfers_{kMaxTransfers};
   duration_t max_travel_time_{kMaxTravelTime};
   unsigned min_connection_count_{0U};
+  bool strict_min_connection_count_{false};
   bool extend_interval_earlier_{false};
   bool extend_interval_later_{false};
   std::optional<interval<unixtime_t>> max_interval_{};
   profile_idx_t prf_idx_{0};
   clasz_mask_t allowed_claszes_{all_clasz_allowed()};
-  bool require_bike_transport_{false};
-  bool require_car_transport_{false};
-  bool no_compulsory_reservation_{false};
+  clasz_mask_t avoided_claszes_{to_mask(clasz::kAir)};
+  filter_mask_t required_filters_{0U};
   transfer_time_settings transfer_time_settings_{};
   std::vector<via_stop> via_stops_{};
   std::optional<duration_t> fastest_direct_{};
@@ -138,6 +183,13 @@ struct query {
   bool slow_direct_{false};
   double fastest_slow_direct_factor_{2.0};
 };
+
+day_idx_t base_day(timetable const&, query const&);
+
+inline filter_mask_t required_filters(query const& q) {
+  return q.required_filters_ |
+         (q.prf_idx_ == kWheelchairProfile ? kWheelchairSections : 0U);
+}
 
 }  // namespace nigiri::routing
 

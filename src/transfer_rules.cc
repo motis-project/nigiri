@@ -27,16 +27,14 @@ bool has_transfer_rules(timetable const& tt, transport_idx_t const t) {
   });
 }
 
-section_rules get_section_rules(timetable const& tt,
-                                merged_trips_idx_t const section) {
+trip_rules get_trip_rules(timetable const& tt, trip_idx_t const trip) {
   auto const& tr = tt.transfer_rules_;
-  auto const trip = tt.merged_trips_[section].front();
-  return {.trips_ = rules_of(tr.trip_rules_, trip),
-          .routes_ = rules_of(tr.route_rules_, route_id_of(tt, trip))};
+  return {.trip_ = rules_of(tr.trip_rules_, trip),
+          .route_ = rules_of(tr.route_rules_, route_id_of(tt, trip))};
 }
 
 void add_stop_rules(timetable const& tt,
-                    section_rules const& section,
+                    trip_rules const& rules,
                     event_type const ev,
                     location_idx_t const base,
                     signature_t& sig) {
@@ -49,12 +47,34 @@ void add_stop_rules(timetable const& tt,
       sig.push_back(s);
     }
   };
-  for (auto const s : rules_at(section.trips_, root)) {
+  for (auto const s : rules_at(rules.trip_, root)) {
     add(s);
   }
-  for (auto const s : rules_at(section.routes_, root)) {
+  for (auto const s : rules_at(rules.route_, root)) {
     add(s);
   }
+}
+
+// rules(k): the rules of section k of `t`
+template <typename Rules>
+void stop_signature(timetable const& tt,
+                    transport_idx_t const t,
+                    Rules&& rules,
+                    stop_idx_t const i,
+                    location_idx_t const base,
+                    signature_t& sig) {
+  auto const seq = tt.route_location_seq_[tt.transport_route_[t]];
+  auto const stp = stop{seq[i]};
+  auto const single = tt.transport_to_trip_section_[t].size() == 1U;
+  sig.clear();
+  if (i != 0U && stp.out_allowed()) {
+    add_stop_rules(tt, rules(single ? 0U : i - 1U), event_type::kArr, base,
+                   sig);
+  }
+  if (i + 1U != seq.size() && stp.in_allowed()) {
+    add_stop_rules(tt, rules(single ? 0U : i), event_type::kDep, base, sig);
+  }
+  utl::erase_duplicates(sig);
 }
 
 void get_stop_signature(timetable const& tt,
@@ -62,20 +82,32 @@ void get_stop_signature(timetable const& tt,
                         stop_idx_t const i,
                         location_idx_t const base,
                         signature_t& sig) {
-  auto const seq = tt.route_location_seq_[tt.transport_route_[t]];
-  auto const stp = stop{seq[i]};
   auto const sections = tt.transport_to_trip_section_[t];
-  auto const rules = [&](unsigned const k) {
-    return get_section_rules(tt, sections[sections.size() == 1U ? 0U : k]);
-  };
-  sig.clear();
-  if (i != 0U && stp.out_allowed()) {
-    add_stop_rules(tt, rules(i - 1U), event_type::kArr, base, sig);
+  stop_signature(
+      tt, t,
+      [&](unsigned const k) {
+        return get_trip_rules(tt, tt.merged_trips_[sections[k]].front());
+      },
+      i, base, sig);
+}
+
+void get_transport_rules(timetable const& tt,
+                         transport_idx_t const t,
+                         std::vector<trip_rules>& rules) {
+  rules.clear();
+  for (auto const s : tt.transport_to_trip_section_[t]) {
+    rules.push_back(get_trip_rules(tt, tt.merged_trips_[s].front()));
   }
-  if (i + 1U != seq.size() && stp.in_allowed()) {
-    add_stop_rules(tt, rules(i), event_type::kDep, base, sig);
-  }
-  utl::erase_duplicates(sig);
+}
+
+void get_stop_signature(timetable const& tt,
+                        transport_idx_t const t,
+                        std::span<trip_rules const> rules,
+                        stop_idx_t const i,
+                        location_idx_t const base,
+                        signature_t& sig) {
+  stop_signature(
+      tt, t, [&](unsigned const k) { return rules[k]; }, i, base, sig);
 }
 
 transfer_rule_idx_t get_more_specific(timetable const& tt,

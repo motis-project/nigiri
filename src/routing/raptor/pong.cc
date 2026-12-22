@@ -47,16 +47,6 @@ interval<unixtime_t> pong_search_interval(direction const search_dir,
       std::min(q.max_travel_time_ + min_look_ahead, kMaxTravelTime));
 }
 
-constexpr auto const kPruneWithPingBounds = true;
-
-// Pong traverses huge parts of the timetable to collect the requested number
-// of journeys. Journeys departing (kFwd) / arriving (!kFwd) weeks or months
-// after / before the queried start time are most likely not interesting for
-// the user, so the search is capped at this distance from the query start
-// time. Six days (instead of a full week) prevents a query on a Monday from
-// reporting journeys on the following / previous Monday.
-constexpr auto const kMaxLookAhead = 6_days;
-
 std::optional<std::array<journey::leg, 3U>> get_earliest_alternative(
     timetable const& tt,
     rt_timetable const* rtt,
@@ -66,8 +56,9 @@ std::optional<std::array<journey::leg, 3U>> get_earliest_alternative(
     unixtime_t const from_arr,
     unixtime_t const to_dep) {
   auto const direct_query = make_alternative_query(tt, rtt, q, from, to);
-  auto cursor =
-      get_direct_journeys<direction::kForward>(tt, rtt, direct_query, from_arr);
+  auto const direct_candidates = get_direct_candidates(tt, rtt, direct_query);
+  auto cursor = get_direct_journeys<direction::kForward>(
+      tt, rtt, direct_query, direct_candidates, from_arr);
   if (!cursor) {
     return std::nullopt;
   }
@@ -83,22 +74,20 @@ routing_result pong(timetable const& tt,
                     rt_timetable const* rtt,
                     search_state& s_state,
                     AlgoState& r_state,
-                    query q,
-                    std::optional<std::chrono::seconds> timeout) {
+                    query const q) {
+  using namespace gpu;
   constexpr auto kFwd = (SearchDir == direction::kForward);
+  constexpr auto const kGpu = std::is_same_v<AlgoState, gpu_raptor_state>;
 
-  using ping_algo_t =
-      std::conditional_t<std::is_same_v<AlgoState, gpu::gpu_raptor_state>,
-                         gpu::gpu_raptor<SearchDir, false>,
-                         raptor<SearchDir, Rt, Vias, search_mode::kOneToOne>>;
-  using pong_algo_t = std::conditional_t<
-      std::is_same_v<AlgoState, gpu::gpu_raptor_state>,
-      gpu::gpu_raptor<flip(SearchDir), kPruneWithPingBounds>,
-      raptor<flip(SearchDir), Rt, Vias, search_mode::kOneToOne>>;
+  using ping_algo_t = std::conditional_t<kGpu, gpu_raptor<SearchDir, false>,
+                                         raptor<SearchDir, Rt, Vias>>;
+  using pong_algo_t =
+      std::conditional_t<kGpu, gpu_raptor<flip(SearchDir), true>,
+                         raptor<flip(SearchDir), Rt, Vias>>;
 
   s_state.results_.clear();
 
-  auto const processing_start_time = std::chrono::steady_clock::now();
+  UTL_START_TIMING(processing);
 
   auto const fastest_direct = get_fastest_direct(tt, q, SearchDir);
   auto const search_interval = utl::visit(
@@ -107,101 +96,18 @@ routing_result pong(timetable const& tt,
       [](unixtime_t const start_time) {
         return interval<unixtime_t>{start_time, start_time};
       });
-  auto const base_day =
-      day_idx_t{std::chrono::duration_cast<date::days>(
-                    std::chrono::round<std::chrono::days>(
-                        search_interval.from_ +
-                        ((search_interval.to_ - search_interval.from_) / 2)) -
-                    tt.internal_interval().from_)
-                    .count()};
-
   auto const lookahead_end = kFwd ? search_interval.from_ + kMaxLookAhead
                                   : search_interval.to_ - kMaxLookAhead;
 
-  // ====
-  // PING
-  // ----
-  auto ping_dist_to_dest = std::vector<std::uint16_t>{};
-  auto ping_is_dest = bitvec{};
-  auto ping_is_via = std::array<bitvec, kMaxVias>{};
-  collect_destinations(tt, rtt, q.destination_, q.dest_match_mode_,
-                       ping_is_dest, ping_dist_to_dest);
-  for (auto const [i, via] : utl::enumerate(q.via_stops_)) {
-    collect_via_destinations(tt, rtt, via.location_, ping_is_via[i]);
-  }
-
-  auto lb_time = std::chrono::steady_clock::duration{};
-  auto const ping_lb_start = std::chrono::steady_clock::now();
-  auto ping_lb = std::vector<std::uint16_t>{};
-  if constexpr (ping_algo_t::kUseLowerBounds) {
-    dijkstra(tt, rtt, q, SearchDir, ping_lb);
-  }
-  lb_time += std::chrono::steady_clock::now() - ping_lb_start;
-
-  auto ping = ping_algo_t{tt,
-                          rtt,
-                          r_state,
-                          ping_is_dest,
-                          ping_is_via,
-                          ping_dist_to_dest,
-                          q.td_dest_,
-                          ping_lb,
-                          q.via_stops_,
-                          base_day,
-                          q.allowed_claszes_,
-                          q.require_bike_transport_,
-                          q.require_car_transport_,
-                          q.prf_idx_ == 2U,
-                          q.no_compulsory_reservation_,
-                          q.transfer_time_settings_,
-                          q.prf_idx_};
-
-  // ====
-  // PONG
-  // ----
-  q.flip_dir();
-
-  auto pong_dist_to_dest = std::vector<std::uint16_t>{};
-  auto pong_is_dest = bitvec{};
-  collect_destinations(tt, rtt, q.destination_, q.dest_match_mode_,
-                       pong_is_dest, pong_dist_to_dest);
-
-  auto pong_is_via = std::array<bitvec, kMaxVias>{};
-  for (auto const [i, via] : utl::enumerate(q.via_stops_)) {
-    collect_via_destinations(tt, rtt, via.location_, pong_is_via[i]);
-  }
-
-  auto const pong_lb_start = std::chrono::steady_clock::now();
-  auto pong_lb = std::vector<std::uint16_t>{};
-  if constexpr (pong_algo_t::kUseLowerBounds) {
-    if (kPruneWithPingBounds) {
-      pong_lb.assign(rtt == nullptr ? tt.n_locations() : rtt->n_locations(),
-                     0U);
-    } else {
-      dijkstra(tt, rtt, q, flip(SearchDir), pong_lb);
-    }
-  }
-  lb_time += std::chrono::steady_clock::now() - pong_lb_start;
-
-  auto pong = pong_algo_t{tt,
-                          rtt,
-                          r_state,
-                          pong_is_dest,
-                          pong_is_via,
-                          pong_dist_to_dest,
-                          q.td_dest_,
-                          pong_lb,
-                          q.via_stops_,
-                          base_day,
-                          q.allowed_claszes_,
-                          q.require_bike_transport_,
-                          q.require_car_transport_,
-                          q.prf_idx_ == 2U,
-                          q.no_compulsory_reservation_,
-                          q.transfer_time_settings_,
-                          q.prf_idx_};
-
-  q.flip_dir();
+  // ---- SETUP ----
+  UTL_START_TIMING(setup);
+  auto const qf = q.flip();
+  auto const& journey_q = kFwd ? q : qf;
+  auto ping = ping_algo_t{tt, rtt, r_state, q};
+  auto pong = pong_algo_t{tt, rtt, r_state, qf, false};
+  auto const prepared_ping = prepare_starts(SearchDir, tt, rtt, q);
+  auto const prepared_pong = prepare_starts(flip(SearchDir), tt, rtt, qf);
+  UTL_STOP_TIMING(setup);
 
   // ========
   // >> PLAY!
@@ -210,10 +116,8 @@ routing_result pong(timetable const& tt,
   auto result = routing_result{
       .journeys_ = &s_state.results_,
       .interval_ = search_interval,
-      .search_stats_ =
-          {.lb_time_ = static_cast<std::uint64_t>(
-               std::chrono::duration_cast<std::chrono::milliseconds>(lb_time)
-                   .count())},
+      .search_stats_ = {.setup_time_ =
+                            static_cast<std::uint64_t>(UTL_TIMING_MS(setup))},
       .algo_stats_ = {}};
   auto start_time =
       kFwd ? search_interval.from_ : search_interval.to_ - duration_t{1};
@@ -230,35 +134,21 @@ routing_result pong(timetable const& tt,
                                    j.travel_time() <= q.max_travel_time_));
     });
   };
-  auto const is_timeout_reached = [&]() {
-    if (timeout) {
-      return (std::chrono::steady_clock::now() - processing_start_time) >=
-             *timeout;
-    }
-    return false;
-  };
   while ((is_better(start_time, end_time) ||
-          get_result_count(true) + get_result_count(false) <
-              2 * q.min_connection_count_) &&
+          (q.strict_min_connection_count_
+               ? get_result_count(false) < q.min_connection_count_
+               : get_result_count(true) + get_result_count(false) <
+                     2 * q.min_connection_count_)) &&
          tt.external_interval().contains(start_time) &&
-         is_better(start_time, lookahead_end) && !is_timeout_reached()) {
-    // ----
-    // PING
-    // ----
+         is_better(start_time, lookahead_end)) {
+    // ---- 1. PING ----
     trace_pong("START_TIME={}", start_time);
 
     starts.clear();
-    get_starts(SearchDir, tt, rtt, start_time, q.start_, q.td_start_,
-               q.via_stops_, q.max_start_offset_, q.start_match_mode_,
-               q.use_start_footpaths_, starts, false, q.prf_idx_,
-               q.transfer_time_settings_);
+    get_starts(SearchDir, tt, rtt, start_time, q, prepared_ping, starts);
     ping.reset_arrivals();
     ping.next_start_time();
-    for (auto const& s : starts) {
-      trace_pong("--- PING START: {} at time_at_start={} time_at_stop={}",
-                 loc{tt, s.stop_}, s.time_at_start_, s.time_at_stop_);
-      ping.add_start(s.stop_, s.time_at_stop_, s.v_);
-    }
+    ping.add_starts(starts);
     auto worst_time_at_dest = std::array<unixtime_t, kMaxTransfers + 2U>{};
     worst_time_at_dest.fill(
         start_time +
@@ -289,29 +179,16 @@ routing_result pong(timetable const& tt,
       return a.transfers_ > b.transfers_;
     });
 
-    // ----
-    // PONG
-    // ----
-    if constexpr (kPruneWithPingBounds) {
-      // Has to happen before pong.reset_arrivals() wipes the shared
-      // round_times the ping search just filled.
-      ping.fill_bounds(ping_results.begin()->transfers_ + std::size_t{1U});
-    }
-    q.flip_dir();
+    // ---- 2. PONG ----
+    auto const ping_bounds =
+        ping.fill_bounds(ping_results.begin()->transfers_ + std::size_t{1U});
     pong.reset_arrivals();
     auto const run_pong = [&](auto& po, journey& ping_j) {
       starts.clear();
-      get_starts(flip(SearchDir), tt, rtt, ping_j.dest_time_, q.start_,
-                 q.td_start_, q.via_stops_, q.max_start_offset_,
-                 q.start_match_mode_,
-                 q.start_match_mode_ != location_match_mode::kIntermodal,
-                 starts, false, q.prf_idx_, q.transfer_time_settings_);
+      get_starts(flip(SearchDir), tt, rtt, ping_j.dest_time_, qf, prepared_pong,
+                 starts);
       po.next_start_time();
-      for (auto const& s : starts) {
-        trace_pong("---- PONG START: {} at time_at_start={} time_at_stop={}",
-                   loc{tt, s.stop_}, s.time_at_start_, s.time_at_stop_);
-        po.add_start(s.stop_, s.time_at_stop_, s.v_);
-      }
+      po.add_starts(starts);
       auto pong_worst_time_at_dest =
           std::array<unixtime_t, kMaxTransfers + 2U>{};
       pong_worst_time_at_dest.fill(ping_j.start_time_);
@@ -330,14 +207,16 @@ routing_result pong(timetable const& tt,
         throw utl::fail(
             "no pong for transfers={}, start_time={} found, journeys={}",
             ping_j.transfers_, ping_j.dest_time_,
-            s_state.results_.els_ | std::views::transform(&journey::criteria));
+            s_state.results_.els_ | std::views::transform([](journey const& j) {
+              return j.criteria();
+            }));
       }
 
       trace_pong("---- HIT [updating ping start time {} -> {}]\n",
                  ping_j.start_time_, match->dest_time_);
       if (!match->is_reconstructed_ && !match->error_) {
         try {
-          po.reconstruct(q, *match);
+          po.reconstruct(qf, journey_q, *match);
         } catch (std::exception const& e) {
           match->error_ = true;
           log(log_lvl::error, "pong", "reconstruct failed: {}", e.what());
@@ -363,19 +242,19 @@ routing_result pong(timetable const& tt,
         continue;
       }
 
-      if constexpr (kPruneWithPingBounds) {
-        pong.set_bounds(ping_j.transfers_ + 1U);
-      }
+      pong.set_bounds(ping_bounds, ping_j.transfers_ + 1U);
       run_pong(pong, ping_j);
     }
-    q.flip_dir();
 
-    // NEXT
+    // ---- 3. ADVANCE ----
     auto const first_it =
         utl::min_element(ping_results, [&](journey const& a, journey const& b) {
           return is_better(a.start_time_, b.start_time_);
         });
-    auto const next = first_it->start_time_ + duration_t{kFwd ? 1 : -1};
+    auto const found = first_it->start_time_ + duration_t{kFwd ? 1 : -1};
+    auto const limit =
+        kFwd ? start_time + kMinLookAhead : start_time - kMinLookAhead;
+    auto const next = is_better(found, limit) ? found : limit;
 
     if (!is_better(start_time, next)) {
       throw utl::fail("no pong progress: start_time={}, next={}", start_time,
@@ -384,7 +263,8 @@ routing_result pong(timetable const& tt,
 
     trace_pong("AFTER {} [next={}]:\n\t{}", start_time, next,
                fmt::join(s_state.results_.els_ |
-                             std::views::transform(&journey::criteria),
+                             std::views::transform(
+                                 [](journey const& j) { return j.criteria(); }),
                          "\n\t"));
 
     start_time = next;
@@ -417,28 +297,22 @@ routing_result pong(timetable const& tt,
     std::swap(x.start_time_, x.dest_time_);
   }
 
-  auto const searched_until =
+  auto searched_until =
       is_better(lookahead_end, start_time) ? lookahead_end : start_time;
+  if (!(kFwd ? q.extend_interval_later_ : q.extend_interval_earlier_) &&
+      is_better(end_time, searched_until)) {
+    searched_until = end_time;
+  }
   result.interval_ = {
       kFwd ? search_interval.from_ : searched_until + duration_t{1},
       kFwd ? searched_until : search_interval.to_};
   result.algo_stats_ = (ping.get_stats() + pong.get_stats()).to_map();
   result.search_stats_.execute_time_ =
-      std::chrono::duration_cast<std::chrono::milliseconds>(
-          (std::chrono::steady_clock::now() - processing_start_time));
+      std::chrono::milliseconds{UTL_GET_TIMING_MS(processing)};
 
   for (auto& j : s_state.results_) {
-    auto const swap = [](location_idx_t const l) -> location_idx_t {
-      switch (to_idx(l)) {
-        case to_idx(get_special_station(special_station::kStart)):
-          return get_special_station(special_station::kEnd);
-        case to_idx(get_special_station(special_station::kEnd)):
-          return get_special_station(special_station::kStart);
-        default: return l;
-      }
-    };
-    j.legs_.front().from_ = swap(j.legs_.front().from_);
-    j.legs_.back().to_ = swap(j.legs_.back().to_);
+    j.legs_.front().from_ = flip_special_station(j.legs_.front().from_);
+    j.legs_.back().to_ = flip_special_station(j.legs_.back().to_);
   }
 
   auto const iv = result.interval_;
@@ -451,7 +325,8 @@ routing_result pong(timetable const& tt,
 
   trace_pong("RESULT:\n\t{}",
              fmt::join(s_state.results_.els_ |
-                           std::views::transform(&journey::criteria),
+                           std::views::transform(
+                               [](journey const& j) { return j.criteria(); }),
                        "\n\t"));
 
   if constexpr (!kFwd) {
@@ -511,25 +386,21 @@ routing_result pong_with_vias(timetable const& tt,
                               rt_timetable const* rtt,
                               search_state& s_state,
                               AlgoState& r_state,
-                              query q,
-                              std::optional<std::chrono::seconds> timeout) {
+                              query q) {
   if (rtt == nullptr) {
-    return pong<SearchDir, false, Vias>(tt, rtt, s_state, r_state, std::move(q),
-                                        timeout);
+    return pong<SearchDir, false, Vias>(tt, rtt, s_state, r_state,
+                                        std::move(q));
   } else {
-    return pong<SearchDir, true, Vias>(tt, rtt, s_state, r_state, std::move(q),
-                                       timeout);
+    return pong<SearchDir, true, Vias>(tt, rtt, s_state, r_state, std::move(q));
   }
 }
 
 template <direction SearchDir, typename AlgoState>
-routing_result pong_search_with_dir(
-    timetable const& tt,
-    rt_timetable const* rtt,
-    search_state& s_state,
-    AlgoState& r_state,
-    query q,
-    std::optional<std::chrono::seconds> timeout) {
+routing_result pong_search_with_dir(timetable const& tt,
+                                    rt_timetable const* rtt,
+                                    search_state& s_state,
+                                    AlgoState& r_state,
+                                    query q) {
   q.sanitize(tt);
 
   if (rtt != nullptr &&
@@ -541,21 +412,21 @@ routing_result pong_search_with_dir(
 
   if constexpr (std::is_same_v<AlgoState, gpu::gpu_raptor_state>) {
     utl::verify(q.via_stops_.empty(), "GPU raptor does not support vias");
-    return pong_with_vias<SearchDir, 0>(tt, rtt, s_state, r_state, std::move(q),
-                                        timeout);
+    return pong_with_vias<SearchDir, 0>(tt, rtt, s_state, r_state,
+                                        std::move(q));
   } else {
     static_assert(kMaxVias == 2, "pong.cc needs to be adjusted for kMaxVias");
     switch (q.via_stops_.size()) {
       case 0:
       default:
         return pong_with_vias<SearchDir, 0>(tt, rtt, s_state, r_state,
-                                            std::move(q), timeout);
+                                            std::move(q));
       case 1:
         return pong_with_vias<SearchDir, 1>(tt, rtt, s_state, r_state,
-                                            std::move(q), timeout);
+                                            std::move(q));
       case 2:
         return pong_with_vias<SearchDir, 2>(tt, rtt, s_state, r_state,
-                                            std::move(q), timeout);
+                                            std::move(q));
     }
   }
 }
@@ -566,14 +437,13 @@ routing_result pong_search(timetable const& tt,
                            search_state& s_state,
                            AlgoState& r_state,
                            query q,
-                           direction search_dir,
-                           std::optional<std::chrono::seconds> timeout) {
+                           direction search_dir) {
   if (search_dir == direction::kForward) {
     return pong_search_with_dir<direction::kForward>(tt, rtt, s_state, r_state,
-                                                     std::move(q), timeout);
+                                                     std::move(q));
   } else {
     return pong_search_with_dir<direction::kBackward>(tt, rtt, s_state, r_state,
-                                                      std::move(q), timeout);
+                                                      std::move(q));
   }
 }
 
@@ -582,8 +452,7 @@ template routing_result pong_search(timetable const&,
                                     search_state&,
                                     raptor_state&,
                                     query,
-                                    direction,
-                                    std::optional<std::chrono::seconds>);
+                                    direction);
 
 #if defined(NIGIRI_CUDA)
 template routing_result pong_search(timetable const&,
@@ -591,8 +460,7 @@ template routing_result pong_search(timetable const&,
                                     search_state&,
                                     gpu::gpu_raptor_state&,
                                     query,
-                                    direction,
-                                    std::optional<std::chrono::seconds>);
+                                    direction);
 #endif
 
 }  // namespace nigiri::routing
