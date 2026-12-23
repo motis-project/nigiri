@@ -67,7 +67,8 @@ hash_map<std::string, fare_media_idx_t> parse_media(
     timetable& tt, std::string_view file_content, fares& f) {
   struct fare_media_record {
     utl::csv_col<utl::cstr, UTL_NAME("fare_media_id")> fare_media_id_;
-    utl::csv_col<utl::cstr, UTL_NAME("fare_media_name")> fare_media_name_;
+    utl::csv_col<cista::raw::generic_string, UTL_NAME("fare_media_name")>
+        fare_media_name_;
     utl::csv_col<unsigned, UTL_NAME("fare_media_type")> fare_media_type_;
   };
 
@@ -91,7 +92,8 @@ hash_map<std::string, fare_product_idx_t> parse_products(
     hash_map<std::string, rider_category_idx_t> const& rider_categories) {
   struct fare_product_record {
     utl::csv_col<utl::cstr, UTL_NAME("fare_product_id")> fare_product_id_;
-    utl::csv_col<utl::cstr, UTL_NAME("fare_product_name")> fare_product_name_;
+    utl::csv_col<cista::raw::generic_string, UTL_NAME("fare_product_name")>
+        fare_product_name_;
     utl::csv_col<utl::cstr, UTL_NAME("fare_media_id")> fare_media_id_;
     utl::csv_col<double, UTL_NAME("amount")> amount_;
     utl::csv_col<utl::cstr, UTL_NAME("currency")> currency_;
@@ -319,7 +321,9 @@ hash_map<std::string, area_idx_t> parse_areas(timetable& tt,
                                               std::string_view file_content) {
   struct area_record {
     utl::csv_col<utl::cstr, UTL_NAME("area_id")> area_id_;
-    utl::csv_col<std::optional<utl::cstr>, UTL_NAME("area_name")> area_name_;
+    utl::csv_col<std::optional<cista::raw::generic_string>,
+                 UTL_NAME("area_name")>
+        area_name_;
   };
 
   auto m = hash_map<std::string, area_idx_t>{};
@@ -327,7 +331,7 @@ hash_map<std::string, area_idx_t> parse_areas(timetable& tt,
     m.emplace(r.area_id_->view(), area_idx_t{m.size()});
     tt.areas_.push_back(area{.id_ = tt.strings_.store(r.area_id_->view()),
                              .name_ = r.area_name_
-                                          ->transform([&](utl::cstr const& x) {
+                                          ->transform([&](auto const& x) {
                                             return tt.strings_.store(x.view());
                                           })
                                           .value_or(string_idx_t::invalid())});
@@ -351,7 +355,8 @@ hash_map<std::string, network_idx_t> parse_networks(
     timetable& tt, std::string_view file_content, fares& f) {
   struct network_record {
     utl::csv_col<utl::cstr, UTL_NAME("network_id")> network_id_;
-    utl::csv_col<std::optional<utl::cstr>, UTL_NAME("network_name")>
+    utl::csv_col<std::optional<cista::raw::generic_string>,
+                 UTL_NAME("network_name")>
         network_name_;
   };
 
@@ -359,7 +364,7 @@ hash_map<std::string, network_idx_t> parse_networks(
   utl::for_each_row<network_record>(file_content, [&](network_record const& r) {
     get_or_create_network(tt, f, m, r.network_id_->view(),
                           r.network_name_
-                              ->transform([&](utl::cstr const& x) {
+                              ->transform([&](auto const& x) {
                                 return tt.strings_.store(x.view());
                               })
                               .value_or(string_idx_t::invalid()));
@@ -553,7 +558,7 @@ hash_map<std::string, rider_category_idx_t> parse_rider_categories(
     std::string_view file_content, fares& f, timetable& tt) {
   struct rider_category_record {
     utl::csv_col<utl::cstr, UTL_NAME("rider_category_id")> rider_category_id_;
-    utl::csv_col<utl::cstr, UTL_NAME("rider_category_name")>
+    utl::csv_col<cista::raw::generic_string, UTL_NAME("rider_category_name")>
         rider_category_name_;
     utl::csv_col<int, UTL_NAME("is_default_fare_category")>
         is_default_fare_category_;

@@ -1468,3 +1468,57 @@ TEST(fares, tickets_reference_bought_products) {
       (std::vector<ticket_t>{{0U, 1U, std::nullopt, 1U}, {0U, 0U, 1U, 1U}}),
       tickets(o.travelers_[2]));
 }
+
+namespace {
+
+// CSV escaping: a quote inside a quoted field is written twice ("").
+constexpr auto const kQuotedNames = R"(
+# networks.txt
+network_id,network_name
+N,"Net ""1"""
+
+# route_networks.txt
+network_id,route_id
+N,line1
+
+# areas.txt
+area_id,area_name
+a,"Area ""X"""
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+card,"Card ""Plus""",2
+
+# rider_categories.txt
+rider_category_id,rider_category_name,is_default_fare_category,eligibility_url
+adult,"Adult ""18+""",1,
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+pass,"Muni 1-month ""A"" pass",card,104.00,USD
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg,N,pass
+)";
+
+}  // namespace
+
+TEST(fares, quoted_names_are_unescaped) {
+  auto const tt = loader::load(
+      mem_dir::read(fmt::format("{}{}", kBasicTimetable, kQuotedNames)),
+      {2022_y / January / 1, 2022_y / December / 1});
+  ASSERT_EQ(1U, tt.fares_.size());
+  auto const& f = tt.fares_[source_idx_t{0}];
+
+  // The display names are stored without the CSV escaping.
+  EXPECT_EQ("Muni 1-month \"A\" pass",
+            tt.strings_.get(f.fare_products_[fare_product_idx_t{0}][0].name_));
+  EXPECT_EQ("Card \"Plus\"",
+            tt.strings_.get(f.fare_media_[fare_media_idx_t{0}].name_));
+  EXPECT_EQ(
+      "Adult \"18+\"",
+      tt.strings_.get(f.rider_categories_[rider_category_idx_t{0}].name_));
+  EXPECT_EQ("Net \"1\"", tt.strings_.get(f.networks_[network_idx_t{0}].name_));
+  EXPECT_EQ("Area \"X\"", tt.strings_.get(tt.areas_[area_idx_t{0}].name_));
+}
