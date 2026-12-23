@@ -18,6 +18,7 @@
 #include "utl/erase_duplicates.h"
 #include "utl/helpers/algorithm.h"
 #include "utl/parser/arg_parser.h"
+#include "utl/raii.h"
 
 #include "fmt/core.h"
 
@@ -1006,8 +1007,9 @@ void updater::affects_alerts(rt_timetable& rtt,
       if (!route_id.has_value()) {
         continue;
       }
-      rtt.alerts_.route_id_[src_idx_][*route_id].push_back(
-          {direction_id_t::invalid(), location_idx_t::invalid(), alert});
+      rtt.alerts_.route_id_.push_back(
+          {{src_idx_, *route_id},
+           {direction_id_t::invalid(), location_idx_t::invalid(), alert}});
     }
   }
 
@@ -1019,7 +1021,7 @@ void updater::affects_alerts(rt_timetable& rtt,
     if (stop == location_idx_t::invalid()) {
       continue;
     }
-    rtt.alerts_.location_.at(stop).push_back(alert);
+    rtt.alerts_.location_.push_back({stop, alert});
   }
 }
 
@@ -1154,6 +1156,7 @@ statistics updater::update(rt_timetable& rtt, pugi::xml_document const& doc) {
       break;
   }
 
+  auto const sort_alerts = utl::finally{[&]() { rtt.alerts_.sort(); }};
   for (auto const vdv_alert :
        children(doc, "Siri", "ServiceDelivery", "SituationExchangeDelivery",
                 "Situations", "PtSituationElement")) {

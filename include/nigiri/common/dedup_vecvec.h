@@ -2,6 +2,9 @@
 
 #include <cstdint>
 #include <algorithm>
+#include <iterator>
+#include <utility>
+#include <vector>
 
 #include "nigiri/types.h"
 
@@ -65,5 +68,33 @@ struct dedup_vecvec {
   vector_map<K, sequence_idx_t> sequence_;
   sequences_t sequences_;
 };
+
+template <typename K, typename V>
+using sparse_dedup_vecvec = sparse_vecvec<K, V, dedup_vecvec<std::uint32_t, V>>;
+
+template <typename K, typename V>
+sparse_dedup_vecvec<K, V> make_sparse_vecvec(dedup_vecvec<K, V>&& d) {
+  auto v = sparse_dedup_vecvec<K, V>{};
+  if (d.sequence_.empty()) {
+    return v;
+  }
+
+  auto counts = std::vector<std::uint32_t>(d.sequences_.size());
+  for (auto const s : d.sequence_) {
+    ++counts[s];
+  }
+  auto const top = static_cast<std::uint32_t>(
+      std::distance(begin(counts), std::ranges::max_element(counts)));
+
+  v.data_.sequences_ = std::move(d.sequences_);
+  v.data_.sequence_.push_back(top);
+  for (auto const s : d.sequence_) {
+    v.add_key(s != top);
+    if (s != top) {
+      v.data_.sequence_.push_back(s);
+    }
+  }
+  return v;
+}
 
 }  // namespace nigiri

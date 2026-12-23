@@ -254,14 +254,14 @@ TEST(rt, coverage_needs_rt) {
 
   // No real-time data at all: nothing can be affected, for any profile ...
   EXPECT_FALSE(rtt.affects(interval{t(0h), t(24h)}, 0U));
-  EXPECT_FALSE(rtt.affects(interval{t(0h), t(24h)}, 1U));
+  EXPECT_FALSE(rtt.affects(interval{t(0h), t(24h)}, kWheelchairProfile));
   // ... except a profile that has time dependent footpaths, which `coverage_`
   // does not track.
-  rtt.has_td_footpaths_out_[1U].set(location_idx_t{0U}, true);
-  EXPECT_TRUE(rtt.affects(interval{t(0h), t(24h)}, 1U));
+  rtt.has_td_footpaths_out_[kWheelchairProfile].set(location_idx_t{0U}, true);
+  EXPECT_TRUE(rtt.affects(interval{t(0h), t(24h)}, kWheelchairProfile));
   EXPECT_FALSE(rtt.affects(interval{t(0h), t(24h)}, 0U));
-  rtt.has_td_footpaths_out_[1U].set(location_idx_t{0U}, false);
-  EXPECT_FALSE(rtt.affects(interval{t(0h), t(24h)}, 1U));
+  rtt.has_td_footpaths_out_[kWheelchairProfile].set(location_idx_t{0U}, false);
+  EXPECT_FALSE(rtt.affects(interval{t(0h), t(24h)}, kWheelchairProfile));
 
   rtt.coverage_ = rtt.coverage_.hull(interval{t(10h), t(12h)});
 

@@ -205,19 +205,19 @@ TEST(routing, needs_rt_profile) {
   auto q = q_at(at_8(2019_y / June / 1));
   EXPECT_FALSE(needs_rt<direction::kForward>(tt, rtt, q));
 
-  q.prf_idx_ = 1U;
+  q.prf_idx_ = kWheelchairProfile;
   EXPECT_FALSE(needs_rt<direction::kForward>(tt, rtt, q));
 
   // The bitvecs are only sized for the timetable's profiles; the test
   // timetable has just the default one.
-  rtt.has_td_footpaths_out_[1U].resize(tt.n_locations());
-  rtt.has_td_footpaths_in_[1U].resize(tt.n_locations());
-  rtt.has_td_footpaths_out_[1U].set(location_idx_t{0U}, true);
+  rtt.has_td_footpaths_out_[kWheelchairProfile].resize(tt.n_locations());
+  rtt.has_td_footpaths_in_[kWheelchairProfile].resize(tt.n_locations());
+  rtt.has_td_footpaths_out_[kWheelchairProfile].set(location_idx_t{0U}, true);
   EXPECT_TRUE(needs_rt<direction::kForward>(tt, rtt, q));
   EXPECT_FALSE(needs_rt<direction::kForward>(tt, rtt, q_at(q.start_time_)));
 
-  rtt.has_td_footpaths_out_[1U].set(location_idx_t{0U}, false);
-  rtt.has_td_footpaths_in_[1U].set(location_idx_t{0U}, true);
+  rtt.has_td_footpaths_out_[kWheelchairProfile].set(location_idx_t{0U}, false);
+  rtt.has_td_footpaths_in_[kWheelchairProfile].set(location_idx_t{0U}, true);
   EXPECT_TRUE(needs_rt<direction::kForward>(tt, rtt, q));
 }
 
@@ -291,11 +291,11 @@ TEST(routing, pong_needs_rt_no_coverage_and_profile) {
   EXPECT_FALSE(pong_needs_rt<direction::kForward>(tt, rtt, q, kMinLookAhead));
 
   // A profile without time dependent footpaths does not need it either ...
-  q.prf_idx_ = 1U;
+  q.prf_idx_ = kWheelchairProfile;
   EXPECT_FALSE(pong_needs_rt<direction::kForward>(tt, rtt, q, kMinLookAhead));
 
   // ... one with does: they are not tracked by the coverage.
-  rtt.has_td_footpaths_in_[1U].resize(tt.n_locations());
-  rtt.has_td_footpaths_in_[1U].set(location_idx_t{0U}, true);
+  rtt.has_td_footpaths_in_[kWheelchairProfile].resize(tt.n_locations());
+  rtt.has_td_footpaths_in_[kWheelchairProfile].set(location_idx_t{0U}, true);
   EXPECT_TRUE(pong_needs_rt<direction::kForward>(tt, rtt, q, kMinLookAhead));
 }

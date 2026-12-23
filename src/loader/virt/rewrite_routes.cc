@@ -10,7 +10,6 @@
 
 #include "nigiri/loader/import_context.h"
 #include "nigiri/common/interval.h"
-#include "nigiri/common/sparse_vecvec.h"
 #include "nigiri/shapes_storage.h"
 #include "nigiri/stop.h"
 #include "nigiri/timetable.h"
