@@ -664,32 +664,6 @@ clasz frun::get_clasz() const {
   return clasz::kOther;
 }
 
-void frun::for_each_trip(
-    std::function<void(trip_idx_t const, interval<stop_idx_t> const)> const&
-        callback) const {
-  if (t_.t_idx_ == transport_idx_t::invalid()) {
-    callback(trip_idx_t::invalid(), stop_range_);
-    return;
-  }
-  auto curr_trip_idx = trip_idx_t::invalid();
-  auto curr_from = stop_idx_t{0U};
-  for (auto const [from, to] :
-       utl::pairwise(interval{stop_idx_t{0U}, stop_range_.to_})) {
-    auto const trip_idx =
-        (*this)[static_cast<stop_idx_t>(from - stop_range_.from_)]  //
-            .get_trip_idx(event_type::kDep);
-    if (trip_idx == curr_trip_idx) {
-      continue;
-    }
-    if (from != 0U) {
-      callback(curr_trip_idx, interval{curr_from, to});
-    }
-    curr_trip_idx = trip_idx;
-    curr_from = from;
-  }
-  callback(curr_trip_idx, interval{curr_from, stop_range_.to_});
-}
-
 void frun::for_each_shape_point(
     shapes_storage const* shapes_data,
     interval<stop_idx_t> const range,
