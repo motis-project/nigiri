@@ -117,7 +117,8 @@ transfer_rule_idx_t get_more_specific(timetable const& tt,
   // -> deterministic ordering accross imports
   // -> loader and real-time updates choose the same rule
   auto const& rules = tt.transfer_rules_.rules_;
-  return std::tie(rules[a].specificity_, a) < std::tie(rules[b].specificity_, b)
+  return std::tie(rules[a].specificity_, rules[a].duration_, a) <
+                 std::tie(rules[b].specificity_, rules[b].duration_, b)
              ? b
              : a;
 }
