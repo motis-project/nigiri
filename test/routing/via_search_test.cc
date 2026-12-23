@@ -1733,14 +1733,20 @@ TEST(routing, via_test_37_A_D_via_V_td_footpath_to_dest) {
   // A -> D via V: T2 to V, T3 to D (11:00). T1 reaches X at 10:30, and a
   // time-dependent footpath walks on to D (10:35) - without having been at V,
   // so it does not end the search.
-  constexpr auto const kProfile = kFootProfile;
+  // Only the wheelchair profile has time-dependent footpaths. It boards only
+  // wheelchair accessible trips: all trips are.
+  constexpr auto const kProfile = kWheelchairProfile;
+  auto trips = std::vector<test::trip_def>{
+      {"T1", "R1", {{"A", "10:00"}, {"X", "10:30"}}},
+      {"T2", "R2", {{"A", "10:00"}, {"V", "10:20"}}},
+      {"T3", "R3", {{"V", "10:40"}, {"D", "11:00"}}},
+      {"T4", "R4", {{"X", "10:40"}, {"D", "10:50"}}}};
+  for (auto& t : trips) {
+    t.wheelchair_accessible_ = true;
+  }
   auto tt = load_timetable(test::feed(
       {{"A", 0.0, 1.0}, {"X", 0.1, 1.0}, {"V", 0.2, 1.0}, {"D", 0.3, 1.0}},
-      {{"T1", "R1", {{"A", "10:00"}, {"X", "10:30"}}},
-       {"T2", "R2", {{"A", "10:00"}, {"V", "10:20"}}},
-       {"T3", "R3", {{"V", "10:40"}, {"D", "11:00"}}},
-       {"T4", "R4", {{"X", "10:40"}, {"D", "10:50"}}}},
-      ""));
+      trips, ""));
   tt.locations_.footpaths_out_[kProfile].resize(tt.n_locations());
   tt.locations_.footpaths_in_[kProfile].resize(tt.n_locations());
   tt.fwd_search_lb_graph_[kProfile] = tt.fwd_search_lb_graph_[kDefaultProfile];

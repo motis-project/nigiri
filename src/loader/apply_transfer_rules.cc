@@ -47,8 +47,8 @@ void apply_unqualified_rules(
   }
   utl::sort(order,
             [&](transfer_rule_idx_t const a, transfer_rule_idx_t const b) {
-              return std::tie(rules[a].specificity_, a) <
-                     std::tie(rules[b].specificity_, b);
+              return std::tie(rules[a].specificity_, rules[a].duration_, a) <
+                     std::tie(rules[b].specificity_, rules[b].duration_, b);
             });
   auto const for_each_stop = [&](location_idx_t const l, auto&& fn) {
     routing::for_each_meta(tt, nullptr,

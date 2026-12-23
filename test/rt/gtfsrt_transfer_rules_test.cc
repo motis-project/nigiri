@@ -1078,7 +1078,7 @@ TEST(gtfsrt_transfer_rules, rule_stop_is_its_platform) {
         static_cast<std::uint32_t>(rtt.alerts_.impact_period_.size())};
     rtt.alerts_.impact_period_.emplace_back(
         std::vector<interval<unixtime_t>>{});  // no period: always active
-    rtt.alerts_.location_[lidx(*tt, "S")].push_back(alert);
+    rtt.alerts_.location_.push_back({lidx(*tt, "S"), alert});
 
     auto const fr = resolve(*tt, rtt, "F");  // run_stop points into it
     auto const stop = fr[1U];

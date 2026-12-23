@@ -97,6 +97,7 @@ struct trip_def {
   std::string_view block_{};
   unsigned day_{0U};  // runs on day_ .. day_ + n_days_ - 1 (0 = kDay)
   unsigned n_days_{1U};
+  bool wheelchair_accessible_{false};  // trips.txt wheelchair_accessible=1
 };
 
 // Routes are taken from the trips, plus the ones rules name without a trip.
@@ -145,10 +146,11 @@ inline std::string feed(std::vector<stop_def> const& stops,
     s += fmt::format("{},AG,{},,3\n", r, r);
   }
 
-  s += "\n# trips.txt\nroute_id,service_id,trip_id,block_id\n";
+  s += "\n# trips.txt\nroute_id,service_id,trip_id,block_id,"
+       "wheelchair_accessible\n";
   for (auto const& x : trips) {
-    s += fmt::format("{},{},{},{}\n", x.route_, service(x.day_, x.n_days_),
-                     x.id_, x.block_);
+    s += fmt::format("{},{},{},{},{}\n", x.route_, service(x.day_, x.n_days_),
+                     x.id_, x.block_, x.wheelchair_accessible_ ? "1" : "");
   }
 
   s += "\n# stop_times.txt\n"

@@ -79,6 +79,7 @@ elseif (NOT MSVC)
         -Wall
         -Wextra
         -Wno-array-bounds
+        -Wno-stringop-overflow
         -Wno-maybe-uninitialized
         -Wno-dangling-reference)
 else ()

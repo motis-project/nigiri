@@ -13,7 +13,6 @@
 
 #include "nigiri/common/dedup_vecvec.h"
 #include "nigiri/common/interval.h"
-#include "nigiri/common/sparse_vecvec.h"
 #include "nigiri/event_times.h"
 #include "nigiri/fares.h"
 #include "nigiri/footpath.h"
