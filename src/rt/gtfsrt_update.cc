@@ -5,6 +5,7 @@
 
 #include "utl/helpers/algorithm.h"
 #include "utl/pairwise.h"
+#include "utl/raii.h"
 #include "utl/verify.h"
 
 #include "geo/latlng.h"
@@ -759,6 +760,7 @@ statistics gtfsrt_update_msg(timetable const& tt,
                      msg.header().timestamp());
   span->SetAttribute("nigiri.gtfsrt.total_entities", msg.entity_size());
 
+  auto const sort_alerts = utl::finally{[&]() { rtt.alerts_.sort(); }};
   for (auto const& entity : msg.entity()) {
     auto const unsupported = [&](bool const is_set, char const* field,
                                  int& stat) {

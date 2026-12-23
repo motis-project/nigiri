@@ -211,10 +211,10 @@ TEST(rt, gtfs_rt_alert_agency) {
 
   // weird
   handle_alert(today, tt, rtt, source_idx_t{1}, "tag", a, stats);
-  EXPECT_EQ(0, rtt.alerts_.agency_[provider_idx_t{0}].size());
+  EXPECT_EQ(0U, values_of(rtt.alerts_.agency_, provider_idx_t{0}).size());
 
   handle_alert(today, tt, rtt, source_idx_t{0}, "tag", a, stats);
-  EXPECT_EQ(1, rtt.alerts_.agency_[provider_idx_t{0}].size());
+  EXPECT_EQ(1U, values_of(rtt.alerts_.agency_, provider_idx_t{0}).size());
 
   auto const idx = alert_idx_t{0};
   ASSERT_EQ(1, rtt.alerts_.communication_period_[idx].size());
@@ -249,7 +249,7 @@ TEST(rt, gtfs_rt_alert_active_period_fallback) {
   active->set_end(1200);
 
   handle_alert(today, tt, rtt, source_idx_t{0}, "tag", a, stats);
-  EXPECT_EQ(1, rtt.alerts_.agency_[provider_idx_t{0}].size());
+  EXPECT_EQ(1U, values_of(rtt.alerts_.agency_, provider_idx_t{0}).size());
 
   auto const idx = alert_idx_t{0};
   ASSERT_EQ(1, rtt.alerts_.communication_period_[idx].size());
@@ -286,7 +286,7 @@ TEST(rt, gtfs_rt_alert_trip_without_start_date) {
   // The trip is not modified: no realtime transport must be created for it.
   auto const t = trip_idx_t{0};
   EXPECT_EQ(0, rtt.alerts_.rt_transport_.size());
-  ASSERT_EQ(1, rtt.alerts_.trip_[t].size());
+  ASSERT_EQ(1U, values_of(rtt.alerts_.trip_, t).size());
 
   auto const alerts_on = [&](date::year_month_day const d) {
     return alerts_for(rtt, tt, run_on(tt, d));
@@ -310,7 +310,7 @@ TEST(rt, gtfs_rt_alert_trip_without_start_date) {
   handle_alert(today, tt, rtt, source_idx_t{0}, "tag", b, stats);
 
   auto const open_ended = alert_idx_t{1};
-  ASSERT_EQ(2, rtt.alerts_.trip_[t].size());
+  ASSERT_EQ(2U, values_of(rtt.alerts_.trip_, t).size());
   ASSERT_EQ(1, rtt.alerts_.impact_period_[open_ended].size());
   EXPECT_EQ(unixtime_t::max(), rtt.alerts_.impact_period_[open_ended][0].to_);
 
@@ -330,6 +330,19 @@ TEST(rt, gtfs_rt_alert_trip_without_start_date) {
   while_b->set_start(1692266700);  // 2023-08-17T10:05Z
   while_b->set_end(1692267000);  // 2023-08-17T10:10Z
   handle_alert(today, tt, rtt, source_idx_t{0}, "tag", d, stats);
+
+  // handle_alert only appends: trip_ now holds trip 0 (a, b), B (c), trip 0
+  // (d). gtfsrt_update_msg sorts once per message, called directly the test
+  // has to sort before looking alerts up.
+  rtt.alerts_.sort();
+
+  // Sorted by trip, then by stop and alert: trip 0 has a (0), b (1) and d (3)
+  // (none names a stop), c (2) is on B.
+  auto const on_t = values_of(rtt.alerts_.trip_, t);
+  ASSERT_EQ(3U, on_t.size());
+  EXPECT_EQ(alert_idx_t{0}, on_t[0].alert_);
+  EXPECT_EQ(alert_idx_t{1}, on_t[1].alert_);
+  EXPECT_EQ(alert_idx_t{3}, on_t[2].alert_);
 
   auto both = run_on(tt, 2023_y / August / 17);
   both.stop_range_.to_ = stop_idx_t{30U};
@@ -359,7 +372,7 @@ TEST(rt, gtfs_rt_alert_trip_with_start_date) {
   // Naming a run must not copy it into the realtime timetable.
   auto const t = trip_idx_t{0};
   EXPECT_EQ(0, rtt.alerts_.rt_transport_.size());
-  ASSERT_EQ(1, rtt.alerts_.trip_[t].size());
+  ASSERT_EQ(1U, values_of(rtt.alerts_.trip_, t).size());
 
   // The run of 2023-08-10 has the alert, the one of 2023-08-11 does not.
   EXPECT_EQ(1, alerts_for(rtt, tt, run_on(tt, 2023_y / August / 10)));
@@ -396,8 +409,18 @@ TEST(rt, gtfs_rt_alert_route_type) {
   *sel->mutable_stop_id() = "2351";
   handle(at_stop);
 
-  ASSERT_EQ(2, rtt.alerts_.route_type_[src][route_type_t{0}].size());
-  ASSERT_EQ(1, rtt.alerts_.route_type_[src][route_type_t{3}].size());
+  // handle_alert only appends: route_type_ holds route types 0, 3, 0.
+  // gtfsrt_update_msg sorts once per message, called directly the test has to
+  // sort before looking alerts up.
+  rtt.alerts_.sort();
+
+  using route_type_key = pair<source_idx_t, route_type_t>;
+  ASSERT_EQ(2U, values_of(rtt.alerts_.route_type_,
+                          route_type_key{src, route_type_t{0}})
+                    .size());
+  ASSERT_EQ(1U, values_of(rtt.alerts_.route_type_,
+                          route_type_key{src, route_type_t{3}})
+                    .size());
 
   auto const r = run_on(tt, 2023_y / August / 10);
 
@@ -454,8 +477,8 @@ TEST(rt, gtfs_rt_alert_bad_trip_descriptor) {
 
   // Alerts from entities 2 and 3 exist, nothing dangling from entity 1.
   ASSERT_EQ(2, rtt.alerts_.communication_period_.size());
-  auto const by_trip = rtt.alerts_.trip_[trip_idx_t{0}];
-  ASSERT_EQ(2, by_trip.size());
+  auto const by_trip = values_of(rtt.alerts_.trip_, trip_idx_t{0});
+  ASSERT_EQ(2U, by_trip.size());
   EXPECT_EQ(alert_idx_t{0}, by_trip[0].alert_);
   EXPECT_EQ(alert_idx_t{1}, by_trip[1].alert_);
 }

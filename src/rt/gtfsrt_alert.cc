@@ -126,13 +126,13 @@ void handle_alert(date::sys_days const today,
       try {
         if (td.has_trip_id() && !td.has_start_date() && !td.has_start_time()) {
           for_each_trip(tt, src, td.trip_id(), [&](trip_idx_t const t) {
-            alerts.trip_[t].push_back({stop, alert_idx});
+            alerts.trip_.push_back({t, {stop, alert_idx}});
             found = true;
           });
         } else {
           resolve_static(today, tt, src, td,
                          [&](run const& r, trip_idx_t const t) {
-                           alerts.trip_[t].push_back({stop, alert_idx, r.t_});
+                           alerts.trip_.push_back({t, {stop, alert_idx, r.t_}});
                            found = true;
                            return utl::continue_t::kContinue;
                          });
@@ -171,7 +171,8 @@ void handle_alert(date::sys_days const today,
         continue;
       }
 
-      alerts.route_id_[src][*route_id].push_back({direction, stop, alert_idx});
+      alerts.route_id_.push_back(
+          {{src, *route_id}, {direction, stop, alert_idx}});
     } else if (x.has_agency_id()) {  // 2) by agency_id -> route_type -> stop_id
       auto const agency = x.has_agency_id()
                               ? tt.get_provider_idx(x.agency_id(), src)
@@ -182,7 +183,7 @@ void handle_alert(date::sys_days const today,
             "tag={}, agency_id={} not found", tag, x.agency_id());
         continue;
       }
-      alerts.agency_[agency].push_back({route_type, stop, alert_idx});
+      alerts.agency_.push_back({agency, {route_type, stop, alert_idx}});
     } else if (x.has_route_type()) {  // 3) by route_type -> stop_id
       if (x.route_type() > 1702 || x.route_type() < 0) {
         ++stats.alert_invalid_route_type_;
@@ -191,12 +192,9 @@ void handle_alert(date::sys_days const today,
         continue;
       }
 
-      auto& by_route_type = alerts.route_type_[src];
-      by_route_type.resize(std::max<route_type_t::value_t>(
-          by_route_type.size(), to_idx(route_type) + 1U));
-      by_route_type[route_type].push_back({stop, alert_idx});
+      alerts.route_type_.push_back({{src, route_type}, {stop, alert_idx}});
     } else if (x.has_stop_id()) {  // 4) by stop_id
-      rtt.alerts_.location_.at(stop).push_back(alert_idx);
+      rtt.alerts_.location_.push_back({stop, alert_idx});
     } else {
       ++stats.alert_empty_selector_;
       log(log_lvl::debug, "nigiri.gtfs.resolve.alert.route_type",

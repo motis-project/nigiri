@@ -8,6 +8,7 @@
 #include "nigiri/rt/run.h"
 #include "nigiri/string_store.h"
 #include "nigiri/timetable.h"
+#include "nigiri/transfer_rules.h"
 #include "nigiri/types.h"
 
 namespace nigiri {
@@ -79,20 +80,24 @@ enum class alert_stop_match : std::uint8_t {
 
 struct alerts {
   struct by_route_id {
+    CISTA_COMPARABLE()
     direction_id_t direction_;
     location_idx_t l_;
     alert_idx_t alert_;
   };
   struct by_agency {
+    CISTA_COMPARABLE()
     route_type_t route_type_;
     location_idx_t l_;
     alert_idx_t alert_;
   };
   struct by_rt_transport {
+    CISTA_COMPARABLE()
     location_idx_t l_;
     alert_idx_t alert_;
   };
   struct by_trip {
+    CISTA_COMPARABLE()
     location_idx_t l_;
     alert_idx_t alert_;
     transport t_{transport::invalid()};
@@ -185,14 +190,16 @@ struct alerts {
       }
     }
 
-    for (auto const& a : trip_[t]) {
+    for (auto const& a : values_of(trip_, t)) {
       if ((!a.t_.is_valid() || a.t_ == r.t_) && matches_location(a.l_) &&
           impacts(a.alert_, time)) {
         alerts.insert(a.alert_);
       }
     }
 
-    for (auto const& a : route_id_[src][route_id_idx]) {
+    for (auto const& a :
+         values_of(route_id_,
+                   pair<source_idx_t, route_id_idx_t>{src, route_id_idx})) {
       if ((a.direction_ == direction_id_t::invalid() ||
            a.direction_ == direction) &&
           matches_location(a.l_) && impacts(a.alert_, time)) {
@@ -200,7 +207,7 @@ struct alerts {
       }
     }
 
-    for (auto const& a : agency_[agency]) {
+    for (auto const& a : values_of(agency_, agency)) {
       if ((a.route_type_ == route_type_t::invalid() ||
            a.route_type_ == route_type) &&
           matches_location(a.l_) && impacts(a.alert_, time)) {
@@ -208,18 +215,16 @@ struct alerts {
       }
     }
 
-    auto const& by_route_type = route_type_[src];
-    if (to_idx(route_type) < by_route_type.size()) {
-      for (auto const& a : by_route_type[route_type]) {
-        if (matches_location(a.l_) && impacts(a.alert_, time)) {
-          alerts.insert(a.alert_);
-        }
+    for (auto const& a : values_of(
+             route_type_, pair<source_idx_t, route_type_t>{src, route_type})) {
+      if (matches_location(a.l_) && impacts(a.alert_, time)) {
+        alerts.insert(a.alert_);
       }
     }
 
     for (auto const x : {l, parent}) {
       if (x != location_idx_t::invalid()) {
-        for (auto const& a : location_[x]) {
+        for (auto const a : values_of(location_, x)) {
           if (impacts(a, time)) {
             alerts.insert(a);
           }
@@ -230,13 +235,20 @@ struct alerts {
     return alerts;
   }
 
+  void sort() {
+    utl::sort(trip_);
+    utl::sort(route_id_);
+    utl::sort(agency_);
+    utl::sort(route_type_);
+    utl::sort(location_);
+  }
+
   paged_vecvec<rt_transport_idx_t, by_rt_transport> rt_transport_;
-  paged_vecvec<trip_idx_t, by_trip> trip_;
-  vector_map<source_idx_t, paged_vecvec<route_id_idx_t, by_route_id>> route_id_;
-  paged_vecvec<provider_idx_t, by_agency> agency_;
-  vector_map<source_idx_t, paged_vecvec<route_type_t, by_route_type>>
-      route_type_;
-  paged_vecvec<location_idx_t, alert_idx_t> location_;
+  vector<pair<trip_idx_t, by_trip>> trip_;
+  vector<pair<pair<source_idx_t, route_id_idx_t>, by_route_id>> route_id_;
+  vector<pair<provider_idx_t, by_agency>> agency_;
+  vector<pair<pair<source_idx_t, route_type_t>, by_route_type>> route_type_;
+  vector<pair<location_idx_t, alert_idx_t>> location_;
 
   vecvec<alert_idx_t, interval<unixtime_t>> communication_period_;
   vecvec<alert_idx_t, interval<unixtime_t>> impact_period_;

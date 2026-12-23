@@ -21,6 +21,7 @@
 #include "cista/containers/nvec.h"
 #include "cista/containers/optional.h"
 #include "cista/containers/rtree.h"
+#include "cista/containers/sparse_vecvec.h"
 #include "cista/containers/string.h"
 #include "cista/containers/tuple.h"
 #include "cista/containers/variant.h"
@@ -95,6 +96,11 @@ using cista::holds_alternative;
 
 template <typename K, typename V, typename SizeType = cista::base_t<K>>
 using vecvec = cista::raw::vecvec<K, V, SizeType>;
+
+template <typename K, typename V, typename Data = vecvec<std::uint32_t, V>>
+using sparse_vecvec = cista::raw::sparse_vecvec<K, V, Data>;
+
+using cista::raw::make_sparse_vecvec;
 
 template <typename K,
           typename V,
@@ -217,7 +223,7 @@ constexpr auto const kBikeProfile = profile_idx_t{4U};
 static constexpr auto const kNProfiles = profile_idx_t{5U};
 
 constexpr bool has_profile_td_footpaths(profile_idx_t const prf_idx) {
-  return prf_idx != kDefaultProfile;
+  return prf_idx == kWheelchairProfile;
 }
 static_assert(!has_profile_td_footpaths(kDefaultProfile) &&
               has_profile_td_footpaths(kWheelchairProfile));
