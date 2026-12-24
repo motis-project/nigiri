@@ -109,6 +109,9 @@ struct fixture {
                          {2024_y / June / 16, 2024_y / June / 19})} {}
 
   // from the first m access stops: m pareto journeys
+  // The search starts 5 * (N + 1) min before 09:00: label g reaches A<g> at
+  // 08:55 - 5 * g, before Q<g> departs (09:00 + 10 * g at the earliest), for
+  // any N.
   routing::query query(unsigned const m) const {
     auto starts = std::vector<routing::offset>{};
     for (auto g = 0U; g != m; ++g) {
@@ -117,7 +120,8 @@ struct fixture {
           duration_t{5U * (n_ - g)}, 0U);
     }
     return {
-        .start_time_ = unixtime_t{sys_days{2024_y / June / 17} + 3h},
+        .start_time_ = unixtime_t{sys_days{2024_y / June / 17} + 9h -
+                                  duration_t{5U * (n_ + 1U)}},
         .start_match_mode_ = routing::location_match_mode::kIntermodal,
         .dest_match_mode_ = routing::location_match_mode::kIntermodal,
         .start_ = starts,
@@ -205,11 +209,11 @@ TEST(gpu_mcraptor, capacity_overflows_throw) {
             "arena=true",
             1U,
             "3 breadcrumbs per journey (2 rides + egress), arena of 8"},
-           {{65U},
+           {{97U},
             {},
             "route_bag=true",
             4U,
-            "65 boardings at S, the pairwise scan holds 64 per stop"}}) {
+            "97 boardings at S, the pairwise scan holds 96 per stop"}}) {
     auto const f = fixture{c.per_stop_};
     ASSERT_EQ(f.n_, run_cpu(f.tt_, f.query(f.n_)).size()) << c.what_;
 
