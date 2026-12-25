@@ -86,6 +86,18 @@ void for_each_trip(timetable const& tt,
   }
 }
 
+bool shares_trip(timetable const& tt,
+                 repointed_trips_t const& moved_trips,
+                 transport_idx_t const a,
+                 transport_idx_t const b) {
+  auto shared = false;
+  for_each_trip(tt, moved_trips, a, [&](trip_idx_t const x) {
+    for_each_trip(tt, moved_trips, b,
+                  [&](trip_idx_t const y) { shared = shared || x == y; });
+  });
+  return shared;
+}
+
 void repoint_trips(timetable const& tt,
                    import_context& ctx,
                    repointed_trips_t& moved_trips,
@@ -328,7 +340,8 @@ bool merge_route_pair(timetable& tt,
       // empties the absorbed transport's days, so the live state would hide
       // every further duplicate of it - and report it as unique instead.
       if (!(tt.bitfields_[before[a_t]] & tt.bitfields_[before[b_t]]).any() ||
-          !is_duplicate(tt, ctx, a_route, b_route, a_t, b_t, n_stops, budget)) {
+          !is_duplicate(tt, ctx, a_route, b_route, a_t, b_t, n_stops, budget) ||
+          shares_trip(tt, moved_trips, a_t, b_t)) {
         continue;
       }
 
