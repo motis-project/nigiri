@@ -110,10 +110,12 @@ bool join(timetable const& tt,
                auto const networks_match =
                    jr.from_network_ == network_a && jr.to_network_ == network_b;
                auto const stops_match =
-                   (jr.from_stop_ == location_idx_t::invalid() &&
-                    jr.to_stop_ == location_idx_t::invalid()) ||
-                   ((jr.from_stop_ == from_station || jr.from_stop_ == from) &&
-                    (jr.to_stop_ == to_station || jr.to_stop_ == to));
+                   jr.from_stop_ == location_idx_t::invalid() &&
+                           jr.to_stop_ == location_idx_t::invalid()
+                       ? from_station == to_station
+                       : (jr.from_stop_ == from_station ||
+                          jr.from_stop_ == from) &&
+                             (jr.to_stop_ == to_station || jr.to_stop_ == to);
                return networks_match && stops_match;
              }) != end(fare.fare_leg_join_rules_);
 }
@@ -142,9 +144,6 @@ timeframe_group_idx_t match_timeframe(timetable const& tt,
                                       location_idx_t const l,
                                       transport_idx_t const t,
                                       unixtime_t const time) {
-  if (f.timeframes_.empty()) {
-    return timeframe_group_idx_t::invalid();
-  }
   auto const stop_tz = tt.locations_.location_timezones_.at(l);
   auto const& tz = tt.timezones_.at(
       stop_tz == timezone_idx_t::invalid()
@@ -152,11 +151,11 @@ timeframe_group_idx_t match_timeframe(timetable const& tt,
           : stop_tz);
   auto const base_day = std::chrono::time_point_cast<date::days>(
       to_local_time(tz, tt.internal_interval_days().from_));
-  auto const local_time = to_local_time(tz, time);
-  auto const day = std::chrono::time_point_cast<date::days>(local_time);
-  auto const day_idx = static_cast<std::size_t>((day - base_day).count());
   for (auto i = timeframe_group_idx_t{0U}; i != f.timeframes_.size(); ++i) {
     for (auto const& tf : f.timeframes_[i]) {
+      auto const local_time = to_local_time(tz, time);
+      auto const day = std::chrono::time_point_cast<date::days>(local_time);
+      auto const day_idx = static_cast<std::size_t>((day - base_day).count());
       if (day + tf.start_time_ <= local_time &&
           local_time < day + tf.end_time_ &&  //
           day_idx < tf.service_.size() && tf.service_.test(day_idx)) {
@@ -308,6 +307,7 @@ fare_leg match_leg_rule(timetable const& tt,
       }
     });
   });
+  utl::erase_duplicates(matching_rules);
   utl::sort(matching_rules, [&](fares::fare_leg_rule const& a,
                                 fares::fare_leg_rule const& b) {
     auto const ap = f.fare_products_[a.fare_product_].front();
@@ -433,33 +433,25 @@ bool is_applicable(fares const& f,
   return rider_ok && media_ok;
 }
 
-// min price over all product rows of that product (applicable for the profile)
-std::optional<fares::fare_product> cheapest(
-    fares const& f,
-    fare_profile const& pr,
-    fare_media_idx_t const media,
-    fare_product_idx_t const p,
-    std::optional<fares::fare_product> const& init = std::nullopt) {
-  auto min = init;
-  for (auto const& x : f.fare_products_[p]) {
-    if (is_applicable(f, pr, x) &&
-        (media == fare_media_idx_t::invalid() ||
-         x.media_ == fare_media_idx_t::invalid() || x.media_ == media) &&
-        (!min || x.amount_ < min->amount_)) {
-      min = x;
-    }
-  }
-  return min;
+auto leg_products(fare_leg const& l) {
+  return l.rule_ | sv::transform(&fares::fare_leg_rule::fare_product_);
 }
 
-// min price over all matching rules + their products applicable for the profile
+// min price over all product rows of the products (applicable for the profile)
 std::optional<fares::fare_product> cheapest(fares const& f,
                                             fare_profile const& pr,
                                             fare_media_idx_t const media,
-                                            fare_leg const& l) {
+                                            auto&& products) {
   auto min = std::optional<fares::fare_product>{};
-  for (auto const& rule : l.rule_) {
-    min = cheapest(f, pr, media, rule.fare_product_, min);
+  for (auto const p : products) {
+    for (auto const& x : f.fare_products_[p]) {
+      if (is_applicable(f, pr, x) &&
+          (media == fare_media_idx_t::invalid() ||
+           x.media_ == fare_media_idx_t::invalid() || x.media_ == media) &&
+          (!min || x.amount_ < min->amount_)) {
+        min = x;
+      }
+    }
   }
   return min;
 }
@@ -473,15 +465,15 @@ void for_each_fare_transfer_product(fares const& f,
 
   // Buy leg products according to the transfer rule.
   if (t.rules_.front().fare_transfer_type_ != ftt::kAB) {
-    buy_fn(cheapest(f, pr, media, t.legs_.front()));
+    buy_fn(cheapest(f, pr, media, leg_products(t.legs_.front())));
   }
 
   for (auto const [i, r] : utl::enumerate(t.rules_)) {
-    auto const next = cheapest(f, pr, media, t.legs_[i + 1U]);
+    auto const next = cheapest(f, pr, media, leg_products(t.legs_[i + 1U]));
 
     // Buy the transfer product for each transfer.
     if (r.fare_product_ != fare_product_idx_t::invalid()) {
-      auto transfer = cheapest(f, pr, media, r.fare_product_);
+      auto transfer = cheapest(f, pr, media, sv::single(r.fare_product_));
       if (transfer.has_value()) {
         transfer->amount_ = std::max(
             transfer->amount_, next.has_value() ? -next->amount_ : cost_t{0});
@@ -504,9 +496,11 @@ void for_each_cheapest_product(fares const& f,
     for_each_fare_transfer_product(f, pr, media, t, buy_fn);
   } else {
     // single leg
-    buy_fn(cheapest(f, pr, media, t.legs_.front()));
+    buy_fn(cheapest(f, pr, media, leg_products(t.legs_.front())));
   }
 }
+
+constexpr auto const kUnpriced = std::numeric_limits<cost_t>::max() / 1024;
 
 std::optional<cost_t> price_of(fares const& f,
                                fare_profile const& pr,
@@ -522,7 +516,9 @@ std::optional<cost_t> price_of(fares const& f,
     }
   };
   for_each_cheapest_product(f, pr, media, t, add);
-  return !t.rules_.empty() && missing ? std::nullopt : std::optional{sum};
+  return !t.rules_.empty() && missing
+             ? std::nullopt
+             : std::optional{missing ? sum + kUnpriced : sum};
 }
 
 std::optional<fare_media_idx_t> transfer_media(fares const& f,
@@ -640,15 +636,16 @@ std::vector<fare_profile> collect_profiles(fares const& f,
   return profiles;
 }
 
-std::pair<cost_t, std::vector<candidate_idx_t>> cheapest_cover(
-    fares const& f, fare_profile const& pr, fare_candidates_t const& cands) {
+std::vector<candidate_idx_t> cheapest_cover(fares const& f,
+                                            fare_profile const& pr,
+                                            fare_candidates_t const& cands) {
   // Cheapest cover of legs [i, n) by standalone legs and transfers.
   struct cover {
     cost_t cost_;
     candidate_idx_t candidate_;
   };
   auto const n = cands.size();
-  auto best = std::vector<cover>(n + 1U, {{}, candidate_idx_t{0U}});
+  auto best = std::vector<cover>(n + 1U);
   for (auto i = n; i-- != 0U;) {
     best[i] = {std::numeric_limits<cost_t>::max(), candidate_idx_t::invalid()};
     for (auto const [c, t] : utl::enumerate(cands[from_leg_idx_t{i}])) {
@@ -671,18 +668,19 @@ std::pair<cost_t, std::vector<candidate_idx_t>> cheapest_cover(
        i += cands[from_leg_idx_t{i}][to_idx(entries.back())].legs_.size()) {
     entries.push_back(best[i].candidate_);
   }
-  return {best[0].cost_, std::move(entries)};
+  return entries;
 }
 
 fare_option::traveler buy(fares const& f,
                           fare_profile const& pr,
-                          std::vector<fare_transfer> const& transfers,
-                          cost_t const total) {
+                          std::vector<fare_transfer> const& transfers) {
   auto traveler =
       fare_option::traveler{pr, std::nullopt, string_idx_t::invalid()};
+  auto total = cost_t{0};
   auto currencies = std::vector<string_idx_t>{};
   auto const add = [&](std::optional<fares::fare_product> const& x) {
     if (x.has_value()) {
+      total += x->amount_;
       currencies.push_back(x->currency_code_);
     }
   };
@@ -716,7 +714,7 @@ std::vector<fare_option> get_fare_options(timetable const& tt,
     auto const first_option = options.size();
     auto covers = std::vector<std::vector<candidate_idx_t>>{};
     for (auto const& pr : profiles) {
-      auto const [total, cover] = cheapest_cover(f, pr, cands);
+      auto const cover = cheapest_cover(f, pr, cands);
       auto const k = static_cast<std::size_t>(
           std::distance(begin(covers), utl::find(covers, cover)));
       if (k == covers.size()) {
@@ -730,7 +728,7 @@ std::vector<fare_option> get_fare_options(timetable const& tt,
         covers.emplace_back(cover);
       }
       auto& o = options[first_option + k];
-      o.travelers_.push_back(buy(f, pr, o.transfers_, total));
+      o.travelers_.push_back(buy(f, pr, o.transfers_));
     }
   }
   return options;

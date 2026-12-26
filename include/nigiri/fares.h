@@ -1,5 +1,7 @@
 #pragma once
 
+#include <compare>
+
 #include "nigiri/routing/journey.h"
 #include "nigiri/string_store.h"
 #include "nigiri/types.h"
@@ -56,6 +58,8 @@ struct fares {
   };
 
   struct fare_leg_rule {
+    std::strong_ordering operator<=>(fare_leg_rule const&) const = default;
+
     std::int32_t rule_priority_{0};
     network_idx_t network_;
     area_idx_t from_area_;

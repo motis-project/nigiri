@@ -70,7 +70,8 @@ hash_map<std::string, area_set_idx_t> parse_area_sets(
         }
         auto const idx = utl::get_or_create(m, r.area_set_id_->view(), [&]() {
           auto const i = area_set_idx_t{m.size()};
-          f.area_set_ids_.emplace_back(tt.strings_.store(r.area_id_->view()));
+          f.area_set_ids_.emplace_back(
+              tt.strings_.store(r.area_set_id_->view()));
           f.area_sets_.emplace_back(std::initializer_list<area_idx_t>{});
           return i;
         });

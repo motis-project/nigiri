@@ -582,6 +582,35 @@ TEST(fares, leg_join_rule_stop_with_transfer_rules) {
   }
 }
 
+// The join rule of kAreaSets (HSL -> HSL) has no stops: T1 and T2 are only
+// joined if T1 ends and T2 starts at the same station. In the second
+// timetable, T2 starts at B2 (no common station with B, a short walk away).
+TEST(fares, leg_join_rule_without_stops_same_station) {
+  auto const t2_from_b2 = [](std::string s) {
+    auto const replace = [&](std::string_view const from,
+                             std::string_view const to) {
+      s.replace(s.find(from), from.size(), to);
+    };
+    replace("B,B,,0.02,1.03,,\n", "B,B,,0.02,1.03,,\nB2,B2,,0.0201,1.0301,,\n");
+    replace("T2,00:35:00,00:35:00,B,1,0,0", "T2,00:35:00,00:35:00,B2,1,0,0");
+    return s +
+           "\n# transfers.txt\n"
+           "from_stop_id,to_stop_id,transfer_type,min_transfer_time\n"
+           "B,B2,2,120\n";
+  };
+
+  // Change at B: one effective fare leg.
+  EXPECT_NE(
+      std::string::npos,
+      fares_a_to_c(kAreaSets, "", kBasicTimetable).find("** JOINED WITH"));
+
+  // Change from B to B2: two fare legs.
+  EXPECT_EQ(
+      std::string::npos,
+      fares_a_to_c(kAreaSets, "", t2_from_b2(std::string{kBasicTimetable}))
+          .find("** JOINED WITH"));
+}
+
 TEST(fares, simple_fares) {
   auto tt =
       loader::load(mem_dir::read(fmt::format("{}{}{}", kBasicTimetable,
@@ -1273,6 +1302,111 @@ TEST(fares, unpriced_leg_does_not_decide_other_legs) {
   // free, total 0 in the currency of the free tickets for T1 and T2.
   EXPECT_EQ((traveler_summary_t{fare_profile{}, 0, "EUR"}),
             options.front().first.front());
+}
+
+// T1 (network N1): single 2.00 for everyone. T2 (network N2): only a product
+// for the non-default rider category "reduced" (1.00). A+AB transfer N1 -> N2
+// with a transfer product for everyone (0.50). Rider categories: adult = 0
+// (default), reduced = 1; fare media: ticket = 0.
+constexpr auto const kTransferPricesUnpricedLegFares = R"(
+# rider_categories.txt
+rider_category_id,rider_category_name,is_default_fare_category,eligibility_url
+adult,Adult,1,
+reduced,Reduced,0,
+
+# networks.txt
+network_id,network_name
+N1,N1
+N2,N2
+
+# route_networks.txt
+network_id,route_id
+N1,line1
+N2,line2
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+ticket,Ticket,1
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency,rider_category_id
+single,Single,ticket,2.00,EUR,
+school,School,ticket,1.00,EUR,reduced
+transfer,Transfer,ticket,0.50,EUR,
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg1,N1,single
+lg2,N2,school
+
+# fare_transfer_rules.txt
+from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_type,fare_transfer_type,fare_product_id
+lg1,lg2,,,,0,transfer
+)";
+
+TEST(fares, transfer_beats_unpriced_leg) {
+  // The default traveler has no price for T2 alone, but the transfer covers it:
+  // 2.00 + 0.50 = 2.50 for both legs, instead of T1 (2.00) with T2 unpriced.
+  // Reduced: transfer 2.50 instead of 2.00 + 1.00. All profiles share the
+  // transfer.
+  auto const ticket = [](rider_category_idx_t const category) {
+    return fare_profile{category, fare_media_idx_t{0U}};
+  };
+  EXPECT_EQ(
+      (option_shapes_t{{{{fare_profile{}, 2500, "EUR"},
+                         {ticket(rider_category_idx_t::invalid()), 2500, "EUR"},
+                         {ticket(rider_category_idx_t{1U}), 2500, "EUR"}},
+                        {{true, 2U}}}}),
+      fare_shapes(kTransferPricesUnpricedLegFares, "C",
+                  unixtime_t{sys_days{2022_y / March / 30} + 10h}));
+}
+
+// Feed with rule priority. Stop A is in the areas X and Y, the only leg rule
+// (network N) has no areas.
+constexpr auto const kStopInTwoAreasFares = R"(
+# areas.txt
+area_id,area_name
+X,X
+Y,Y
+
+# stop_areas.txt
+area_id,stop_id
+X,A
+Y,A
+
+# networks.txt
+network_id,network_name
+N,N
+
+# route_networks.txt
+network_id,route_id
+N,line1
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+ticket,Ticket,1
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+single,Single,ticket,2.00,EUR
+
+# fare_leg_rules.txt
+leg_group_id,network_id,from_area_id,to_area_id,fare_product_id,rule_priority
+lg,N,,,single,0
+)";
+
+TEST(fares, leg_rule_listed_once) {
+  // T1 starts at A: the rule without areas is found for both areas of A (X and
+  // Y), but the leg lists it once.
+  auto const tt = loader::load(
+      mem_dir::read(fmt::format("{}{}", kBasicTimetable, kStopInTwoAreasFares)),
+      {2022_y / January / 1, 2022_y / December / 1});
+  auto const results = raptor_search(
+      tt, nullptr, "A", "B", unixtime_t{sys_days{2022_y / March / 30} + 10h});
+  ASSERT_EQ(1U, results.size());
+  auto const fare_legs = default_fares(tt, nullptr, *results.begin());
+  ASSERT_EQ(1U, fare_legs.size());
+  EXPECT_EQ(1U, fare_legs.front().legs_.front().rule_.size());
 }
 
 // Two rider categories, none flagged as default. T1 and T2 (network G) each
