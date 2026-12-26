@@ -13,6 +13,7 @@
 #include "utl/helpers/algorithm.h"
 #include "utl/lookup.h"
 #include "utl/to_vec.h"
+#include "utl/verify.h"
 
 #include "nigiri/routing/journey.h"
 #include "nigiri/rt/frun.h"
@@ -36,7 +37,7 @@ std::ostream& operator<<(
     case fare_transfer_type::kAPlusABPlusB: return out << "A+AB+B";
     case fare_transfer_type::kAB: return out << "AB";
   }
-  std::unreachable();
+  throw utl::fail("unknown fare transfer type {}", fmt::underlying(t));
 }
 
 std::ostream& operator<<(std::ostream& out,
@@ -49,7 +50,7 @@ std::ostream& operator<<(std::ostream& out,
     case fare_media_type::kContactless: return out << "CONTACTLESS";
     case fare_media_type::kApp: return out << "APP";
   }
-  std::unreachable();
+  throw utl::fail("unknown fare media type {}", fmt::underlying(t));
 }
 
 location_idx_t parent(timetable const& tt, location_idx_t const l) {
@@ -375,7 +376,8 @@ std::optional<transfer_match_t> matches(
       case duration_limit_type::kCurrArrNextDep:
         return from.joined_leg_.back()->arr_time_;
     }
-    std::unreachable();
+    throw utl::fail("unknown duration limit type {}",
+                    fmt::underlying(r.duration_limit_type_));
   };
 
   auto const get_end_time = [&]() {
@@ -388,7 +390,8 @@ std::optional<transfer_match_t> matches(
       case duration_limit_type::kCurrDepNextArr:
         return b.joined_leg_.back()->arr_time_;
     }
-    std::unreachable();
+    throw utl::fail("unknown duration limit type {}",
+                    fmt::underlying(r.duration_limit_type_));
   };
 
   auto const transfer_limit_ok =

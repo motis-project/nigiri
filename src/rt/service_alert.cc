@@ -1,5 +1,7 @@
 #include "nigiri/rt/service_alert.h"
 
+#include "utl/verify.h"
+
 namespace nigiri {
 
 std::string_view to_str(alert_cause const x) {
@@ -18,7 +20,7 @@ std::string_view to_str(alert_cause const x) {
     case alert_cause::kMedicalEmergency: return "MEDICAL_EMERGENCY";
     case alert_cause::kSpecialEvent: return "SPECIAL_EVENT";
   }
-  std::unreachable();
+  throw utl::fail("unknown alert cause {}", fmt::underlying(x));
 }
 
 std::ostream& operator<<(std::ostream& out, alert_cause const x) {
@@ -39,7 +41,7 @@ std::string_view to_str(alert_effect const x) {
     case alert_effect::kNoEffect: return "NO_EFFECT";
     case alert_effect::kAccessibilityIssue: return "ACCESSIBILITY_ISSUE";
   }
-  std::unreachable();
+  throw utl::fail("unknown alert effect {}", fmt::underlying(x));
 }
 
 std::ostream& operator<<(std::ostream& out, alert_effect const x) {
@@ -54,7 +56,7 @@ std::string_view to_str(alert_severity const x) {
     case alert_severity::kWarning: return "WARNING";
     case alert_severity::kSevere: return "SEVERE";
   }
-  std::unreachable();
+  throw utl::fail("unknown alert severity {}", fmt::underlying(x));
 }
 
 std::ostream& operator<<(std::ostream& out, alert_severity const x) {
