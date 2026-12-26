@@ -2,7 +2,11 @@
 
 #include "nigiri/loader/dir.h"
 
+#include <cstdint>
+#include <vector>
+
 #include "utl/parser/cstr.h"
+#include "utl/read_file.h"
 #include "utl/zip.h"
 
 using namespace nigiri::loader;
@@ -69,6 +73,34 @@ TEST(dir, directory_listing) {
             fs.list_files("stamm/bahnhof.101"));
   EXPECT_EQ(mem.list_files("stamm/bahnhof.101"),
             fs.list_files("stamm/bahnhof.101"));
+}
+
+TEST(dir, zstd) {
+  // mss-dayshift3-zstd.zip holds two HRD files, both zstd-compressed (zip
+  // method 93): stamm/bahnhof.101 (contents = data) and stamm/zugart_int.101
+  // (contents = zugart).
+  constexpr auto const zugart = std::string_view{"0000001E\n0000002E\n"};
+
+  auto const zip = zip_dir{"test/test_data/mss-dayshift3-zstd.zip"};
+  auto const mem =
+      mem_dir{mem_dir::dir_t{{"stamm/bahnhof.101", std::string{data}},
+                             {"stamm/zugart_int.101", std::string{zugart}}}};
+
+  // Listing, lookup and size behave like a directory with the same two files.
+  EXPECT_EQ(zip.list_files("stamm/"), mem.list_files("stamm/"));
+  EXPECT_TRUE(zip.exists("stamm/bahnhof.101"));
+  EXPECT_FALSE(zip.exists("stamm/bahnhof.1"));
+  EXPECT_EQ(zip.file_size("stamm/bahnhof.101"), data.size());
+
+  // Both files decompress to their original contents.
+  EXPECT_EQ(zip.get_file("stamm/bahnhof.101").data(), data);
+  EXPECT_EQ(zip.get_file("stamm/zugart_int.101").data(), zugart);
+
+  // Same zip passed as a byte buffer instead of a path: same contents.
+  auto const raw =
+      utl::read_file("test/test_data/mss-dayshift3-zstd.zip").value();
+  auto const zip_mem = zip_dir{std::vector<std::uint8_t>{begin(raw), end(raw)}};
+  EXPECT_EQ(zip_mem.get_file("stamm/bahnhof.101").data(), data);
 }
 
 TEST(nigiri, to_dir) {

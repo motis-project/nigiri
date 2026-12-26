@@ -8,6 +8,7 @@
 #include "fmt/ostream.h"
 
 #include "miniz.h"
+#include "zstd.h"
 
 #include "cista/mmap.h"
 
@@ -103,6 +104,8 @@ std::uint64_t fs_dir::hash() const {
 }
 
 // --- ZIP directory implementation ---
+constexpr auto const kZstdMethod = mz_uint16{93U};
+
 std::optional<mz_uint32> find_file_idx(mz_zip_archive* ar,
                                        std::filesystem::path const& p) {
   mz_uint32 file_idx = 0U;
@@ -136,7 +139,25 @@ struct zip_file_content final : public file::content {
   zip_file_content(mz_zip_archive* ar,
                    std::filesystem::path const& p,
                    mz_uint32 const file_idx) {
-    buf_.resize(get_stat(ar, file_idx).m_uncomp_size);
+    auto const file_stat = get_stat(ar, file_idx);
+    buf_.resize(file_stat.m_uncomp_size);
+    if (file_stat.m_method == kZstdMethod) {
+      auto compressed = std::vector<std::uint8_t>(file_stat.m_comp_size);
+      auto const r = mz_zip_reader_extract_to_mem(
+          ar, file_idx, compressed.data(), compressed.size(),
+          MZ_ZIP_FLAG_COMPRESSED_DATA);
+      utl::verify(r == MZ_TRUE, "cannot extract file {} from zip: {}", p,
+                  mz_zip_get_error_string(mz_zip_get_last_error(ar)));
+      auto const n = ZSTD_decompress(buf_.data(), buf_.size(),
+                                     compressed.data(), compressed.size());
+      utl::verify(!ZSTD_isError(n), "cannot decompress file {} from zip: {}", p,
+                  ZSTD_getErrorName(n));
+      utl::verify(n == buf_.size() &&
+                      mz_crc32(MZ_CRC32_INIT, buf_.data(), buf_.size()) ==
+                          file_stat.m_crc32,
+                  "cannot decompress file {} from zip: size/crc mismatch", p);
+      return;
+    }
     auto const r =
         mz_zip_reader_extract_to_mem(ar, file_idx, buf_.data(), buf_.size(), 0);
     utl::verify(r == MZ_TRUE, "cannot extract file {} from zip: {}", p,
