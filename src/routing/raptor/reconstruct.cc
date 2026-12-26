@@ -8,6 +8,7 @@
 
 #include "utl/enumerate.h"
 #include "utl/helpers/algorithm.h"
+#include "utl/verify.h"
 #include "utl/visit.h"
 
 #include "nigiri/common/delta_t.h"
@@ -912,7 +913,7 @@ void reconstruct_journey(timetable const& tt,
       return reconstruct_journey_with_vias<SearchDir, 2>(
           tt, rtt, q, journey_q, raptor_state, j, base, base_day_idx);
   }
-  std::unreachable();
+  throw utl::fail("unsupported number of vias {}", q.via_stops_.size());
 }
 
 template void reconstruct_journey<direction::kForward>(timetable const&,

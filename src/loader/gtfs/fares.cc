@@ -1,5 +1,7 @@
 #include "nigiri/loader/gtfs/fares.h"
 
+#include <cmath>
+
 #include "utl/get_or_create.h"
 #include "utl/helpers/algorithm.h"
 #include "utl/lookup.h"
@@ -31,6 +33,22 @@ constexpr auto const kFareTransferRulesFile = "fare_transfer_rules.txt"sv;
 constexpr auto const kRiderCategoriesFile = "rider_categories.txt"sv;
 constexpr auto const kAreaSetElementsFile = "area_set_elements.txt"sv;
 
+template <typename Map>
+std::optional<typename Map::mapped_type> resolve(
+    Map const& m,
+    std::optional<utl::cstr> const& id,
+    std::string_view const what) {
+  if (!id.has_value()) {
+    return Map::mapped_type::invalid();
+  }
+  auto const x = utl::lookup(m, id->view());
+  if (!x.has_value()) {
+    log(log_lvl::error, "nigiri.loader.gtfs.fares", "{} '{}' not found", what,
+        id->view());
+  }
+  return x;
+}
+
 hash_map<std::string, area_set_idx_t> parse_area_sets(
     timetable& tt,
     fares& f,
@@ -52,7 +70,8 @@ hash_map<std::string, area_set_idx_t> parse_area_sets(
         }
         auto const idx = utl::get_or_create(m, r.area_set_id_->view(), [&]() {
           auto const i = area_set_idx_t{m.size()};
-          f.area_set_ids_.emplace_back(tt.strings_.store(r.area_id_->view()));
+          f.area_set_ids_.emplace_back(
+              tt.strings_.store(r.area_set_id_->view()));
           f.area_sets_.emplace_back(std::initializer_list<area_idx_t>{});
           return i;
         });
@@ -65,7 +84,8 @@ hash_map<std::string, fare_media_idx_t> parse_media(
     timetable& tt, std::string_view file_content, fares& f) {
   struct fare_media_record {
     utl::csv_col<utl::cstr, UTL_NAME("fare_media_id")> fare_media_id_;
-    utl::csv_col<utl::cstr, UTL_NAME("fare_media_name")> fare_media_name_;
+    utl::csv_col<cista::raw::generic_string, UTL_NAME("fare_media_name")>
+        fare_media_name_;
     utl::csv_col<unsigned, UTL_NAME("fare_media_type")> fare_media_type_;
   };
 
@@ -89,9 +109,11 @@ hash_map<std::string, fare_product_idx_t> parse_products(
     hash_map<std::string, rider_category_idx_t> const& rider_categories) {
   struct fare_product_record {
     utl::csv_col<utl::cstr, UTL_NAME("fare_product_id")> fare_product_id_;
-    utl::csv_col<utl::cstr, UTL_NAME("fare_product_name")> fare_product_name_;
-    utl::csv_col<utl::cstr, UTL_NAME("fare_media_id")> fare_media_id_;
-    utl::csv_col<float, UTL_NAME("amount")> amount_;
+    utl::csv_col<cista::raw::generic_string, UTL_NAME("fare_product_name")>
+        fare_product_name_;
+    utl::csv_col<std::optional<utl::cstr>, UTL_NAME("fare_media_id")>
+        fare_media_id_;
+    utl::csv_col<double, UTL_NAME("amount")> amount_;
     utl::csv_col<utl::cstr, UTL_NAME("currency")> currency_;
     utl::csv_col<std::optional<utl::cstr>, UTL_NAME("rider_category_id")>
         rider_category_id_;
@@ -100,6 +122,15 @@ hash_map<std::string, fare_product_idx_t> parse_products(
   auto m = hash_map<std::string, fare_product_idx_t>{};
   utl::for_each_row<fare_product_record>(
       file_content, [&](fare_product_record const& r) {
+        auto const fare_media =
+            resolve(media, *r.fare_media_id_, "fare_products: fare_media_id");
+        auto const rider_category =
+            resolve(rider_categories, *r.rider_category_id_,
+                    "fare_products: rider_category_id");
+        if (!fare_media || !rider_category) {
+          return;
+        }
+
         auto const product_idx =
             utl::get_or_create(m, r.fare_product_id_->view(), [&]() {
               auto const idx = fare_product_idx_t{f.fare_products_.size()};
@@ -111,17 +142,11 @@ hash_map<std::string, fare_product_idx_t> parse_products(
             });
 
         f.fare_products_[product_idx].push_back(fares::fare_product{
-            .amount_ = *r.amount_,
+            .amount_ = static_cast<cost_t>(std::llround(*r.amount_ * 1000.0)),
             .name_ = tt.strings_.store(r.fare_product_name_->view()),
-            .media_ = utl::lookup(media, r.fare_media_id_->view())
-                          .value_or(fare_media_idx_t::invalid()),
+            .media_ = *fare_media,
             .currency_code_ = tt.strings_.store(r.currency_->view()),
-            .rider_category_ = r.rider_category_id_
-                                   ->and_then([&](utl::cstr const& x) {
-                                     return utl::lookup(rider_categories,
-                                                        x.view());
-                                   })
-                                   .value_or(rider_category_idx_t::invalid())});
+            .rider_category_ = *rider_category});
       });
   return m;
 }
@@ -153,6 +178,7 @@ hash_map<std::string, leg_group_idx_t> parse_leg_rules(
         contains_exactly_area_set_id_;
     utl::csv_col<std::optional<utl::cstr>, UTL_NAME("contains_area_set_id")>
         contains_area_set_id_;
+    utl::csv_col<std::optional<int>, UTL_NAME("transfer_only")> transfer_only_;
   };
 
   auto const has_priority =
@@ -165,6 +191,45 @@ hash_map<std::string, leg_group_idx_t> parse_leg_rules(
   auto rules = std::vector<fares::fare_leg_rule>{};
   utl::for_each_row<fare_leg_rule_record>(
       file_content, [&](fare_leg_rule_record const& r) {
+        if (r.transfer_only_->value_or(0) == 1) {
+          log(log_lvl::error, "nigiri.loader.gtfs.fares",
+              "fare_leg_rules: transfer_only not supported, product {} skipped",
+              r.fare_product_id_->view());
+          return;
+        }
+
+        auto const fare_product =
+            utl::lookup(products, r.fare_product_id_->view());
+        if (!fare_product.has_value()) {
+          log(log_lvl::error, "nigiri.loader.gtfs.fares",
+              "leg_rules: product {} not found", r.fare_product_id_->view());
+          return;
+        }
+
+        auto const network =
+            resolve(networks, *r.network_id_, "fare_leg_rules: network_id");
+        auto const from_area =
+            resolve(areas, *r.from_area_id_, "fare_leg_rules: from_area_id");
+        auto const to_area =
+            resolve(areas, *r.to_area_id_, "fare_leg_rules: to_area_id");
+        auto const from_timeframe_group =
+            resolve(timeframes, *r.from_timeframe_group_id_,
+                    "fare_leg_rules: from_timeframe_group_id");
+        auto const to_timeframe_group =
+            resolve(timeframes, *r.to_timeframe_group_id_,
+                    "fare_leg_rules: to_timeframe_group_id");
+        auto const contains_exactly_area_set =
+            resolve(area_sets, *r.contains_exactly_area_set_id_,
+                    "fare_leg_rules: contains_exactly_area_set_id");
+        auto const contains_area_set =
+            resolve(area_sets, *r.contains_area_set_id_,
+                    "fare_leg_rules: contains_area_set_id");
+        if (!network || !from_area || !to_area || !from_timeframe_group ||
+            !to_timeframe_group || !contains_exactly_area_set ||
+            !contains_area_set) {
+          return;
+        }
+
         auto const leg_group_idx =
             r.leg_group_id_->has_value()
                 ? utl::get_or_create(
@@ -175,58 +240,18 @@ hash_map<std::string, leg_group_idx_t> parse_leg_rules(
                         return next_leg_group_idx++;
                       })
                 : leg_group_idx_t::invalid();
-        auto const fare_product =
-            utl::lookup(products, r.fare_product_id_->view());
-        if (!fare_product.has_value()) {
-          log(log_lvl::error, "nigiri.loader.gtfs.fares",
-              "leg_rules: product {} not found", r.fare_product_id_->view());
-          return;
-        }
 
         rules.push_back(
             {.rule_priority_ = r.rule_priority_->value_or(0U),
-             .network_ = r.network_id_
-                             ->and_then([&](utl::cstr const& x) {
-                               return utl::lookup(networks, x.view());
-                             })
-                             .value_or(network_idx_t::invalid()),
-             .from_area_ = r.from_area_id_
-                               ->and_then([&](utl::cstr const& x) {
-                                 return utl::lookup(areas, x.view());
-                               })
-                               .value_or(area_idx_t::invalid()),
-             .to_area_ = r.to_area_id_
-                             ->and_then([&](utl::cstr const& x) {
-                               return utl::lookup(areas, x.view());
-                             })
-                             .value_or(area_idx_t::invalid()),
-             .from_timeframe_group_ =
-                 r.from_timeframe_group_id_
-                     ->and_then([&](utl::cstr const& x) {
-                       return utl::lookup(timeframes, x.view());
-                     })
-                     .value_or(timeframe_group_idx_t::invalid()),
-             .to_timeframe_group_ =
-                 r.to_timeframe_group_id_
-                     ->and_then([&](utl::cstr const& x) {
-                       return utl::lookup(timeframes, x.view());
-                     })
-                     .value_or(timeframe_group_idx_t::invalid()),
-             .fare_product_ =
-                 fare_product.value_or(fare_product_idx_t::invalid()),
+             .network_ = *network,
+             .from_area_ = *from_area,
+             .to_area_ = *to_area,
+             .from_timeframe_group_ = *from_timeframe_group,
+             .to_timeframe_group_ = *to_timeframe_group,
+             .fare_product_ = *fare_product,
              .leg_group_idx_ = leg_group_idx,
-             .contains_exactly_area_set_id_ =
-                 r.contains_exactly_area_set_id_
-                     ->and_then([&](utl::cstr const& x) {
-                       return utl::lookup(area_sets, x.view());
-                     })
-                     .value_or(area_set_idx_t::invalid()),
-             .contains_area_set_id_ =
-                 r.contains_area_set_id_
-                     ->and_then([&](utl::cstr const& x) {
-                       return utl::lookup(area_sets, x.view());
-                     })
-                     .value_or(area_set_idx_t::invalid())});
+             .contains_exactly_area_set_id_ = *contains_exactly_area_set,
+             .contains_area_set_id_ = *contains_area_set});
       });
 
   utl::sort(rules, [](auto&& a, auto&& b) {
@@ -317,7 +342,9 @@ hash_map<std::string, area_idx_t> parse_areas(timetable& tt,
                                               std::string_view file_content) {
   struct area_record {
     utl::csv_col<utl::cstr, UTL_NAME("area_id")> area_id_;
-    utl::csv_col<std::optional<utl::cstr>, UTL_NAME("area_name")> area_name_;
+    utl::csv_col<std::optional<cista::raw::generic_string>,
+                 UTL_NAME("area_name")>
+        area_name_;
   };
 
   auto m = hash_map<std::string, area_idx_t>{};
@@ -325,7 +352,7 @@ hash_map<std::string, area_idx_t> parse_areas(timetable& tt,
     m.emplace(r.area_id_->view(), area_idx_t{m.size()});
     tt.areas_.push_back(area{.id_ = tt.strings_.store(r.area_id_->view()),
                              .name_ = r.area_name_
-                                          ->transform([&](utl::cstr const& x) {
+                                          ->transform([&](auto const& x) {
                                             return tt.strings_.store(x.view());
                                           })
                                           .value_or(string_idx_t::invalid())});
@@ -333,60 +360,63 @@ hash_map<std::string, area_idx_t> parse_areas(timetable& tt,
   return m;
 }
 
+network_idx_t get_or_create_network(timetable& tt,
+                                    fares& f,
+                                    hash_map<std::string, network_idx_t>& m,
+                                    std::string_view id,
+                                    string_idx_t const name) {
+  return utl::get_or_create(m, id, [&]() {
+    f.networks_.push_back(
+        fares::network{.id_ = tt.strings_.store(id), .name_ = name});
+    return network_idx_t{f.networks_.size() - 1U};
+  });
+}
+
 hash_map<std::string, network_idx_t> parse_networks(
     timetable& tt, std::string_view file_content, fares& f) {
   struct network_record {
     utl::csv_col<utl::cstr, UTL_NAME("network_id")> network_id_;
-    utl::csv_col<std::optional<utl::cstr>, UTL_NAME("network_name")>
+    utl::csv_col<std::optional<cista::raw::generic_string>,
+                 UTL_NAME("network_name")>
         network_name_;
   };
 
   auto m = hash_map<std::string, network_idx_t>{};
   utl::for_each_row<network_record>(file_content, [&](network_record const& r) {
-    m.emplace(r.network_id_->view(), network_idx_t{m.size()});
-    f.networks_.push_back(
-        fares::network{.id_ = tt.strings_.store(r.network_id_->view()),
-                       .name_ = r.network_name_
-                                    ->transform([&](utl::cstr const& x) {
-                                      return tt.strings_.store(x.view());
-                                    })
-                                    .value_or(string_idx_t::invalid())});
+    get_or_create_network(tt, f, m, r.network_id_->view(),
+                          r.network_name_
+                              ->transform([&](auto const& x) {
+                                return tt.strings_.store(x.view());
+                              })
+                              .value_or(string_idx_t::invalid()));
   });
   return m;
 }
 
-void parse_route_networks(
-    std::string_view file_content,
-    fares& f,
-    route_map_t const& routes,
-    hash_map<std::string, network_idx_t> const& networks) {
+void parse_route_networks(timetable& tt,
+                          std::string_view file_content,
+                          fares& f,
+                          route_map_t const& routes,
+                          hash_map<std::string, network_idx_t>& networks) {
   struct route_network_record {
     utl::csv_col<utl::cstr, UTL_NAME("network_id")> network_id_;
     utl::csv_col<utl::cstr, UTL_NAME("route_id")> route_id_;
   };
 
+  // Networks may be defined implicitly by routes.txt network_id or
+  // route_networks.txt without a corresponding networks.txt entry.
+  auto const network = [&](std::string_view const id) {
+    return get_or_create_network(tt, f, networks, id, string_idx_t::invalid());
+  };
+
   for (auto const& [_, route] : routes) {
     if (!route->network_.empty()) {
-      auto const network_idx = utl::lookup(networks, route->network_);
-      if (!network_idx.has_value()) {
-        log(log_lvl::error, "nigiri.loader.gtfs.fares",
-            "routes.txt: network {} not found", route->network_);
-        continue;
-      }
-
-      f.route_networks_.emplace(route->route_id_idx_, *network_idx);
+      f.route_networks_.emplace(route->route_id_idx_, network(route->network_));
     }
   }
 
   utl::for_each_row<route_network_record>(
       file_content, [&](route_network_record const& r) {
-        auto const network_idx = utl::lookup(networks, r.network_id_->view());
-        if (!network_idx.has_value()) {
-          log(log_lvl::error, "nigiri.loader.gtfs.fares",
-              "route_networks: network {} not found", r.network_id_->view());
-          return;
-        }
-
         auto const route_it = routes.find(r.route_id_->view());
         if (route_it == end(routes)) {
           log(log_lvl::error, "nigiri.loader.gtfs.fares",
@@ -395,7 +425,7 @@ void parse_route_networks(
         }
 
         f.route_networks_.emplace(route_it->second->route_id_idx_,
-                                  *network_idx);
+                                  network(r.network_id_->view()));
       });
 }
 
@@ -467,22 +497,19 @@ void parse_fare_leg_join_rules(
           return;
         }
 
-        auto const from_stop_idx = r.from_stop_id_
-                                       ->and_then([&](utl::cstr const& x) {
-                                         return utl::lookup(stops, x.view());
-                                       })
-                                       .value_or(location_idx_t::invalid());
-        auto const to_stop_idx = r.to_stop_id_
-                                     ->and_then([&](utl::cstr const& x) {
-                                       return utl::lookup(stops, x.view());
-                                     })
-                                     .value_or(location_idx_t::invalid());
+        auto const from_stop_idx = resolve(stops, *r.from_stop_id_,
+                                           "fare_leg_join_rules: from_stop_id");
+        auto const to_stop_idx =
+            resolve(stops, *r.to_stop_id_, "fare_leg_join_rules: to_stop_id");
+        if (!from_stop_idx || !to_stop_idx) {
+          return;
+        }
 
         f.fare_leg_join_rules_.push_back(
             fares::fare_leg_join_rule{.from_network_ = *from_network_idx,
                                       .to_network_ = *to_network_idx,
-                                      .from_stop_ = from_stop_idx,
-                                      .to_stop_ = to_stop_idx});
+                                      .from_stop_ = *from_stop_idx,
+                                      .to_stop_ = *to_stop_idx});
       });
 }
 
@@ -505,6 +532,10 @@ void parse_fare_transfer_rules(
     utl::csv_col<unsigned, UTL_NAME("fare_transfer_type")> fare_transfer_type_;
     utl::csv_col<std::optional<utl::cstr>, UTL_NAME("fare_product_id")>
         fare_product_id_;
+    utl::csv_col<std::optional<unsigned>, UTL_NAME("fare_media_behavior")>
+        fare_media_behavior_;
+    utl::csv_col<std::optional<utl::cstr>, UTL_NAME("filter_fare_product_id")>
+        filter_fare_product_id_;
   };
 
   utl::for_each_row<fare_transfer_rule_record>(
@@ -514,17 +545,27 @@ void parse_fare_transfer_rules(
               "fare transfer rule with 0 transfers not allowed");
           return;
         }
+
+        auto const from_leg_group =
+            resolve(leg_groups, *r.from_leg_group_id_,
+                    "fare_transfer_rules: from_leg_group_id");
+        auto const to_leg_group =
+            resolve(leg_groups, *r.to_leg_group_id_,
+                    "fare_transfer_rules: to_leg_group_id");
+        auto const fare_product =
+            resolve(products, *r.fare_product_id_,
+                    "fare_transfer_rules: fare_product_id");
+        auto const filter_fare_product =
+            resolve(products, *r.filter_fare_product_id_,
+                    "fare_transfer_rules: filter_fare_product_id");
+        if (!from_leg_group || !to_leg_group || !fare_product ||
+            !filter_fare_product) {
+          return;
+        }
+
         f.fare_transfer_rules_.push_back(fares::fare_transfer_rule{
-            .from_leg_group_ = r.from_leg_group_id_
-                                   ->and_then([&](utl::cstr const& x) {
-                                     return utl::lookup(leg_groups, x.view());
-                                   })
-                                   .value_or(leg_group_idx_t::invalid()),
-            .to_leg_group_ = r.to_leg_group_id_
-                                 ->and_then([&](utl::cstr const& x) {
-                                   return utl::lookup(leg_groups, x.view());
-                                 })
-                                 .value_or(leg_group_idx_t::invalid()),
+            .from_leg_group_ = *from_leg_group,
+            .to_leg_group_ = *to_leg_group,
             .transfer_count_ =
                 static_cast<std::int8_t>(r.transfer_count_->value_or(-1)),
             .duration_limit_ =
@@ -537,11 +578,11 @@ void parse_fare_transfer_rules(
             .fare_transfer_type_ =
                 static_cast<fares::fare_transfer_rule::fare_transfer_type>(
                     *r.fare_transfer_type_),
-            .fare_product_ = r.fare_product_id_
-                                 ->and_then([&](utl::cstr const& x) {
-                                   return utl::lookup(products, x.view());
-                                 })
-                                 .value_or(fare_product_idx_t::invalid())});
+            .fare_product_ = *fare_product,
+            .fare_media_behavior_ =
+                static_cast<fares::fare_transfer_rule::fare_media_behavior>(
+                    r.fare_media_behavior_->value_or(0U)),
+            .filter_fare_product_ = *filter_fare_product});
       });
 }
 
@@ -549,7 +590,7 @@ hash_map<std::string, rider_category_idx_t> parse_rider_categories(
     std::string_view file_content, fares& f, timetable& tt) {
   struct rider_category_record {
     utl::csv_col<utl::cstr, UTL_NAME("rider_category_id")> rider_category_id_;
-    utl::csv_col<utl::cstr, UTL_NAME("rider_category_name")>
+    utl::csv_col<cista::raw::generic_string, UTL_NAME("rider_category_name")>
         rider_category_name_;
     utl::csv_col<int, UTL_NAME("is_default_fare_category")>
         is_default_fare_category_;
@@ -592,8 +633,9 @@ void load_fares(timetable& tt,
   auto const areas = parse_areas(tt, load(kAreasFile).data());
   auto const area_sets =
       parse_area_sets(tt, f, areas, load(kAreaSetElementsFile).data());
-  auto const networks = parse_networks(tt, load(kNetworksFile).data(), f);
-  parse_route_networks(load(kRouteNetworksFile).data(), f, routes, networks);
+  auto networks = parse_networks(tt, load(kNetworksFile).data(), f);
+  parse_route_networks(tt, load(kRouteNetworksFile).data(), f, routes,
+                       networks);
   auto const timeframes =
       parse_timeframes(tt, load(kTimeframesFile).data(), f, services);
   auto const leg_groups =

@@ -12,6 +12,7 @@
 
 #include "utl/overloaded.h"
 #include "utl/to_vec.h"
+#include "utl/verify.h"
 
 #include "nigiri/get_otel_tracer.h"
 #include "nigiri/routing/gpu/mcraptor.h"
@@ -114,7 +115,7 @@ std::string_view location_match_mode_str(location_match_mode const mode) {
     case location_match_mode::kEquivalent: return "equivalent"sv;
     case location_match_mode::kIntermodal: return "intermodal"sv;
   }
-  std::unreachable();
+  throw utl::fail("unknown location match mode {}", fmt::underlying(mode));
 }
 
 }  // namespace
