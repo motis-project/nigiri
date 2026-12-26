@@ -1,5 +1,7 @@
 #include "nigiri/loader/gtfs/fares.h"
 
+#include <cmath>
+
 #include "utl/get_or_create.h"
 #include "utl/helpers/algorithm.h"
 #include "utl/lookup.h"
@@ -65,7 +67,8 @@ hash_map<std::string, fare_media_idx_t> parse_media(
     timetable& tt, std::string_view file_content, fares& f) {
   struct fare_media_record {
     utl::csv_col<utl::cstr, UTL_NAME("fare_media_id")> fare_media_id_;
-    utl::csv_col<utl::cstr, UTL_NAME("fare_media_name")> fare_media_name_;
+    utl::csv_col<cista::raw::generic_string, UTL_NAME("fare_media_name")>
+        fare_media_name_;
     utl::csv_col<unsigned, UTL_NAME("fare_media_type")> fare_media_type_;
   };
 
@@ -89,9 +92,10 @@ hash_map<std::string, fare_product_idx_t> parse_products(
     hash_map<std::string, rider_category_idx_t> const& rider_categories) {
   struct fare_product_record {
     utl::csv_col<utl::cstr, UTL_NAME("fare_product_id")> fare_product_id_;
-    utl::csv_col<utl::cstr, UTL_NAME("fare_product_name")> fare_product_name_;
+    utl::csv_col<cista::raw::generic_string, UTL_NAME("fare_product_name")>
+        fare_product_name_;
     utl::csv_col<utl::cstr, UTL_NAME("fare_media_id")> fare_media_id_;
-    utl::csv_col<float, UTL_NAME("amount")> amount_;
+    utl::csv_col<double, UTL_NAME("amount")> amount_;
     utl::csv_col<utl::cstr, UTL_NAME("currency")> currency_;
     utl::csv_col<std::optional<utl::cstr>, UTL_NAME("rider_category_id")>
         rider_category_id_;
@@ -111,7 +115,7 @@ hash_map<std::string, fare_product_idx_t> parse_products(
             });
 
         f.fare_products_[product_idx].push_back(fares::fare_product{
-            .amount_ = *r.amount_,
+            .amount_ = static_cast<cost_t>(std::llround(*r.amount_ * 1000.0)),
             .name_ = tt.strings_.store(r.fare_product_name_->view()),
             .media_ = utl::lookup(media, r.fare_media_id_->view())
                           .value_or(fare_media_idx_t::invalid()),
@@ -317,7 +321,9 @@ hash_map<std::string, area_idx_t> parse_areas(timetable& tt,
                                               std::string_view file_content) {
   struct area_record {
     utl::csv_col<utl::cstr, UTL_NAME("area_id")> area_id_;
-    utl::csv_col<std::optional<utl::cstr>, UTL_NAME("area_name")> area_name_;
+    utl::csv_col<std::optional<cista::raw::generic_string>,
+                 UTL_NAME("area_name")>
+        area_name_;
   };
 
   auto m = hash_map<std::string, area_idx_t>{};
@@ -325,7 +331,7 @@ hash_map<std::string, area_idx_t> parse_areas(timetable& tt,
     m.emplace(r.area_id_->view(), area_idx_t{m.size()});
     tt.areas_.push_back(area{.id_ = tt.strings_.store(r.area_id_->view()),
                              .name_ = r.area_name_
-                                          ->transform([&](utl::cstr const& x) {
+                                          ->transform([&](auto const& x) {
                                             return tt.strings_.store(x.view());
                                           })
                                           .value_or(string_idx_t::invalid())});
@@ -333,60 +339,63 @@ hash_map<std::string, area_idx_t> parse_areas(timetable& tt,
   return m;
 }
 
+network_idx_t get_or_create_network(timetable& tt,
+                                    fares& f,
+                                    hash_map<std::string, network_idx_t>& m,
+                                    std::string_view id,
+                                    string_idx_t const name) {
+  return utl::get_or_create(m, id, [&]() {
+    f.networks_.push_back(
+        fares::network{.id_ = tt.strings_.store(id), .name_ = name});
+    return network_idx_t{f.networks_.size() - 1U};
+  });
+}
+
 hash_map<std::string, network_idx_t> parse_networks(
     timetable& tt, std::string_view file_content, fares& f) {
   struct network_record {
     utl::csv_col<utl::cstr, UTL_NAME("network_id")> network_id_;
-    utl::csv_col<std::optional<utl::cstr>, UTL_NAME("network_name")>
+    utl::csv_col<std::optional<cista::raw::generic_string>,
+                 UTL_NAME("network_name")>
         network_name_;
   };
 
   auto m = hash_map<std::string, network_idx_t>{};
   utl::for_each_row<network_record>(file_content, [&](network_record const& r) {
-    m.emplace(r.network_id_->view(), network_idx_t{m.size()});
-    f.networks_.push_back(
-        fares::network{.id_ = tt.strings_.store(r.network_id_->view()),
-                       .name_ = r.network_name_
-                                    ->transform([&](utl::cstr const& x) {
-                                      return tt.strings_.store(x.view());
-                                    })
-                                    .value_or(string_idx_t::invalid())});
+    get_or_create_network(tt, f, m, r.network_id_->view(),
+                          r.network_name_
+                              ->transform([&](auto const& x) {
+                                return tt.strings_.store(x.view());
+                              })
+                              .value_or(string_idx_t::invalid()));
   });
   return m;
 }
 
-void parse_route_networks(
-    std::string_view file_content,
-    fares& f,
-    route_map_t const& routes,
-    hash_map<std::string, network_idx_t> const& networks) {
+void parse_route_networks(timetable& tt,
+                          std::string_view file_content,
+                          fares& f,
+                          route_map_t const& routes,
+                          hash_map<std::string, network_idx_t>& networks) {
   struct route_network_record {
     utl::csv_col<utl::cstr, UTL_NAME("network_id")> network_id_;
     utl::csv_col<utl::cstr, UTL_NAME("route_id")> route_id_;
   };
 
+  // Networks may be defined implicitly by routes.txt network_id or
+  // route_networks.txt without a corresponding networks.txt entry.
+  auto const network = [&](std::string_view const id) {
+    return get_or_create_network(tt, f, networks, id, string_idx_t::invalid());
+  };
+
   for (auto const& [_, route] : routes) {
     if (!route->network_.empty()) {
-      auto const network_idx = utl::lookup(networks, route->network_);
-      if (!network_idx.has_value()) {
-        log(log_lvl::error, "nigiri.loader.gtfs.fares",
-            "routes.txt: network {} not found", route->network_);
-        continue;
-      }
-
-      f.route_networks_.emplace(route->route_id_idx_, *network_idx);
+      f.route_networks_.emplace(route->route_id_idx_, network(route->network_));
     }
   }
 
   utl::for_each_row<route_network_record>(
       file_content, [&](route_network_record const& r) {
-        auto const network_idx = utl::lookup(networks, r.network_id_->view());
-        if (!network_idx.has_value()) {
-          log(log_lvl::error, "nigiri.loader.gtfs.fares",
-              "route_networks: network {} not found", r.network_id_->view());
-          return;
-        }
-
         auto const route_it = routes.find(r.route_id_->view());
         if (route_it == end(routes)) {
           log(log_lvl::error, "nigiri.loader.gtfs.fares",
@@ -395,7 +404,7 @@ void parse_route_networks(
         }
 
         f.route_networks_.emplace(route_it->second->route_id_idx_,
-                                  *network_idx);
+                                  network(r.network_id_->view()));
       });
 }
 
@@ -549,7 +558,7 @@ hash_map<std::string, rider_category_idx_t> parse_rider_categories(
     std::string_view file_content, fares& f, timetable& tt) {
   struct rider_category_record {
     utl::csv_col<utl::cstr, UTL_NAME("rider_category_id")> rider_category_id_;
-    utl::csv_col<utl::cstr, UTL_NAME("rider_category_name")>
+    utl::csv_col<cista::raw::generic_string, UTL_NAME("rider_category_name")>
         rider_category_name_;
     utl::csv_col<int, UTL_NAME("is_default_fare_category")>
         is_default_fare_category_;
@@ -592,8 +601,9 @@ void load_fares(timetable& tt,
   auto const areas = parse_areas(tt, load(kAreasFile).data());
   auto const area_sets =
       parse_area_sets(tt, f, areas, load(kAreaSetElementsFile).data());
-  auto const networks = parse_networks(tt, load(kNetworksFile).data(), f);
-  parse_route_networks(load(kRouteNetworksFile).data(), f, routes, networks);
+  auto networks = parse_networks(tt, load(kNetworksFile).data(), f);
+  parse_route_networks(tt, load(kRouteNetworksFile).data(), f, routes,
+                       networks);
   auto const timeframes =
       parse_timeframes(tt, load(kTimeframesFile).data(), f, services);
   auto const leg_groups =
