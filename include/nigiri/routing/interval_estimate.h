@@ -1,5 +1,8 @@
 #pragma once
 
+#include "utl/visit.h"
+
+#include "nigiri/routing/get_fastest_direct.h"
 #include "nigiri/routing/journey.h"
 #include "nigiri/routing/limits.h"
 #include "nigiri/routing/pareto_set.h"
@@ -14,14 +17,15 @@ struct interval_estimator {
   explicit interval_estimator(timetable const& tt, query const& q)
       : tt_{tt}, q_{q} {
 
-    auto const start_itv = std::visit(
-        utl::overloaded{
-            [](unixtime_t const& ut) { return interval<unixtime_t>{ut, ut}; },
-            [](interval<unixtime_t> iut) { return iut; }},
-        q.start_time_);
+    auto const start_itv = utl::visit(
+        q.start_time_,
+        [](unixtime_t const& ut) { return interval<unixtime_t>{ut, ut}; },
+        [](interval<unixtime_t> iut) { return iut; });
 
     auto const interval =
-        q.fastest_direct_ ? std::chrono::days{1} : std::chrono::days{2};
+        q.fastest_direct_.value_or(kUnreachableDirect) != kUnreachableDirect
+            ? std::chrono::days{1}
+            : std::chrono::days{2};
     data_type_max_interval_ = {
         std::max(
             std::chrono::round<std::chrono::days>(start_itv.from_ - interval),

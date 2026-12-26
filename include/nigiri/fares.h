@@ -1,10 +1,16 @@
 #pragma once
 
+#include <compare>
+
 #include "nigiri/routing/journey.h"
 #include "nigiri/string_store.h"
 #include "nigiri/types.h"
 
 namespace nigiri {
+
+// ============
+// FARE STORAGE
+// ------------
 
 using fare_media_idx_t = cista::strong<std::uint32_t, struct _fare_media_idx>;
 using fare_product_idx_t =
@@ -19,6 +25,10 @@ using timeframe_group_idx_t =
     cista::strong<std::uint32_t, struct _timeframe_group_idx_t>;
 using leg_group_idx_t = cista::strong<std::uint32_t, struct _leg_group_idx_t>;
 using area_set_idx_t = cista::strong<std::uint32_t, struct _area_set_idx_t>;
+
+// Cost in thousandths of the currency unit:
+// exact for all currencies (ISO 4217 minor units <= 3)
+using cost_t = std::int64_t;
 
 struct area {
   string_idx_t id_;
@@ -40,7 +50,7 @@ struct fares {
   };
 
   struct fare_product {
-    float amount_;
+    cost_t amount_;
     string_idx_t name_;
     fare_media_idx_t media_;
     string_idx_t currency_code_;
@@ -48,10 +58,7 @@ struct fares {
   };
 
   struct fare_leg_rule {
-    auto match_members() const;
-    friend bool operator==(fare_leg_rule const&, fare_leg_rule const&);
-
-    friend std::ostream& operator<<(std::ostream&, fare_leg_rule const&);
+    std::strong_ordering operator<=>(fare_leg_rule const&) const = default;
 
     std::int32_t rule_priority_{0};
     network_idx_t network_;
@@ -93,9 +100,11 @@ struct fares {
       kAB  // fare_transfer_rules.fare_product_id
     };
 
-    friend std::ostream& operator<<(std::ostream&, fare_transfer_rule const&);
+    enum class fare_media_behavior : std::uint8_t { kSameMedia, kAnyMedia };
+
     friend std::ostream& operator<<(std::ostream&, fare_transfer_type);
-    friend std::ostream& operator<<(std::ostream&, duration_limit_type);
+
+    bool operator==(fare_transfer_rule const&) const = default;
 
     leg_group_idx_t from_leg_group_{leg_group_idx_t::invalid()};
     leg_group_idx_t to_leg_group_{leg_group_idx_t::invalid()};
@@ -105,6 +114,8 @@ struct fares {
         duration_limit_type::kCurrDepNextArr};
     fare_transfer_type fare_transfer_type_{fare_transfer_type::kAPlusAB};
     fare_product_idx_t fare_product_{fare_product_idx_t::invalid()};
+    fare_media_behavior fare_media_behavior_{fare_media_behavior::kSameMedia};
+    fare_product_idx_t filter_fare_product_{fare_product_idx_t::invalid()};
   };
 
   struct rider_category {
@@ -157,6 +168,10 @@ struct fares {
   hash_set<area_idx_t> concrete_to_areas_;
 };
 
+// ================
+// FARE COMPUTATION
+// ----------------
+
 struct timetable;
 
 using effective_fare_leg_t = std::vector<routing::journey::leg const*>;
@@ -168,12 +183,30 @@ struct fare_leg {
 };
 
 struct fare_transfer {
-  std::optional<fares::fare_transfer_rule> rule_;
+  std::vector<fares::fare_transfer_rule> rules_;  // empty=single, no transfer
   std::vector<fare_leg> legs_;
 };
 
-std::vector<fare_transfer> get_fares(timetable const&,
-                                     rt_timetable const*,
-                                     routing::journey const&);
+struct fare_profile {
+  bool operator==(fare_profile const&) const = default;
+
+  rider_category_idx_t rider_category_{rider_category_idx_t::invalid()};
+  fare_media_idx_t media_{fare_media_idx_t::invalid()};
+};
+
+struct fare_option {
+  struct traveler {
+    fare_profile profile_;
+    std::optional<cost_t> total_;
+    string_idx_t currency_{string_idx_t::invalid()};
+  };
+
+  std::vector<traveler> travelers_;
+  std::vector<fare_transfer> transfers_;
+};
+
+std::vector<fare_option> get_fare_options(timetable const&,
+                                          rt_timetable const*,
+                                          routing::journey const&);
 
 }  // namespace nigiri

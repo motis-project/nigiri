@@ -72,7 +72,7 @@ private:
 
   routing::query make_query() const;
 
-  void add_offsets_for_pos(std::vector<routing::offset>&,
+  void add_offsets_for_pos(routing::offset_map_t&,
                            geo::latlng const&,
                            query_generation::transport_mode const&) const;
 

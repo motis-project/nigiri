@@ -21,6 +21,7 @@
 #include "cista/containers/nvec.h"
 #include "cista/containers/optional.h"
 #include "cista/containers/rtree.h"
+#include "cista/containers/sparse_vecvec.h"
 #include "cista/containers/string.h"
 #include "cista/containers/tuple.h"
 #include "cista/containers/variant.h"
@@ -95,6 +96,11 @@ using cista::holds_alternative;
 
 template <typename K, typename V, typename SizeType = cista::base_t<K>>
 using vecvec = cista::raw::vecvec<K, V, SizeType>;
+
+template <typename K, typename V, typename Data = vecvec<std::uint32_t, V>>
+using sparse_vecvec = cista::raw::sparse_vecvec<K, V, Data>;
+
+using cista::raw::make_sparse_vecvec;
 
 template <typename K,
           typename V,
@@ -181,7 +187,6 @@ using shape_offset_idx_t =
 using trip_idx_t = cista::strong<std::uint32_t, struct _trip_idx>;
 using route_id_idx_t = cista::strong<std::uint32_t, struct _route_id_idx>;
 using category_idx_t = cista::strong<std::uint32_t, struct _category_idx>;
-using trip_id_idx_t = cista::strong<std::uint32_t, struct _trip_id_str_idx>;
 using transport_idx_t = cista::strong<std::uint32_t, struct _transport_idx>;
 using source_idx_t = cista::strong<std::uint16_t, struct _source_idx>;
 using day_idx_t = cista::strong<std::uint16_t, struct _day_idx>;
@@ -203,14 +208,25 @@ using flex_stop_t = variant<flex_area_idx_t, location_group_idx_t>;
 
 constexpr auto kEmptyTranslation = translation_idx_t{0U};
 constexpr auto kDefaultLang = language_idx_t{0U};
+constexpr auto kInternationalIdx = 1U;
 
 using profile_idx_t = std::uint8_t;
 constexpr auto const kDefaultProfile = profile_idx_t{0U};
+
+constexpr bool profile_uses_rt_virts(profile_idx_t const prf) {
+  return prf == kDefaultProfile;
+}
 constexpr auto const kFootProfile = profile_idx_t{1U};
 constexpr auto const kWheelchairProfile = profile_idx_t{2U};
 constexpr auto const kCarProfile = profile_idx_t{3U};
 constexpr auto const kBikeProfile = profile_idx_t{4U};
 static constexpr auto const kNProfiles = profile_idx_t{5U};
+
+constexpr bool has_profile_td_footpaths(profile_idx_t const prf_idx) {
+  return prf_idx == kWheelchairProfile;
+}
+static_assert(!has_profile_td_footpaths(kDefaultProfile) &&
+              has_profile_td_footpaths(kWheelchairProfile));
 
 using rt_trip_idx_t = cista::strong<std::uint32_t, struct _trip_idx>;
 using rt_add_trip_id_idx_t =
@@ -218,6 +234,9 @@ using rt_add_trip_id_idx_t =
 using rt_route_idx_t = cista::strong<std::uint32_t, struct _rt_route_idx>;
 using rt_transport_idx_t =
     cista::strong<std::uint32_t, struct _rt_transport_idx>;
+using rt_location_idx_t = cista::strong<std::uint32_t, struct _rt_location_idx>;
+using transfer_rule_idx_t =
+    cista::strong<std::uint32_t, struct _transfer_rule_idx>;
 using rt_merged_trips_idx_t =
     cista::strong<std::uint32_t, struct _merged_trips_idx>;
 using rt_transport_direction_string_idx_t =
@@ -359,6 +378,8 @@ struct transport {
 using i32_minutes = std::chrono::duration<std::int32_t, std::ratio<60>>;
 using i16_minutes = std::chrono::duration<std::int16_t, std::ratio<60>>;
 using u8_minutes = std::chrono::duration<std::uint8_t, std::ratio<60>>;
+
+constexpr auto const kNoTransferAllowed = u8_minutes{255};
 using duration_t = i16_minutes;
 using unixtime_t = std::chrono::sys_time<i32_minutes>;
 using local_time = date::local_time<i32_minutes>;
@@ -441,13 +462,24 @@ enum class location_type : std::uint8_t {
   kTrack,  // track from input data (i.e. GTFS) with separate coordinate from
            // parent. No manual connection in routing initialization or
            // additional links between parent<->child necessary.
-  kStation
+  kStation,
+  kVirt
 };
 
 enum class event_type { kArr, kDep };
 
 inline std::string_view to_str(event_type const d) {
   return d == event_type::kArr ? "ARR" : "DEP";
+}
+
+inline constexpr event_type flip(event_type const ev) noexcept {
+  return ev == event_type::kArr ? event_type::kDep : event_type::kArr;
+}
+
+constexpr unsigned event_idx(stop_idx_t const stop_idx,
+                             event_type const ev_type) {
+  return static_cast<unsigned>(stop_idx * 2 -
+                               (ev_type == event_type::kArr ? 1 : 0));
 }
 
 enum class direction {
@@ -462,6 +494,11 @@ inline constexpr direction flip(direction const d) noexcept {
 template <direction Dir>
 constexpr direction flip(direction const dir) {
   return Dir == direction::kForward ? dir : flip(dir);
+}
+
+template <direction Dir>
+constexpr bool is_better(auto const a, auto const b) {
+  return Dir == direction::kForward ? a < b : a > b;
 }
 
 inline std::string_view to_str(direction const d) {
@@ -568,6 +605,8 @@ inline std::ostream& operator<<(std::ostream& out,
 namespace nigiri {
 
 struct delta {
+  delta() = default;
+
   explicit delta(duration_t const d)
       : days_{static_cast<std::uint16_t>(d.count() / 1440)},
         mam_{static_cast<std::uint16_t>(d.count() % 1440)} {
@@ -605,6 +644,14 @@ struct delta {
   friend delta operator-(delta const a, delta const b) {
     return delta{static_cast<std::uint16_t>((a.days_ - b.days_) * 1440U +
                                             (a.mam_ - b.mam_))};
+  }
+
+  friend constexpr delta operator+(delta const a, delta const b) {
+    auto const mam = static_cast<std::uint16_t>(a.mam_ + b.mam_);
+    auto const days = static_cast<std::uint16_t>(a.days_ + b.days_);
+    return mam >= 1440U ? delta{static_cast<std::uint16_t>(days + 1U),
+                                static_cast<std::uint16_t>(mam - 1440U)}
+                        : delta{days, mam};
   }
 
   cista::hash_t hash() const {

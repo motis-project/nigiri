@@ -1,20 +1,25 @@
 #include "gtest/gtest.h"
 
+#include <ranges>
+
+#include "utl/to_vec.h"
+
 #include "nigiri/loader/gtfs/load_timetable.h"
-#include "nigiri/loader/hrd/load_timetable.h"
-#include "nigiri/loader/init_finish.h"
+#include "nigiri/loader/load.h"
 #include "nigiri/rt/create_rt_timetable.h"
 #include "nigiri/rt/gtfsrt_update.h"
 #include "nigiri/rt/rt_timetable.h"
 
 #include "../../raptor_search.h"
 #include "../../routing/results_to_string.h"
+#include "../../transfer_rules_util.h"
 
 using namespace date;
 using namespace nigiri;
 using namespace nigiri::loader;
 using namespace nigiri::loader::gtfs;
 using namespace std::chrono_literals;
+using nigiri::test::n_virts;
 using nigiri::test::raptor_search;
 
 namespace {
@@ -230,7 +235,7 @@ peak-full-oneway-app,Peak Full App,app,7.00,EUR,adult
 peak-full-day-app,Peak Full Daypass,app,10.00,EUR,adult
 peak-full-week-app,Peak Full Weekpass,app,24.00,EUR,adult
 airport-card,Airport Card,paper-card,10.00,EUR,adult
-peak-full-airport-ext,Full Airport Extension Card,paper-card,12.00,EUR,adult
+peak-full-airport-ext,Full Airport Extension Card,paper-card,6.00,EUR,adult
 reduced-offpeak-pink-oneway-paper-card,Pink Paper Card,paper-card,2.00,EUR,reduced
 reduced-offpeak-pink-oneway-app,Pink App,app,1.50,EUR,reduced
 reduced-offpeak-pink-day-app,Pink Daypass,app,2.50,EUR,reduced
@@ -406,17 +411,20 @@ std::string to_string(timetable const& tt,
   auto ss = std::stringstream{};
 
   for (auto const& transfer : fare_transfers) {
-    if (transfer.rule_.has_value()) {
+    if (!transfer.rules_.empty()) {
       ss << "FARE TRANSFER START\n";
       auto const f = tt.fares_[transfer.legs_.front().src_];
-      auto const product =
-          transfer.rule_->fare_product_ == fare_product_idx_t::invalid()
-              ? ""
-              : tt.strings_.get(f.fare_products_[transfer.rule_->fare_product_]
-                                    .front()
-                                    .name_);
-      ss << "TRANSFER PRODUCT: " << product << "\n";
-      ss << "RULE: " << transfer.rule_->fare_transfer_type_ << "\n";
+      auto const same = [](auto const& a, auto const& b) { return a == b; };
+      for (auto const rules : transfer.rules_ | std::views::chunk_by(same)) {
+        auto const& r = rules.front();
+        auto const product =
+            r.fare_product_ == fare_product_idx_t::invalid()
+                ? ""
+                : tt.strings_.get(
+                      f.fare_products_[r.fare_product_].front().name_);
+        ss << "TRANSFER PRODUCT: " << product << "\n";
+        ss << "RULE: " << r.fare_transfer_type_ << "\n";
+      }
     }
     for (auto const& l : transfer.legs_) {
       ss << "FARE LEG:\n";
@@ -440,7 +448,8 @@ std::string to_string(timetable const& tt,
             ss << "id=" << tt.strings_.get(id) << ", name=";
           }
           ss << tt.strings_.get(p.name_) << " [priority=" << r.rule_priority_
-             << "]: " << p.amount_ << " " << tt.strings_.get(p.currency_code_)
+             << "]: " << static_cast<double>(p.amount_) / 1000.0 << " "
+             << tt.strings_.get(p.currency_code_)
              << ", fare_media_name=" << tt.strings_.get(m.name_)
              << ", fare_type=" << m.type_ << ", ride_category="
              << (p.rider_category_ == rider_category_idx_t::invalid()
@@ -452,26 +461,58 @@ std::string to_string(timetable const& tt,
       }
       ss << "\n\n";
     }
-    if (transfer.rule_.has_value()) {
+    if (!transfer.rules_.empty()) {
       ss << "FARE TRANSFER END\n";
     }
   }
   return ss.str();
 }
 
+// Default traveler's fares of a journey within one feed: the first option.
+std::vector<fare_transfer> default_fares(timetable const& tt,
+                                         rt_timetable const* rtt,
+                                         routing::journey const& j) {
+  auto options = get_fare_options(tt, rtt, j);
+  EXPECT_EQ(fare_profile{}, options.front().travelers_.front().profile_);
+  return std::move(options.front().transfers_);
+}
+
+// Per traveler of a fare option: profile, total and the currency of the total
+// (empty if not set).
+using traveler_summary_t =
+    std::tuple<fare_profile, std::optional<cost_t>, std::string>;
+
+std::vector<traveler_summary_t> travelers(timetable const& tt,
+                                          fare_option const& o) {
+  return utl::to_vec(o.travelers_, [&](fare_option::traveler const& t) {
+    return traveler_summary_t{t.profile_, t.total_,
+                              t.currency_ == string_idx_t::invalid()
+                                  ? std::string{}
+                                  : std::string{tt.strings_.get(t.currency_)}};
+  });
+}
+
+// B's 10 min forbid the 5 min change T1 -> T2 that the line1 -> line2 rule
+// allows: T1 and T2 stop at virtual locations of B. Fares are stated for the
+// stops, so they stay the same.
+constexpr auto const kRulesAtB = R"(
+# transfers.txt
+from_stop_id,to_stop_id,transfer_type,min_transfer_time,from_route_id,to_route_id,from_trip_id,to_trip_id
+B,B,2,600,,,,
+B,B,2,0,line1,line2,,
+)";
+
 TEST(fares, area_sets) {
-  auto tt = timetable{};
-  tt.date_range_ = {date::sys_days{2022_y / January / 1},
-                    date::sys_days{2022_y / December / 1}};
-  load_timetable({}, source_idx_t{0},
-                 mem_dir::read(fmt::format("{}{}", kBasicTimetable, kAreaSets)),
-                 tt);
-  finalize(tt);
+  auto const tt =
+      loader::load(mem_dir::read(fmt::format("{}{}{}", kBasicTimetable,
+                                             kAreaSets, kRulesAtB)),
+                   {2022_y / January / 1, 2022_y / December / 1});
+  ASSERT_LT(0U, n_virts(tt));
 
   auto const results = raptor_search(tt, nullptr, "A", "C",
                                      unixtime_t{sys_days{2022_y / March / 30}});
   ASSERT_EQ(1U, results.size());
-  auto const fare_legs = get_fares(tt, nullptr, *results.begin());
+  auto const fare_legs = default_fares(tt, nullptr, *results.begin());
 
   constexpr auto const kExpected = R"(FARE LEG:
    0: A       A...............................................                               d: 30.03 00:00 [30.03 02:00]  [{name=Line 1, day=2022-03-30, id=T1, src=0}]
@@ -494,21 +535,93 @@ id=three_zone_single_ticket, name=Children Three Zone Ticket [priority=0]: 2.2 E
   EXPECT_EQ(kExpected, to_string(tt, nullptr, fare_legs));
 }
 
+// The fares of the journey A -> C (joined at B) with these fare files and
+// transfers.txt.
+std::string fares_a_to_c(std::string_view const fares,
+                         std::string_view const transfers,
+                         std::string_view const tt_files) {
+  auto const tt = loader::load(
+      mem_dir::read(fmt::format("{}{}{}", tt_files, fares, transfers)),
+      {2022_y / January / 1, 2022_y / December / 1});
+  EXPECT_EQ(transfers.empty(), n_virts(tt) == 0U);
+  auto const results = raptor_search(tt, nullptr, "A", "C",
+                                     unixtime_t{sys_days{2022_y / March / 30}});
+  EXPECT_EQ(1U, results.size());
+  return results.size() == 0U
+             ? std::string{"no journey"}
+             : to_string(tt, nullptr,
+                         default_fares(tt, nullptr, *results.begin()));
+}
+
+// A leg join rule and B's area are stated for the stop B or its station BS,
+// where T1 and T2 stop at virtual locations.
+TEST(fares, leg_join_rule_stop_with_transfer_rules) {
+  auto const replace = [](std::string s, std::string_view const from,
+                          std::string_view const to) {
+    auto const pos = s.find(from);
+    EXPECT_NE(std::string::npos, pos);
+    return pos == std::string::npos ? s : s.replace(pos, from.size(), to);
+  };
+  auto const b_in_station =
+      replace(std::string{kBasicTimetable}, "B,B,,0.02,1.03,,\n",
+              "BS,BS,,0.02,1.03,,1,\nB,B,,0.02,1.03,,,BS\n");
+  auto const stated_for = [&](std::string_view const stop) {
+    return replace(replace(std::string{kAreaSets}, "HSL,HSL,,\n",
+                           fmt::format("HSL,HSL,{0},{0}\n", stop)),
+                   "area_id,stop_id\nA,A\nB,B\n",
+                   fmt::format("area_id,stop_id\nA,A\nB,{}\n", stop));
+  };
+  auto const expected = fares_a_to_c(stated_for("B"), "", b_in_station);
+  EXPECT_NE(std::string::npos, expected.find("** JOINED WITH"));
+  for (auto const stop : {"B", "BS"}) {
+    for (auto const transfers : {"", kRulesAtB}) {
+      EXPECT_EQ(expected,
+                fares_a_to_c(stated_for(stop), transfers, b_in_station))
+          << "stated for " << stop << ", transfers.txt: " << transfers;
+    }
+  }
+}
+
+// The join rule of kAreaSets (HSL -> HSL) has no stops: T1 and T2 are only
+// joined if T1 ends and T2 starts at the same station. In the second
+// timetable, T2 starts at B2 (no common station with B, a short walk away).
+TEST(fares, leg_join_rule_without_stops_same_station) {
+  auto const t2_from_b2 = [](std::string s) {
+    auto const replace = [&](std::string_view const from,
+                             std::string_view const to) {
+      s.replace(s.find(from), from.size(), to);
+    };
+    replace("B,B,,0.02,1.03,,\n", "B,B,,0.02,1.03,,\nB2,B2,,0.0201,1.0301,,\n");
+    replace("T2,00:35:00,00:35:00,B,1,0,0", "T2,00:35:00,00:35:00,B2,1,0,0");
+    return s +
+           "\n# transfers.txt\n"
+           "from_stop_id,to_stop_id,transfer_type,min_transfer_time\n"
+           "B,B2,2,120\n";
+  };
+
+  // Change at B: one effective fare leg.
+  EXPECT_NE(
+      std::string::npos,
+      fares_a_to_c(kAreaSets, "", kBasicTimetable).find("** JOINED WITH"));
+
+  // Change from B to B2: two fare legs.
+  EXPECT_EQ(
+      std::string::npos,
+      fares_a_to_c(kAreaSets, "", t2_from_b2(std::string{kBasicTimetable}))
+          .find("** JOINED WITH"));
+}
+
 TEST(fares, simple_fares) {
-  auto tt = timetable{};
-  tt.date_range_ = {date::sys_days{2022_y / January / 1},
-                    date::sys_days{2022_y / December / 1}};
-  load_timetable({}, source_idx_t{0},
-                 mem_dir::read(fmt::format("{}{}{}", kBasicTimetable,
-                                           kBasicFares, kFareTimetable1)),
-                 tt);
-  finalize(tt);
+  auto tt =
+      loader::load(mem_dir::read(fmt::format("{}{}{}", kBasicTimetable,
+                                             kBasicFares, kFareTimetable1)),
+                   {2022_y / January / 1, 2022_y / December / 1});
 
   {  // OFFPEAK TEST
     auto const results = raptor_search(
         tt, nullptr, "A", "E", unixtime_t{sys_days{2022_y / March / 30}});
     ASSERT_EQ(1U, results.size());
-    auto const fare_legs = get_fares(tt, nullptr, *results.begin());
+    auto const fare_legs = default_fares(tt, nullptr, *results.begin());
     constexpr auto const kExpected = R"(FARE TRANSFER START
 TRANSFER PRODUCT: Full Airport Extension Card
 RULE: A+AB
@@ -548,7 +661,7 @@ FARE TRANSFER END
     auto const results = raptor_search(
         tt, nullptr, "A", "E", unixtime_t{sys_days{2022_y / March / 30} + 6h});
     ASSERT_EQ(1U, results.size());
-    auto const fare_legs = get_fares(tt, nullptr, *results.begin());
+    auto const fare_legs = default_fares(tt, nullptr, *results.begin());
     constexpr auto const kExpected = R"(FARE TRANSFER START
 TRANSFER PRODUCT: Full Airport Extension Card
 RULE: A+AB
@@ -588,7 +701,7 @@ FARE TRANSFER END
     auto const results = raptor_search(
         tt, nullptr, "C", "E", unixtime_t{sys_days{2022_y / March / 30}});
     ASSERT_EQ(1U, results.size());
-    auto const fare_legs = get_fares(tt, nullptr, *results.begin());
+    auto const fare_legs = default_fares(tt, nullptr, *results.begin());
     constexpr auto const kExpected = R"(FARE TRANSFER START
 TRANSFER PRODUCT: Full Airport Extension Card
 RULE: A+AB
@@ -626,14 +739,10 @@ TEST(fares, rt_added_fares) {
         .count();
   };
 
-  auto tt = timetable{};
-  tt.date_range_ = {date::sys_days{2022_y / January / 1},
-                    date::sys_days{2022_y / December / 1}};
-  load_timetable({}, source_idx_t{0},
-                 mem_dir::read(fmt::format("{}{}{}", kBasicTimetable,
-                                           kBasicFares, kFareTimetable1)),
-                 tt);
-  finalize(tt);
+  auto tt =
+      loader::load(mem_dir::read(fmt::format("{}{}{}", kBasicTimetable,
+                                             kBasicFares, kFareTimetable1)),
+                   {2022_y / January / 1, 2022_y / December / 1});
 
   // Create empty RT timetable.
   auto rtt = rt::create_rt_timetable(tt, date::sys_days{2022_y / March / 30});
@@ -680,7 +789,7 @@ TEST(fares, rt_added_fares) {
     auto const results = raptor_search(
         tt, &rtt, "A", "E", unixtime_t{sys_days{2022_y / March / 30}});
     ASSERT_EQ(1U, results.size());
-    auto const fare_legs = get_fares(tt, &rtt, *results.begin());
+    auto const fare_legs = default_fares(tt, &rtt, *results.begin());
     constexpr auto const kExpected = R"(FARE LEG:
    0: A       A...............................................                               d: 30.03 00:00 [30.03 02:00]  [{name=Line 1, day=2022-03-30, id=T1, src=0}]
    1: B       B............................................... a: 30.03 00:30 [30.03 02:30]
@@ -707,18 +816,14 @@ PRODUCTS
 }
 
 TEST(fares, fares_without_fares) {
-  auto tt = timetable{};
-  tt.date_range_ = {date::sys_days{2022_y / January / 1},
-                    date::sys_days{2022_y / December / 1}};
-  load_timetable({}, source_idx_t{0}, mem_dir::read(kTimetableWithoutFares),
-                 tt);
-  finalize(tt);
+  auto const tt = loader::load(mem_dir::read(kTimetableWithoutFares),
+                               {2022_y / January / 1, 2022_y / December / 1});
 
   {
     auto const results = raptor_search(
         tt, nullptr, "A", "E", unixtime_t{sys_days{2022_y / March / 30}});
     ASSERT_EQ(1U, results.size());
-    auto const fare_legs = get_fares(tt, nullptr, *results.begin());
+    auto const fare_legs = default_fares(tt, nullptr, *results.begin());
     constexpr auto const kExpected = R"(FARE LEG:
    0: A       A...............................................                               d: 30.03 00:00 [30.03 02:00]  [{name=Line 1, day=2022-03-30, id=T1, src=0}]
    1: B       B............................................... a: 30.03 00:30 [30.03 02:30]
@@ -746,4 +851,1161 @@ PRODUCTS
 )";
     EXPECT_EQ(kExpected, to_string(tt, nullptr, fare_legs));
   }
+}
+
+namespace {
+
+// Two products (cash, card) per network, free transfer only for card holders.
+// The cash product sorts first (cheaper), so the transfer rule has to be
+// matched against all leg rules, not just the first one. Only the card
+// products take part in the transfer (A+AB without transfer product = the
+// following leg is included). Networks are only defined via routes.txt
+// network_id (no networks.txt), as allowed by the GTFS spec, see
+// https://github.com/motis-project/motis/issues/905
+constexpr auto const kTransferThinningTimetable = R"(
+# calendar.txt
+service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date
+everyday,1,1,1,1,1,1,1,20220101,20221231
+
+# agency.txt
+agency_id,agency_name,agency_url,agency_timezone
+MBTA,MBTA,https://mbta.com,America/New_York
+
+# stops.txt
+stop_id,stop_name,stop_desc,stop_lat,stop_lon,stop_url,location_type,parent_station
+A,A,,0.0,1.0,,
+B,B,,0.02,1.03,,
+C,C,,0.04,1.05,,
+
+# routes.txt
+route_id,agency_id,route_short_name,route_long_name,route_desc,route_type,network_id
+Red,MBTA,Red,Red Line,,1,rapid_transit
+1,MBTA,1,Bus 1,,3,local_bus
+
+# trips.txt
+route_id,service_id,trip_id,trip_headsign,block_id
+Red,everyday,T1,T1,
+1,everyday,T2,T2,
+
+# stop_times.txt
+trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type
+T1,10:00:00,10:00:00,A,1,0,0
+T1,10:30:00,10:30:00,B,2,0,0
+T2,10:35:00,10:35:00,B,1,0,0
+T2,11:00:00,11:00:00,C,2,0,0
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+cash,Cash,0
+card,CharlieCard,2
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+prod_rapid_transit_cash,Subway Cash,cash,2.40,USD
+prod_rapid_transit_card,Subway Card,card,2.90,USD
+prod_local_bus_cash,Bus Cash,cash,1.70,USD
+prod_local_bus_card,Bus Card,card,1.90,USD
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+leg_rapid_transit_cash,rapid_transit,prod_rapid_transit_cash
+leg_rapid_transit_card,rapid_transit,prod_rapid_transit_card
+leg_local_bus_cash,local_bus,prod_local_bus_cash
+leg_local_bus_card,local_bus,prod_local_bus_card
+
+# fare_transfer_rules.txt
+from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_type,fare_transfer_type,fare_product_id
+leg_rapid_transit_card,leg_local_bus_card,,7200,1,0,
+)";
+
+}  // namespace
+
+TEST(fares, transfer_thins_out_non_matching_products) {
+  auto const tt = loader::load(mem_dir::read(kTransferThinningTimetable),
+                               {2022_y / January / 1, 2022_y / December / 1});
+  ASSERT_EQ(1U, tt.fares_.size());
+  EXPECT_EQ(2U, tt.fares_[source_idx_t{0}].networks_.size());
+  EXPECT_EQ(2U, tt.fares_[source_idx_t{0}].route_networks_.size());
+
+  auto const results = raptor_search(
+      tt, nullptr, "A", "C", unixtime_t{sys_days{2022_y / March / 30} + 14h});
+  ASSERT_EQ(1U, results.size());
+
+  // Default traveler: card transfer, the transfer legs only list the card
+  // products matching the transfer rule.
+  constexpr auto const kCardTransfer = R"(FARE TRANSFER START
+TRANSFER PRODUCT: 
+RULE: A+AB
+FARE LEG:
+   0: A       A...............................................                               d: 30.03 14:00 [30.03 10:00]  [{name=Red, day=2022-03-30, id=T1, src=0}]
+   1: B       B............................................... a: 30.03 14:30 [30.03 10:30]
+PRODUCTS
+Subway Card [priority=0]: 2.9 USD, fare_media_name=CharlieCard, fare_type=CARD, ride_category=??
+
+
+FARE LEG:
+   0: B       B...............................................                               d: 30.03 14:35 [30.03 10:35]  [{name=1, day=2022-03-30, id=T2, src=0}]
+   1: C       C............................................... a: 30.03 15:00 [30.03 11:00]
+PRODUCTS
+Bus Card [priority=0]: 1.9 USD, fare_media_name=CharlieCard, fare_type=CARD, ride_category=??
+
+
+FARE TRANSFER END
+)";
+
+  // Cash travelers can't buy the card product the transfer requires:
+  // separate legs, each with the products of its own network.
+  constexpr auto const kSeparateLegs = R"(FARE LEG:
+   0: A       A...............................................                               d: 30.03 14:00 [30.03 10:00]  [{name=Red, day=2022-03-30, id=T1, src=0}]
+   1: B       B............................................... a: 30.03 14:30 [30.03 10:30]
+PRODUCTS
+Subway Cash [priority=0]: 2.4 USD, fare_media_name=Cash, fare_type=NONE, ride_category=??
+Subway Card [priority=0]: 2.9 USD, fare_media_name=CharlieCard, fare_type=CARD, ride_category=??
+
+
+FARE LEG:
+   0: B       B...............................................                               d: 30.03 14:35 [30.03 10:35]  [{name=1, day=2022-03-30, id=T2, src=0}]
+   1: C       C............................................... a: 30.03 15:00 [30.03 11:00]
+PRODUCTS
+Bus Cash [priority=0]: 1.7 USD, fare_media_name=Cash, fare_type=NONE, ride_category=??
+Bus Card [priority=0]: 1.9 USD, fare_media_name=CharlieCard, fare_type=CARD, ride_category=??
+
+
+)";
+  // Fare media: cash = 0, card = 1. The default traveler (any media) and card
+  // holders share the card transfer (cash products are cheaper per leg, but
+  // not in sum): buy the subway card product (2.90), the bus is included.
+  // Cash travelers get the separate legs: subway cash + bus cash (4.10).
+  auto const options = get_fare_options(tt, nullptr, *results.begin());
+  ASSERT_EQ(2U, options.size());
+  auto const cash =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
+  auto const card =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{1U}};
+  EXPECT_EQ((std::vector<traveler_summary_t>{{fare_profile{}, 2900, "USD"},
+                                             {card, 2900, "USD"}}),
+            travelers(tt, options[0]));
+  EXPECT_EQ(kCardTransfer, to_string(tt, nullptr, options[0].transfers_));
+  EXPECT_EQ((std::vector<traveler_summary_t>{{cash, 4100, "USD"}}),
+            travelers(tt, options[1]));
+  EXPECT_EQ(kSeparateLegs, to_string(tt, nullptr, options[1].transfers_));
+}
+
+namespace {
+
+// Modeled after Naolib (Nantes), see
+// https://github.com/motis-project/motis/issues/911: free legs on weekends
+// (rule priority) must not be replaced by a transfer with a paid product.
+// On weekdays, the cheapest applicable transfer product (1h, not 24h) is used
+// and legs outside of its duration limit are charged separately.
+constexpr auto const kCheapestTransferFares = R"(
+# networks.txt
+network_id,network_name
+1,Naolib
+
+# route_networks.txt
+network_id,route_id
+1,line1
+1,line2
+1,line3
+1,air
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+ticket,Ticket,1
+none,No ticket needed,0
+
+# fare_products.txt
+fare_product_id,fare_product_name,amount,currency,fare_media_id
+1h,1h,1.80,EUR,ticket
+24h,24h,6.50,EUR,ticket
+gratuit,Gratuit,0.00,EUR,none
+
+# timeframes.txt
+timeframe_group_id,start_time,end_time,service_id
+weekend-free,0:00:00,24:00:00,weekend
+
+# fare_leg_rules.txt
+leg_group_id,network_id,from_timeframe_group_id,to_timeframe_group_id,fare_product_id,rule_priority
+general_network,1,,,1h,
+general_network,1,,,24h,
+general_network,1,weekend-free,weekend-free,gratuit,1
+
+# fare_transfer_rules.txt
+from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_type,fare_transfer_type,fare_product_id
+general_network,general_network,-1,86400,0,2,24h
+general_network,general_network,-1,3600,0,2,1h
+)";
+
+}  // namespace
+
+TEST(fares, cheapest_transfer_or_separate_legs) {
+  auto const tt =
+      loader::load(mem_dir::read(fmt::format("{}{}", kBasicTimetable,
+                                             kCheapestTransferFares)),
+                   {2022_y / January / 1, 2022_y / December / 1});
+
+  {  // Saturday: all legs free, no transfer product
+    auto const results = raptor_search(
+        tt, nullptr, "A", "D", unixtime_t{sys_days{2022_y / April / 2} + 10h});
+    ASSERT_EQ(1U, results.size());
+    auto const fare_legs = default_fares(tt, nullptr, *results.begin());
+    EXPECT_EQ(3U, fare_legs.size());
+
+    // All traveler profiles (default, no ticket needed, paper ticket) share
+    // the default traveler's cover: three free legs, total 0.
+    auto const options = get_fare_options(tt, nullptr, *results.begin());
+    ASSERT_EQ(1U, options.size());
+    EXPECT_EQ(3U, options[0].travelers_.size());
+    EXPECT_EQ(3U, options[0].transfers_.size());
+    EXPECT_EQ((traveler_summary_t{fare_profile{}, 0, "EUR"}),
+              travelers(tt, options[0]).front());
+    constexpr auto const kExpected = R"(FARE LEG:
+   0: A       A...............................................                               d: 02.04 10:00 [02.04 12:00]  [{name=Line 1, day=2022-04-02, id=T1, src=0}]
+   1: B       B............................................... a: 02.04 10:30 [02.04 12:30]
+PRODUCTS
+Gratuit [priority=1]: 0 EUR, fare_media_name=No ticket needed, fare_type=NONE, ride_category=??
+
+
+FARE LEG:
+   0: B       B...............................................                               d: 02.04 10:35 [02.04 12:35]  [{name=Line 2, day=2022-04-02, id=T2, src=0}]
+   1: C       C............................................... a: 02.04 11:00 [02.04 13:00]
+PRODUCTS
+Gratuit [priority=1]: 0 EUR, fare_media_name=No ticket needed, fare_type=NONE, ride_category=??
+
+
+FARE LEG:
+   0: C       C...............................................                               d: 02.04 11:05 [02.04 13:05]  [{name=Line 3, day=2022-04-02, id=T3, src=0}]
+   1: D       D............................................... a: 02.04 12:00 [02.04 14:00]
+PRODUCTS
+Gratuit [priority=1]: 0 EUR, fare_media_name=No ticket needed, fare_type=NONE, ride_category=??
+
+
+)";
+    EXPECT_EQ(kExpected, to_string(tt, nullptr, fare_legs));
+  }
+
+  {  // Wednesday: 1h ticket for the first two legs (60min), third leg
+     // separate
+    auto const results = raptor_search(
+        tt, nullptr, "A", "D", unixtime_t{sys_days{2022_y / March / 30} + 10h});
+    ASSERT_EQ(1U, results.size());
+    auto const fare_legs = default_fares(tt, nullptr, *results.begin());
+    EXPECT_EQ(2U, fare_legs.size());
+
+    // All traveler profiles (default, paper ticket) share the default
+    // traveler's cover: 1h transfer product (1.80) for the first two legs,
+    // cheapest product 1h (1.80, not 24h) for the third leg, total 3.60.
+    auto const options = get_fare_options(tt, nullptr, *results.begin());
+    ASSERT_EQ(1U, options.size());
+    EXPECT_EQ(2U, options[0].travelers_.size());
+    EXPECT_EQ(2U, options[0].transfers_.size());
+    EXPECT_EQ((traveler_summary_t{fare_profile{}, 3600, "EUR"}),
+              travelers(tt, options[0]).front());
+    constexpr auto const kExpected = R"(FARE TRANSFER START
+TRANSFER PRODUCT: 1h
+RULE: AB
+FARE LEG:
+   0: A       A...............................................                               d: 30.03 10:00 [30.03 12:00]  [{name=Line 1, day=2022-03-30, id=T1, src=0}]
+   1: B       B............................................... a: 30.03 10:30 [30.03 12:30]
+PRODUCTS
+1h [priority=0]: 1.8 EUR, fare_media_name=Ticket, fare_type=PAPER, ride_category=??
+24h [priority=0]: 6.5 EUR, fare_media_name=Ticket, fare_type=PAPER, ride_category=??
+
+
+FARE LEG:
+   0: B       B...............................................                               d: 30.03 10:35 [30.03 12:35]  [{name=Line 2, day=2022-03-30, id=T2, src=0}]
+   1: C       C............................................... a: 30.03 11:00 [30.03 13:00]
+PRODUCTS
+1h [priority=0]: 1.8 EUR, fare_media_name=Ticket, fare_type=PAPER, ride_category=??
+24h [priority=0]: 6.5 EUR, fare_media_name=Ticket, fare_type=PAPER, ride_category=??
+
+
+FARE TRANSFER END
+FARE LEG:
+   0: C       C...............................................                               d: 30.03 11:05 [30.03 13:05]  [{name=Line 3, day=2022-03-30, id=T3, src=0}]
+   1: D       D............................................... a: 30.03 12:00 [30.03 14:00]
+PRODUCTS
+1h [priority=0]: 1.8 EUR, fare_media_name=Ticket, fare_type=PAPER, ride_category=??
+24h [priority=0]: 6.5 EUR, fare_media_name=Ticket, fare_type=PAPER, ride_category=??
+
+
+)";
+    EXPECT_EQ(kExpected, to_string(tt, nullptr, fare_legs));
+  }
+}
+
+// Shape of a cover: per entry, whether it is a fare transfer and its number
+// of effective fare legs.
+using cover_shape_t = std::vector<std::pair<bool, std::size_t>>;
+using option_shapes_t =
+    std::vector<std::pair<std::vector<traveler_summary_t>, cover_shape_t>>;
+
+cover_shape_t cover_shape(std::vector<fare_transfer> const& transfers) {
+  return utl::to_vec(transfers, [](fare_transfer const& t) {
+    return cover_shape_t::value_type{!t.rules_.empty(), t.legs_.size()};
+  });
+}
+
+// Fare options of the only journey from A to `to`: profiles and cover shape.
+option_shapes_t fare_shapes(std::string_view const fares,
+                            std::string_view const to,
+                            unixtime_t const start) {
+  auto const tt =
+      loader::load(mem_dir::read(fmt::format("{}{}", kBasicTimetable, fares)),
+                   {2022_y / January / 1, 2022_y / December / 1});
+  auto const results = raptor_search(tt, nullptr, "A", to, start);
+  EXPECT_EQ(1U, results.size());
+  return utl::to_vec(get_fare_options(tt, nullptr, *results.begin()),
+                     [&](fare_option const& o) {
+                       return std::pair{travelers(tt, o),
+                                        cover_shape(o.transfers_)};
+                     });
+}
+
+// Legs T1, T2, T3 (lines 1-3) in network G, T4 (air) in network H, each leg
+// 3.00. Discount transfers (A+AB+B): G->G -1.00 (unlimited), G->H -5.00.
+constexpr auto const kRepeatedAndOtherRuleFares = R"(
+# networks.txt
+network_id,network_name
+G,G
+H,H
+
+# route_networks.txt
+network_id,route_id
+G,line1
+G,line2
+G,line3
+H,air
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+ticket,Ticket,1
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+g,G Ticket,ticket,3.00,EUR
+h,H Ticket,ticket,3.00,EUR
+gg,G-G Discount,ticket,-1.00,EUR
+gh,G-H Discount,ticket,-5.00,EUR
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg_g,G,g
+lg_h,H,h
+
+# fare_transfer_rules.txt
+from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_type,fare_transfer_type,fare_product_id
+lg_g,lg_g,-1,,,1,gg
+lg_g,lg_h,,,,1,gh
+)";
+
+TEST(fares, transfer_chain_repeats_and_switches_rules) {
+  // Cheapest cover: one transfer [T1,T2,T3,T4] with G->G, G->G, G->H, each
+  // change processed with its own rule (A+AB+B, GTFS: S + BC + C). The G->H
+  // discount (-5.00) can at most cancel the H fare (3.00):
+  // 3 + (-1 + 3) + (-1 + 3) + (-3 + 3) = 7.00. Cutting the transfer after T2
+  // ([T1,T2] = 5.00 + [T3,T4] = 3.00 = 8.00) would lose the G->G discount for
+  // T2 -> T3, staying with G->G only ([T1,T2,T3] = 7.00 + T4 = 10.00) the G->H
+  // discount. Same cover for the default traveler and ticket holders (fare
+  // media: ticket = 0).
+  auto const ticket =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
+  EXPECT_EQ(
+      (option_shapes_t{{{{fare_profile{}, 7000, "EUR"}, {ticket, 7000, "EUR"}},
+                        {{true, 4U}}}}),
+      fare_shapes(kRepeatedAndOtherRuleFares, "E",
+                  unixtime_t{sys_days{2022_y / March / 30} + 10h}));
+}
+
+TEST(fares, unresolved_leg_rule_is_dropped) {
+  // The Naolib-like fares (free on weekends via the timeframe group
+  // weekend-free, rule priority 1), but the timeframe references a service
+  // that does not exist. The free rule can't be resolved and must be dropped,
+  // not turned into a rule without timeframe (= free every day).
+  auto fares = std::string{kCheapestTransferFares};
+  auto const tf = std::string_view{"weekend-free,0:00:00,24:00:00,weekend"};
+  fares.replace(fares.find(tf), tf.size(),
+                "weekend-free,0:00:00,24:00:00,no_such_service");
+
+  // Wednesday: priced as without the free rule, the same as in
+  // cheapest_transfer_or_separate_legs: 1h transfer for the first two legs,
+  // 1h for the third, total 3.60 for the default traveler and the paper ticket
+  // (fare media: ticket = 0). With the free rule active, all legs would be
+  // free (total 0).
+  auto const ticket =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
+  EXPECT_EQ(
+      (option_shapes_t{{{{fare_profile{}, 3600, "EUR"}, {ticket, 3600, "EUR"}},
+                        {{true, 2U}, {false, 1U}}}}),
+      fare_shapes(fares, "D", unixtime_t{sys_days{2022_y / March / 30} + 10h}));
+}
+
+// Naolib-like: T1 and T2 (network 1) are free on weekends (rule priority),
+// otherwise 1h ticket (1.80) which also is the transfer product (AB, 1h).
+// T3 (network 2) only has a product for the non-default rider category
+// "reduced", i.e. no price for the default traveler.
+constexpr auto const kUnpricedLegFares = R"(
+# rider_categories.txt
+rider_category_id,rider_category_name,is_default_fare_category,eligibility_url
+adult,Adult,1,
+reduced,Reduced,0,
+
+# networks.txt
+network_id,network_name
+1,Naolib
+2,School
+
+# route_networks.txt
+network_id,route_id
+1,line1
+1,line2
+2,line3
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+ticket,Ticket,1
+none,No ticket needed,0
+
+# fare_products.txt
+fare_product_id,fare_product_name,amount,currency,fare_media_id,rider_category_id
+1h,1h,1.80,EUR,ticket,
+gratuit,Gratuit,0.00,EUR,none,
+school,School,1.00,EUR,ticket,reduced
+
+# timeframes.txt
+timeframe_group_id,start_time,end_time,service_id
+weekend-free,0:00:00,24:00:00,weekend
+
+# fare_leg_rules.txt
+leg_group_id,network_id,from_timeframe_group_id,to_timeframe_group_id,fare_product_id,rule_priority
+general_network,1,,,1h,
+general_network,1,weekend-free,weekend-free,gratuit,1
+school_network,2,,,school,
+
+# fare_transfer_rules.txt
+from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_type,fare_transfer_type,fare_product_id
+general_network,general_network,-1,3600,0,2,1h
+)";
+
+TEST(fares, unpriced_leg_does_not_decide_other_legs) {
+  // Saturday: T1 and T2 are free, T3 has no price for the default traveler.
+  // Every cover contains T3, so it must not influence how T1 and T2 are
+  // covered: both stay free (standalone) instead of the paid 1h transfer
+  // [T1,T2]. T3 is listed standalone with its (reduced) product.
+  auto const options = fare_shapes(
+      kUnpricedLegFares, "D", unixtime_t{sys_days{2022_y / April / 2} + 10h});
+  EXPECT_EQ((cover_shape_t{{false, 1U}, {false, 1U}, {false, 1U}}),
+            options.front().second);
+
+  // Nothing to buy for T3 (no product for the default traveler): counted as
+  // free, total 0 in the currency of the free tickets for T1 and T2.
+  EXPECT_EQ((traveler_summary_t{fare_profile{}, 0, "EUR"}),
+            options.front().first.front());
+}
+
+// T1 (network N1): single 2.00 for everyone. T2 (network N2): only a product
+// for the non-default rider category "reduced" (1.00). A+AB transfer N1 -> N2
+// with a transfer product for everyone (0.50). Rider categories: adult = 0
+// (default), reduced = 1; fare media: ticket = 0.
+constexpr auto const kTransferPricesUnpricedLegFares = R"(
+# rider_categories.txt
+rider_category_id,rider_category_name,is_default_fare_category,eligibility_url
+adult,Adult,1,
+reduced,Reduced,0,
+
+# networks.txt
+network_id,network_name
+N1,N1
+N2,N2
+
+# route_networks.txt
+network_id,route_id
+N1,line1
+N2,line2
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+ticket,Ticket,1
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency,rider_category_id
+single,Single,ticket,2.00,EUR,
+school,School,ticket,1.00,EUR,reduced
+transfer,Transfer,ticket,0.50,EUR,
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg1,N1,single
+lg2,N2,school
+
+# fare_transfer_rules.txt
+from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_type,fare_transfer_type,fare_product_id
+lg1,lg2,,,,0,transfer
+)";
+
+TEST(fares, transfer_beats_unpriced_leg) {
+  // The default traveler has no price for T2 alone, but the transfer covers it:
+  // 2.00 + 0.50 = 2.50 for both legs, instead of T1 (2.00) with T2 unpriced.
+  // Reduced: transfer 2.50 instead of 2.00 + 1.00. All profiles share the
+  // transfer.
+  auto const ticket = [](rider_category_idx_t const category) {
+    return fare_profile{category, fare_media_idx_t{0U}};
+  };
+  EXPECT_EQ(
+      (option_shapes_t{{{{fare_profile{}, 2500, "EUR"},
+                         {ticket(rider_category_idx_t::invalid()), 2500, "EUR"},
+                         {ticket(rider_category_idx_t{1U}), 2500, "EUR"}},
+                        {{true, 2U}}}}),
+      fare_shapes(kTransferPricesUnpricedLegFares, "C",
+                  unixtime_t{sys_days{2022_y / March / 30} + 10h}));
+}
+
+// Feed with rule priority. Stop A is in the areas X and Y, the only leg rule
+// (network N) has no areas.
+constexpr auto const kStopInTwoAreasFares = R"(
+# areas.txt
+area_id,area_name
+X,X
+Y,Y
+
+# stop_areas.txt
+area_id,stop_id
+X,A
+Y,A
+
+# networks.txt
+network_id,network_name
+N,N
+
+# route_networks.txt
+network_id,route_id
+N,line1
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+ticket,Ticket,1
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+single,Single,ticket,2.00,EUR
+
+# fare_leg_rules.txt
+leg_group_id,network_id,from_area_id,to_area_id,fare_product_id,rule_priority
+lg,N,,,single,0
+)";
+
+TEST(fares, leg_rule_listed_once) {
+  // T1 starts at A: the rule without areas is found for both areas of A (X and
+  // Y), but the leg lists it once.
+  auto const tt = loader::load(
+      mem_dir::read(fmt::format("{}{}", kBasicTimetable, kStopInTwoAreasFares)),
+      {2022_y / January / 1, 2022_y / December / 1});
+  auto const results = raptor_search(
+      tt, nullptr, "A", "B", unixtime_t{sys_days{2022_y / March / 30} + 10h});
+  ASSERT_EQ(1U, results.size());
+  auto const fare_legs = default_fares(tt, nullptr, *results.begin());
+  ASSERT_EQ(1U, fare_legs.size());
+  EXPECT_EQ(1U, fare_legs.front().legs_.front().rule_.size());
+}
+
+// Two rider categories, none flagged as default. T1 and T2 (network G) each
+// have an adult (3.00) and a senior (1.00) product in separate leg groups.
+// Free transfer (A+AB without transfer product) only for senior tickets.
+constexpr auto const kNoDefaultCategoryFares = R"(
+# rider_categories.txt
+rider_category_id,rider_category_name,is_default_fare_category,eligibility_url
+adult,Adult,0,
+senior,Senior,0,
+
+# networks.txt
+network_id,network_name
+G,G
+
+# route_networks.txt
+network_id,route_id
+G,line1
+G,line2
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+ticket,Ticket,1
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency,rider_category_id
+adult,Adult Ticket,ticket,3.00,EUR,adult
+senior,Senior Ticket,ticket,1.00,EUR,senior
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg_adult,G,adult
+lg_senior,G,senior
+
+# fare_transfer_rules.txt
+from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_type,fare_transfer_type,fare_product_id
+lg_senior,lg_senior,-1,,,0,
+)";
+
+TEST(fares, no_default_rider_category_no_reduced_prices) {
+  // Without a default category, neither adult nor senior products are
+  // available to the default traveler. The senior transfer (1.00 instead of
+  // 2.00 for two senior tickets) must not be the default traveler's cover:
+  // separate legs, nothing to buy (counted as free, total 0, no currency as
+  // there is no ticket). Rider categories: adult = 0, senior = 1. Adults (no
+  // transfer) share the separate legs with the default traveler (2 adult
+  // tickets, 6.00), seniors get the transfer (1 senior ticket, 1.00).
+  auto const adult =
+      fare_profile{rider_category_idx_t{0U}, fare_media_idx_t{0U}};
+  auto const senior =
+      fare_profile{rider_category_idx_t{1U}, fare_media_idx_t{0U}};
+  EXPECT_EQ((option_shapes_t{{{{fare_profile{}, 0, ""}, {adult, 6000, "EUR"}},
+                              {{false, 1U}, {false, 1U}}},
+                             {{{senior, 1000, "EUR"}}, {{true, 2U}}}}),
+            fare_shapes(kNoDefaultCategoryFares, "C",
+                        unixtime_t{sys_days{2022_y / March / 30} + 10h}));
+}
+
+// T1 (line1, network N1) is sold in EUR (2.00), T2 (line2, network N2) in CHF
+// (3.00). Without transfer rules, each leg is paid on its own.
+constexpr auto const kTwoCurrencyFares = R"(
+# networks.txt
+network_id,network_name
+N1,N1
+N2,N2
+
+# route_networks.txt
+network_id,route_id
+N1,line1
+N2,line2
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+ticket,Ticket,1
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+eur,Euro Ticket,ticket,2.00,EUR
+chf,Franc Ticket,ticket,3.00,CHF
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg_eur,N1,eur
+lg_chf,N2,chf
+)";
+
+TEST(fares, different_currencies_no_total) {
+  // The default traveler and the ticket profile both buy one ticket per leg
+  // (separate legs), but 2.00 EUR + 3.00 CHF has no sum: no total and no
+  // currency for either.
+  auto const ticket =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
+  EXPECT_EQ((option_shapes_t{{{{fare_profile{}, std::nullopt, ""},
+                               {ticket, std::nullopt, ""}},
+                              {{false, 1U}, {false, 1U}}}}),
+            fare_shapes(kTwoCurrencyFares, "C",
+                        unixtime_t{sys_days{2022_y / March / 30} + 10h}));
+}
+
+// T1, T2, T3 (network N) each cost 1.50 (single). One transfer rule N -> N
+// with fare_transfer_type=2 (AB): transfer product 2.00, unlimited transfers,
+// no duration limit.
+constexpr auto const kTransferPerTransferFares = R"(
+# networks.txt
+network_id,network_name
+N,N
+
+# route_networks.txt
+network_id,route_id
+N,line1
+N,line2
+N,line3
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+ticket,Ticket,1
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+single,Single,ticket,1.50,EUR
+transfer,Transfer,ticket,2.00,EUR
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg,N,single
+
+# fare_transfer_rules.txt
+from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_type,fare_transfer_type,fare_product_id
+lg,lg,-1,,,2,transfer
+)";
+
+TEST(fares, ab_transfer_product_per_transfer) {
+  // GTFS fare_transfer_rules.txt, fare_transfer_type=2: A > B costs AB,
+  // B > C costs S + BC, i.e. the transfer product is paid once per transfer.
+  // Covers: separate legs 4.50, [T1,T2,T3] 2 x 2.00 = 4.00, [T1,T2] + T3 =
+  // 2.00 + 1.50 = 3.50 (tie with T1 + [T2,T3], the transfer starting first
+  // wins). Paying the transfer product only once for [T1,T2,T3] (2.00) would
+  // pick the long transfer instead. Default traveler and ticket holders
+  // (fare media: ticket = 0) share the cover.
+  auto const ticket =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
+  EXPECT_EQ(
+      (option_shapes_t{{{{fare_profile{}, 3500, "EUR"}, {ticket, 3500, "EUR"}},
+                        {{true, 2U}, {false, 1U}}}}),
+      fare_shapes(kTransferPerTransferFares, "D",
+                  unixtime_t{sys_days{2022_y / March / 30} + 10h}));
+}
+
+namespace {
+
+// Legs T1 (A -> B) and T2 (B -> C) of network N. Fare media: ticket = 0,
+// app = 1. Three leg rules, sorted by the price of their first product row:
+// Single (rule 0: ticket 1.50, app 1.40), Flex (rule 1: ticket 3.00,
+// app 1.00) and Day pass (rule 2: ticket 6.00). A+AB transfer N -> N with
+// the transfer product Transfer (ticket 0.50, app 0.30).
+constexpr auto const kAlternativeRulesFares = R"(
+# networks.txt
+network_id,network_name
+N,N
+
+# route_networks.txt
+network_id,route_id
+N,line1
+N,line2
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+ticket,Ticket,1
+app,App,4
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+single,Single,ticket,1.50,EUR
+single,Single,app,1.40,EUR
+flex,Flex,ticket,3.00,EUR
+flex,Flex,app,1.00,EUR
+day,Day pass,ticket,6.00,EUR
+transfer,Transfer,ticket,0.50,EUR
+transfer,Transfer,app,0.30,EUR
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg,N,single
+lg,N,flex
+lg,N,day
+
+# fare_transfer_rules.txt
+from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_type,fare_transfer_type,fare_product_id
+lg,lg,-1,,,0,transfer
+)";
+
+}  // namespace
+
+TEST(fares, cheapest_rule_and_row_per_profile) {
+  auto const tt =
+      loader::load(mem_dir::read(fmt::format("{}{}", kBasicTimetable,
+                                             kAlternativeRulesFares)),
+                   {2022_y / January / 1, 2022_y / December / 1});
+  auto const results = raptor_search(
+      tt, nullptr, "A", "C", unixtime_t{sys_days{2022_y / March / 30} + 10h});
+  ASSERT_EQ(1U, results.size());
+
+  // One option, one transfer covering both legs, which keeps all three leg
+  // rules as alternatives (all in leg group lg).
+  auto const options = get_fare_options(tt, nullptr, *results.begin());
+  ASSERT_EQ(1U, options.size());
+  auto const& o = options.front();
+  ASSERT_EQ(1U, o.transfers_.size());
+  ASSERT_EQ(2U, o.transfers_.front().legs_.size());
+  EXPECT_EQ(3U, o.transfers_.front().legs_.front().rule_.size());
+
+  // All travelers take the transfer (A+AB: first leg + transfer product), each
+  // with the cheapest rule and product row applicable to their media. The
+  // default traveler (any media) and the app pick the app rows: Flex (1.00,
+  // not Single 1.40) + Transfer 0.30 = 1.30 (vs. 2 x 1.00). The ticket
+  // traveler picks the ticket rows: Single (1.50, not Flex 3.00) + Transfer
+  // 0.50 = 2.00 (vs. 2 x 1.50). The Day pass is an alternative nobody picks.
+  auto const ticket =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
+  auto const app =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{1U}};
+  EXPECT_EQ((std::vector<traveler_summary_t>{{fare_profile{}, 1300, "EUR"},
+                                             {ticket, 2000, "EUR"},
+                                             {app, 1300, "EUR"}}),
+            travelers(tt, o));
+}
+
+// MBTA-like: T1 and T3 are buses (1.70), T2 is the subway (2.40). Two
+// different A+AB rules: bus -> subway with an upgrade product (0.70), subway ->
+// bus free, both within 2h of the first departure.
+constexpr auto const kDifferentRulesFares = R"(
+# networks.txt
+network_id,network_name
+bus,Bus
+subway,Subway
+
+# route_networks.txt
+network_id,route_id
+bus,line1
+subway,line2
+bus,line3
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+card,Card,2
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+bus,Bus,card,1.70,USD
+subway,Subway,card,2.40,USD
+upgrade,Upgrade,card,0.70,USD
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg_bus,bus,bus
+lg_subway,subway,subway
+
+# fare_transfer_rules.txt
+from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_type,fare_transfer_type,fare_product_id
+lg_bus,lg_subway,,7200,1,0,upgrade
+lg_subway,lg_bus,,7200,1,0,
+)";
+
+TEST(fares, transfer_chains_different_rules) {
+  // Bus -> subway -> bus. Each transfer is processed with its own rule (GTFS:
+  // A > B = A + AB, B > C = S + BC): 1.70 + 0.70 = 2.40 for bus -> subway, then
+  // + 0 for subway -> bus. One transfer covers all three legs, total 2.40 for
+  // the default traveler and card holders (fare media: card = 0). With one
+  // rule per transfer, the best cover would be [T1,T2] + T3 or T1 + [T2,T3],
+  // both 4.10.
+  auto const card =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
+  EXPECT_EQ(
+      (option_shapes_t{{{{fare_profile{}, 2400, "USD"}, {card, 2400, "USD"}},
+                        {{true, 3U}}}}),
+      fare_shapes(kDifferentRulesFares, "D",
+                  unixtime_t{sys_days{2022_y / March / 30} + 10h}));
+}
+
+// Bay Area-like: T1 is BART (4.00), T2 and T3 are Muni (2.85 each). BART ->
+// Muni is A+AB+B with an interagency credit (-2.85), Muni -> Muni is A+AB
+// without product (free, unlimited), both within 2h of the first departure.
+constexpr auto const kMixedTransferTypesFares = R"(
+# networks.txt
+network_id,network_name
+BA,BART
+SF,Muni
+
+# route_networks.txt
+network_id,route_id
+BA,line1
+SF,line2
+SF,line3
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+clipper,Clipper,2
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+bart,BART,clipper,4.00,USD
+muni,Muni,clipper,2.85,USD
+credit,Interagency credit,clipper,-2.85,USD
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg_ba,BA,bart
+lg_sf,SF,muni
+
+# fare_transfer_rules.txt
+from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_type,fare_transfer_type,fare_product_id
+lg_ba,lg_sf,,7200,1,1,credit
+lg_sf,lg_sf,-1,7200,1,0,
+)";
+
+TEST(fares, transfer_chains_mixed_transfer_types) {
+  // BART -> Muni -> Muni: A > B with A+AB+B, then B > C with A+AB (GTFS:
+  // S + BC): 4.00 - 2.85 + 2.85 + 0 = 4.00. One transfer covers all three
+  // legs, total 4.00 for the default traveler and Clipper (fare media:
+  // clipper = 0). With one rule per transfer, the best cover would be
+  // [T1,T2] + T3 or T1 + [T2,T3], both 6.85.
+  auto const clipper =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
+  EXPECT_EQ(
+      (option_shapes_t{{{{fare_profile{}, 4000, "USD"}, {clipper, 4000, "USD"}},
+                        {{true, 3U}}}}),
+      fare_shapes(kMixedTransferTypesFares, "D",
+                  unixtime_t{sys_days{2022_y / March / 30} + 10h}));
+}
+
+// Bay Area-like: T1 is BART, T2 is Muni. Rider categories: adult = 0
+// (default), youth = 1, senior = 2; fare media: clipper = 0. Fares adult /
+// youth / senior: BART 4.00 / 2.65 / 1.95, Muni 2.85 / 0.00 / 1.40. BART ->
+// Muni is A+AB+B with an interagency credit of -2.85 for all rider categories.
+constexpr auto const kTransferCreditFares = R"(
+# rider_categories.txt
+rider_category_id,rider_category_name,is_default_fare_category,eligibility_url
+adult,Adult,1,
+youth,Youth,0,
+senior,Senior,0,
+
+# networks.txt
+network_id,network_name
+BA,BART
+SF,Muni
+
+# route_networks.txt
+network_id,route_id
+BA,line1
+SF,line2
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+clipper,Clipper,2
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency,rider_category_id
+bart,BART,clipper,4.00,USD,adult
+bart,BART,clipper,2.65,USD,youth
+bart,BART,clipper,1.95,USD,senior
+muni,Muni,clipper,2.85,USD,adult
+muni,Muni,clipper,0.00,USD,youth
+muni,Muni,clipper,1.40,USD,senior
+credit,Interagency credit,clipper,-2.85,USD,
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg_ba,BA,bart
+lg_sf,SF,muni
+
+# fare_transfer_rules.txt
+from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_type,fare_transfer_type,fare_product_id
+lg_ba,lg_sf,,7200,1,1,credit
+)";
+
+TEST(fares, transfer_discount_at_most_next_fare) {
+  // The credit can at most cancel the Muni fare: adults 4.00 - 2.85 + 2.85 =
+  // 4.00, youth 2.65 - 0.00 + 0.00 = 2.65 (not -0.20), seniors 1.95 - 1.40 +
+  // 1.40 = 1.95 (not 0.50). All take the transfer (youth: tie with the
+  // separate legs, 2.65). The default traveler and Clipper without rider
+  // category pay the adult (default category) fares.
+  auto const clipper = [](std::uint32_t const category) {
+    return fare_profile{rider_category_idx_t{category}, fare_media_idx_t{0U}};
+  };
+  EXPECT_EQ((option_shapes_t{{{{fare_profile{}, 4000, "USD"},
+                               {clipper(0U), 4000, "USD"},
+                               {clipper(1U), 2650, "USD"},
+                               {clipper(2U), 1950, "USD"},
+                               {fare_profile{rider_category_idx_t::invalid(),
+                                             fare_media_idx_t{0U}},
+                                4000, "USD"}},
+                              {{true, 2U}}}}),
+            fare_shapes(kTransferCreditFares, "C",
+                        unixtime_t{sys_days{2022_y / March / 30} + 10h}));
+}
+
+// T1 and T2 (network N). Fare media: ticket = 0, app = 1. Single: ticket 1.50,
+// app 1.40. A+AB transfer N -> N with the transfer product: ticket 0.20, app
+// 0.30. fare_media_behavior is empty (= same fare media on both legs).
+constexpr auto const kSameMediaFares = R"(
+# networks.txt
+network_id,network_name
+N,N
+
+# route_networks.txt
+network_id,route_id
+N,line1
+N,line2
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+ticket,Ticket,1
+app,App,4
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+single,Single,ticket,1.50,EUR
+single,Single,app,1.40,EUR
+transfer,Transfer,ticket,0.20,EUR
+transfer,Transfer,app,0.30,EUR
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg,N,single
+
+# fare_transfer_rules.txt
+from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_type,fare_transfer_type,fare_product_id,fare_media_behavior
+lg,lg,-1,,,0,transfer,
+)";
+
+TEST(fares, transfer_requires_same_media) {
+  auto const ticket =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
+  auto const app =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{1U}};
+  auto const start = unixtime_t{sys_days{2022_y / March / 30} + 10h};
+
+  // Same fare media for the whole transfer: ticket 1.50 + 0.20 = 1.70 or app
+  // 1.40 + 0.30 = 1.70. The default traveler (any media) can't combine the
+  // cheaper app single (1.40) with the cheaper ticket transfer (0.20).
+  EXPECT_EQ((option_shapes_t{{{{fare_profile{}, 1700, "EUR"},
+                               {ticket, 1700, "EUR"},
+                               {app, 1700, "EUR"}},
+                              {{true, 2U}}}}),
+            fare_shapes(kSameMediaFares, "C", start));
+
+  // fare_media_behavior=1 (any fare media): the default traveler combines app
+  // single and ticket transfer, 1.40 + 0.20 = 1.60. Ticket and app holders
+  // only have their own media: 1.70.
+  auto any_media = std::string{kSameMediaFares};
+  auto const rule = std::string_view{"lg,lg,-1,,,0,transfer,\n"};
+  any_media.replace(any_media.find(rule), rule.size(),
+                    "lg,lg,-1,,,0,transfer,1\n");
+  EXPECT_EQ((option_shapes_t{{{{fare_profile{}, 1600, "EUR"},
+                               {ticket, 1700, "EUR"},
+                               {app, 1700, "EUR"}},
+                              {{true, 2U}}}}),
+            fare_shapes(any_media, "C", start));
+}
+
+// Bay Area-like: T1 is Caltrain (single 5.00, monthly pass 150.00), T2 is AC
+// Transit (2.50), fare media: clipper = 0. Free A+AB transfer Caltrain -> AC
+// only for monthly pass holders: filter_fare_product_id (not in GTFS, used by
+// MBTA and the Bay Area feed) names the product required on the leg before
+// the transfer.
+constexpr auto const kPassOnlyTransferFares = R"(
+# networks.txt
+network_id,network_name
+CT,Caltrain
+AC,AC Transit
+
+# route_networks.txt
+network_id,route_id
+CT,line1
+AC,line2
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+clipper,Clipper,2
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+ct_single,Caltrain single,clipper,5.00,USD
+ct_month,Caltrain monthly pass,clipper,150.00,USD
+ac_single,AC single,clipper,2.50,USD
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg_ct,CT,ct_single
+lg_ct,CT,ct_month
+lg_ac,AC,ac_single
+
+# fare_transfer_rules.txt
+from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_type,fare_transfer_type,fare_product_id,filter_fare_product_id
+lg_ct,lg_ac,,7200,1,0,,ct_month
+)";
+
+TEST(fares, transfer_filter_fare_product) {
+  // The free transfer needs the monthly pass on T1 (150.00), so single fare
+  // riders pay both legs separately: 5.00 + 2.50 = 7.50. Without the filter,
+  // the Caltrain single would include the AC leg (5.00).
+  auto const clipper =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
+  EXPECT_EQ(
+      (option_shapes_t{{{{fare_profile{}, 7500, "USD"}, {clipper, 7500, "USD"}},
+                        {{false, 1U}, {false, 1U}}}}),
+      fare_shapes(kPassOnlyTransferFares, "C",
+                  unixtime_t{sys_days{2022_y / March / 30} + 10h}));
+}
+
+// T1 (network N): a single ticket (2.00) and a free product whose leg rule has
+// the MBTA extension transfer_only=1 (not in GTFS).
+constexpr auto const kTransferOnlyFares = R"(
+# networks.txt
+network_id,network_name
+N,N
+
+# route_networks.txt
+network_id,route_id
+N,line1
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+ticket,Ticket,1
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+single,Single,ticket,2.00,EUR
+free,Free,ticket,0.00,EUR
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id,transfer_only
+lg,N,single,
+lg_free,N,free,1
+)";
+
+TEST(fares, transfer_only_rule_is_dropped) {
+  // The transfer_only rule is dropped by the loader, so T1 costs 2.00 for the
+  // default traveler and ticket holders (fare media: ticket = 0). Applied
+  // without its condition, the free rule would make T1 free (total 0).
+  auto const ticket =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
+  EXPECT_EQ(
+      (option_shapes_t{{{{fare_profile{}, 2000, "EUR"}, {ticket, 2000, "EUR"}},
+                        {{false, 1U}}}}),
+      fare_shapes(kTransferOnlyFares, "B",
+                  unixtime_t{sys_days{2022_y / March / 30} + 10h}));
+}
+
+namespace {
+
+// CSV escaping: a quote inside a quoted field is written twice ("").
+constexpr auto const kQuotedNames = R"(
+# networks.txt
+network_id,network_name
+N,"Net ""1"""
+
+# route_networks.txt
+network_id,route_id
+N,line1
+
+# areas.txt
+area_id,area_name
+a,"Area ""X"""
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+card,"Card ""Plus""",2
+
+# rider_categories.txt
+rider_category_id,rider_category_name,is_default_fare_category,eligibility_url
+adult,"Adult ""18+""",1,
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+pass,"Muni 1-month ""A"" pass",card,104.00,USD
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg,N,pass
+)";
+
+}  // namespace
+
+TEST(fares, quoted_names_are_unescaped) {
+  auto const tt = loader::load(
+      mem_dir::read(fmt::format("{}{}", kBasicTimetable, kQuotedNames)),
+      {2022_y / January / 1, 2022_y / December / 1});
+  ASSERT_EQ(1U, tt.fares_.size());
+  auto const& f = tt.fares_[source_idx_t{0}];
+
+  // The display names are stored without the CSV escaping.
+  EXPECT_EQ("Muni 1-month \"A\" pass",
+            tt.strings_.get(f.fare_products_[fare_product_idx_t{0}][0].name_));
+  EXPECT_EQ("Card \"Plus\"",
+            tt.strings_.get(f.fare_media_[fare_media_idx_t{0}].name_));
+  EXPECT_EQ(
+      "Adult \"18+\"",
+      tt.strings_.get(f.rider_categories_[rider_category_idx_t{0}].name_));
+  EXPECT_EQ("Net \"1\"", tt.strings_.get(f.networks_[network_idx_t{0}].name_));
+  EXPECT_EQ("Area \"X\"", tt.strings_.get(tt.areas_[area_idx_t{0}].name_));
 }

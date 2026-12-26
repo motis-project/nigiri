@@ -2,13 +2,17 @@
 
 #include "nigiri/loader/dir.h"
 #include "nigiri/loader/gtfs/load_timetable.h"
-#include "nigiri/loader/init_finish.h"
+#include "nigiri/loader/load.h"
 
-#include "nigiri/routing/raptor/pong.h"
+#include "nigiri/routing/query.h"
+#include "nigiri/routing/raptor/bmrap.h"
+#include "nigiri/routing/raptor/mcraptor.h"
+#include "nigiri/routing/raptor/raptor_state.h"
 #include "nigiri/special_stations.h"
 #include "nigiri/timetable.h"
 #include "nigiri/types.h"
 
+#include "../raptor_search.h"
 #include "results_to_string.h"
 
 using namespace date;
@@ -54,11 +58,7 @@ R1_MON,10:00:00,10:00:00,S2,1,0,0
 
 timetable get_tt() {
   static auto const files = mem_dir::read(kTimetable);
-  timetable tt;
-  tt.date_range_ = {sys_days{2026_y / June / 01}, sys_days{2026_y / June / 07}};
-  register_special_stations(tt);
-  load_timetable({}, source_idx_t{0}, files, tt);
-  finalize(tt);
+  auto const tt = loader::load(files, {2026_y / June / 01, 2026_y / June / 07});
   return tt;
 }
 
@@ -90,21 +90,17 @@ TEST(routing, pong_ignores_interval) {
                                               4_hours + 1_minutes},
       .start_match_mode_ = routing::location_match_mode::kEquivalent,
       .dest_match_mode_ = routing::location_match_mode::kEquivalent,
-      .use_start_footpaths_ = false,
       .start_ = {{S0, 0min, 0U}},
       .destination_ = {{S2, 0min, 0U}},
       .max_travel_time_ = 5h,
       .min_connection_count_ = 1U,
       .extend_interval_later_ = true};
 
-  auto search_state = routing::search_state{};
-  auto raptor_state = routing::raptor_state{};
-  auto const result0 =
-      routing::pong_search(tt, nullptr, search_state, raptor_state,
-                           std::move(q0), direction::kForward);
+  auto const result0 = nigiri::test::search_pong(tt, nullptr, std::move(q0),
+                                                 direction::kForward);
 
-  ASSERT_EQ(1U, result0.journeys_->size());
-  EXPECT_EQ(kJourneys, to_string(tt, nullptr, *result0.journeys_));
+  ASSERT_EQ(1U, result0.size());
+  EXPECT_EQ(kJourneys, to_string(tt, nullptr, result0));
 
   auto q1 = routing::query{
       .start_time_ =
@@ -112,18 +108,16 @@ TEST(routing, pong_ignores_interval) {
                                sys_days{2026_y / June / 01} + 4_hours},
       .start_match_mode_ = routing::location_match_mode::kEquivalent,
       .dest_match_mode_ = routing::location_match_mode::kEquivalent,
-      .use_start_footpaths_ = false,
       .start_ = {{S0, 0min, 0U}},
       .destination_ = {{S2, 0min, 0U}},
       .max_travel_time_ = 5h,
       .min_connection_count_ = 1U,
       .extend_interval_later_ = true,
   };
-  auto const result1 =
-      routing::pong_search(tt, nullptr, search_state, raptor_state,
-                           std::move(q1), direction::kForward);
-  ASSERT_EQ(1U, result1.journeys_->size());
-  EXPECT_EQ(kJourneys, to_string(tt, nullptr, *result1.journeys_));
+  auto const result1 = nigiri::test::search_pong(tt, nullptr, std::move(q1),
+                                                 direction::kForward);
+  ASSERT_EQ(1U, result1.size());
+  EXPECT_EQ(kJourneys, to_string(tt, nullptr, result1));
 }
 
 TEST(routing, pong_min_lookahead) {
@@ -132,11 +126,18 @@ TEST(routing, pong_min_lookahead) {
   auto const S0 = tt.find(location_id{"S0", source_idx_t{0}}).value();
   auto const S2 = tt.find(location_id{"S2", source_idx_t{0}}).value();
 
+  // bmrap's ping (worst_at_dest()) looks as far ahead; it answers a single
+  // start time on-trip (departing then), so it runs an interval from there
+  auto const bmrap = [&](routing::query q) {
+    auto const t = std::get<unixtime_t>(q.start_time_);
+    q.start_time_ = interval<unixtime_t>{t, t + 1min};
+    return nigiri::test::search_bmrap(tt, nullptr, q).journeys_;
+  };
+
   auto q0 = routing::query{
       .start_time_ = unixtime_t{sys_days{2026_y / June / 01}},
       .start_match_mode_ = routing::location_match_mode::kEquivalent,
       .dest_match_mode_ = routing::location_match_mode::kEquivalent,
-      .use_start_footpaths_ = false,
       .start_ = {{S0, 0min, 0U}},
       .destination_ = {{S2, 0min, 0U}},
       .max_travel_time_ = 5h,
@@ -144,30 +145,30 @@ TEST(routing, pong_min_lookahead) {
       .extend_interval_later_ = true,
   };
 
-  auto search_state = routing::search_state{};
-  auto raptor_state = routing::raptor_state{};
-  auto const result0 =
-      routing::pong_search(tt, nullptr, search_state, raptor_state,
-                           std::move(q0), direction::kForward);
+  auto const bm0 = bmrap(q0);
+  auto const result0 = nigiri::test::search_pong(tt, nullptr, std::move(q0),
+                                                 direction::kForward);
 
-  ASSERT_EQ(1U, result0.journeys_->size());
-  EXPECT_EQ(kJourneys, to_string(tt, nullptr, *result0.journeys_));
+  ASSERT_EQ(1U, result0.size());
+  EXPECT_EQ(kJourneys, to_string(tt, nullptr, result0));
+  ASSERT_EQ(1U, bm0.size()) << "bmrap";
+  EXPECT_EQ(kJourneys, to_string(tt, nullptr, bm0)) << "bmrap";
 
   auto q1 = routing::query{
       .start_time_ = unixtime_t{sys_days{2026_y / June / 01}},
       .start_match_mode_ = routing::location_match_mode::kEquivalent,
       .dest_match_mode_ = routing::location_match_mode::kEquivalent,
-      .use_start_footpaths_ = false,
       .start_ = {{S0, 0min, 0U}},
       .destination_ = {{S2, 0min, 0U}},
       .max_travel_time_ = 4h + 59min,
       .min_connection_count_ = 1U,
       .extend_interval_later_ = true,
   };
-  auto const result1 =
-      routing::pong_search(tt, nullptr, search_state, raptor_state,
-                           std::move(q1), direction::kForward);
-  EXPECT_EQ(0U, result1.journeys_->size());
+  auto const bm1 = bmrap(q1);
+  auto const result1 = nigiri::test::search_pong(tt, nullptr, std::move(q1),
+                                                 direction::kForward);
+  EXPECT_EQ(0U, result1.size());
+  EXPECT_EQ(0U, bm1.size()) << "bmrap";
 }
 
 }  // namespace

@@ -1,8 +1,13 @@
 #include "nigiri/routing/get_fastest_direct.h"
 
+#include <cmath>
+#include <algorithm>
+#include <functional>
+#include <queue>
+#include <vector>
+
 #include "utl/get_or_create.h"
 
-#include "nigiri/common/dial.h"
 #include "nigiri/for_each_meta.h"
 #include "nigiri/routing/dijkstra.h"
 #include "nigiri/special_stations.h"
@@ -23,27 +28,21 @@ duration_t get_fastest_direct(timetable const& tt,
         dists, l, []() { return std::numeric_limits<duration_t::rep>::max(); });
   };
 
-  auto pq = dial<label, get_bucket>{};
-  pq.n_buckets(max_dist);
-  for (auto const& s : q.start_) {
-    for_each_meta(
-        tt, q.start_match_mode_, s.target_, [&](location_idx_t const start) {
-          auto& d = get_dist(start);
-          d = std::min(static_cast<label::dist_t>(s.duration_.count()), d);
-        });
+  auto pq = std::priority_queue<label, std::vector<label>, std::greater<>>{};
+  for (auto const& [_, s] : q.start_) {
+    for_each_meta(tt, nullptr, q.start_match_mode_, s.target_,
+                  [&](location_idx_t const start) {
+                    if (tt.locations_.is_virt(start)) {
+                      return;
+                    }
+                    auto& d = get_dist(start);
+                    d = std::min(
+                        static_cast<label::dist_t>(s.duration_.count()), d);
+                  });
   }
   for (auto const& [l, d] : dists) {
-    pq.push(label{l, d});
-  }
-
-  auto dest_offsets = hash_map<location_idx_t, label::dist_t>{};
-  for (auto const o : q.destination_) {
-    auto const d = static_cast<label::dist_t>(o.duration().count());
-    if (auto const it = dest_offsets.find(o.target_);
-        it != end(dest_offsets) && it->second > d) {
-      it->second = d;
-    } else {
-      dest_offsets.emplace(o.target(), d);
+    if (d < max_dist) {
+      pq.push(label{l, d});
     }
   }
 
@@ -73,30 +72,33 @@ duration_t get_fastest_direct(timetable const& tt,
         continue;
       }
 
-      if (!dest_offsets.contains(fp.target())) {
+      if (!q.destination_.contains(fp.target())) {
         continue;
       }
 
       auto& target_dist = get_dist(fp.target());
-      if (new_dist < target_dist && new_dist < pq.n_buckets() &&
-          new_dist < max_dist) {
+      if (new_dist < target_dist && new_dist < max_dist) {
         target_dist = static_cast<label::dist_t>(new_dist);
         pq.push(label{fp.target(), static_cast<label::dist_t>(new_dist)});
       }
     }
 
-    if (auto const it = dest_offsets.find(l.l_); it != end(dest_offsets)) {
-      auto const new_dist = l.d_ + static_cast<label::dist_t>(it->second);
+    if (auto const it = q.destination_.find(l.l_); it != end(q.destination_)) {
+      auto const new_dist =
+          l.d_ + static_cast<label::dist_t>(it->second.duration().count());
       if (new_dist < max_dist && new_dist < end_dist) {
         end_dist = static_cast<label::dist_t>(new_dist);
       }
     }
   }
 
+  // saturate: a large factor must not wrap the 16 bit minutes around to a tiny
+  // bound that filters every journey
   return duration_t{end_dist == kUnreachable
                         ? kUnreachable
-                        : static_cast<duration_t::rep>(
-                              std::ceil(end_dist * q.fastest_direct_factor_))};
+                        : static_cast<duration_t::rep>(std::min(
+                              std::ceil(end_dist * q.fastest_direct_factor_),
+                              static_cast<double>(kUnreachable)))};
 }
 
 }  // namespace nigiri::routing

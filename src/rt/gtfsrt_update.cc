@@ -5,6 +5,7 @@
 
 #include "utl/helpers/algorithm.h"
 #include "utl/pairwise.h"
+#include "utl/raii.h"
 #include "utl/verify.h"
 
 #include "geo/latlng.h"
@@ -104,7 +105,7 @@ std::ostream& operator<<(std::ostream& out, statistics const& s) {
 
 struct delay_propagation {
   unixtime_t pred_time_;
-  duration_t pred_delay_;
+  i32_minutes pred_delay_;
 };
 
 std::string remove_nl(std::string s) {
@@ -117,16 +118,21 @@ delay_propagation update_delay(timetable const& tt,
                                run const& r,
                                stop_idx_t const stop_idx,
                                event_type const ev_type,
-                               duration_t const delay,
-                               std::optional<unixtime_t> const min) {
+                               i32_minutes const delay,
+                               std::optional<unixtime_t> const min,
+                               rt_data_state const state) {
   auto const static_time =
       r.is_scheduled() ? tt.event_time(r.t_, stop_idx, ev_type) : min.value();
-  auto const lower_bounded_new_time = min.has_value()
-                                          ? std::max(*min, static_time + delay)
-                                          : static_time + delay;
-  rtt.update_time(r.rt_, stop_idx, ev_type, lower_bounded_new_time);
-  rtt.dispatch_delay(r, stop_idx, ev_type,
-                     lower_bounded_new_time - static_time);
+  auto const new_time = static_time + delay;
+  auto const lower_bounded_new_time =
+      min.has_value() ? std::max(*min, new_time) : new_time;
+  if (rtt.update_time(r.rt_, stop_idx, ev_type, lower_bounded_new_time,
+                      lower_bounded_new_time != new_time
+                          ? rt_data_state::kInconsistent
+                          : state)) {
+    rtt.dispatch_delay(r, stop_idx, ev_type,
+                       lower_bounded_new_time - static_time);
+  }
   return {rtt.unix_event_time(r.rt_, stop_idx, ev_type), delay};
 }
 
@@ -137,11 +143,11 @@ delay_propagation update_event(timetable const& tt,
                                event_type const ev_type,
                                gtfsrt::TripUpdate_StopTimeEvent const& ev,
                                std::optional<unixtime_t> const pred_time) {
-  if (ev.has_delay() && r.is_scheduled()) {
+  if (ev.has_delay() && !ev.has_time() && r.is_scheduled()) {
     return update_delay(tt, rtt, r, stop_idx, ev_type,
                         std::chrono::duration_cast<unixtime_t::duration>(
                             std::chrono::seconds{ev.delay()}),
-                        pred_time);
+                        pred_time, rt_data_state::kPredicted);
   } else /* if (ev.has_time()) */ {
     auto const new_time =
         unixtime_t{std::chrono::duration_cast<unixtime_t::duration>(
@@ -150,11 +156,30 @@ delay_propagation update_event(timetable const& tt,
         r.is_scheduled() ? tt.event_time(r.t_, stop_idx, ev_type) : new_time;
     auto const lower_bounded_new_time =
         pred_time.has_value() ? std::max(*pred_time, new_time) : new_time;
-    rtt.update_time(r.rt_, stop_idx, ev_type, lower_bounded_new_time);
-    rtt.dispatch_delay(r, stop_idx, ev_type,
-                       lower_bounded_new_time - static_time);
-    return {lower_bounded_new_time, lower_bounded_new_time - static_time};
+    if (rtt.update_time(r.rt_, stop_idx, ev_type, lower_bounded_new_time,
+                        lower_bounded_new_time != new_time
+                            ? rt_data_state::kInconsistent
+                            : rt_data_state::kPredicted)) {
+      rtt.dispatch_delay(r, stop_idx, ev_type,
+                         lower_bounded_new_time - static_time);
+    }
+    auto const t = rtt.unix_event_time(r.rt_, stop_idx, ev_type);
+    return {t, t - static_time};
   }
+}
+
+void reset_to_schedule(timetable const& tt,
+                       rt_timetable& rtt,
+                       run const& r,
+                       stop_idx_t const stop_idx,
+                       event_type const ev_type) {
+  if (!r.is_scheduled()) {
+    return;
+  }
+  rtt.update_time(r.rt_, stop_idx, ev_type,
+                  tt.event_time(r.t_, stop_idx, ev_type),
+                  rt_data_state::kNoRtData);
+  rtt.dispatch_delay(r, stop_idx, ev_type, 0_minutes);
 }
 
 unixtime_t fallback_pred(rt_timetable const& rtt,
@@ -177,24 +202,24 @@ bool is_added(gtfsrt::TripDescriptor_ScheduleRelationship const sr) {
          sr == gtfsrt::TripDescriptor_ScheduleRelationship_NEW;
 }
 
-bool is_added_with_ref(gtfsrt::TripDescriptor_ScheduleRelationship const sr) {
-  return sr == gtfsrt::TripDescriptor_ScheduleRelationship_REPLACEMENT ||
-         sr == gtfsrt::TripDescriptor_ScheduleRelationship_DUPLICATED;
-}
-
 bool add_rt_trip(source_idx_t const src,
                  timetable const& tt,
                  rt_timetable& rtt,
                  run& r,
                  gtfsrt::TripUpdate const& tripUpdate) {
+  if (r.is_scheduled() && !rtt.is_in_rt_interval(tt, r.t_)) {
+    log(log_lvl::debug, "rt.gtfs.unsupported",
+        "run outside of real-time interval {} (src={}, trip_id={}), skipping",
+        rtt.rt_interval(), src, tripUpdate.trip().trip_id());
+    return false;
+  }
+
   auto const& stus = tripUpdate.stop_time_update();
   auto const sr = tripUpdate.trip().schedule_relationship();
-  auto const added_or_replaced =
-      is_added(sr) ||
-      sr == transit_realtime::TripDescriptor_ScheduleRelationship_REPLACEMENT;
+  auto const added = is_added(sr);
 
   auto stops = std::vector<stop::value_type>{};
-  if (added_or_replaced) {
+  if (added) {
     auto last_pos = geo::latlng{};
     auto last_time = unixtime_t{};
     for (auto const& stu : stus) {
@@ -208,11 +233,18 @@ bool add_rt_trip(source_idx_t const src,
       } else {
         throw utl::fail("absolute times are required for unscheduled trips");
       }
+      if (!rtt.rt_interval().contains(new_time)) {
+        log(log_lvl::debug, "rt.gtfs.unsupported",
+            "time {} outside of real-time interval {} "
+            "(src={}, trip_id={}, stop_id={}), skipping",
+            new_time, rtt.rt_interval(), src, tripUpdate.trip().trip_id(),
+            stu.stop_id());
+        return false;
+      }
       utl::verify(stu.has_stop_id(),
                   "stop_id is required for unscheduled trips");
-      auto const it =
-          tt.locations_.location_id_to_idx_.find({stu.stop_id(), src});
-      if (it == end(tt.locations_.location_id_to_idx_)) {
+      auto const l = tt.find(location_id{stu.stop_id(), src});
+      if (!l.has_value()) {
         log(log_lvl::debug, "rt.gtfs.unsupported",
             "NEW/ADDED stop_id must be contained in stops.txt "
             "(src={}, trip_id={}, stop_id={}), skipping",
@@ -222,7 +254,7 @@ bool add_rt_trip(source_idx_t const src,
       if (last_time != unixtime_t{}) {
         auto const time_between_stops = (new_time - last_time).count();
         auto const dist_between_stops =
-            geo::distance(tt.locations_.coordinates_.at(it->second), last_pos);
+            geo::distance(tt.locations_.coordinates_.at(*l), last_pos);
         if (dist_between_stops / std::max(time_between_stops, 1) / 60 >
             kMaxTransitSpeed) {
           log(log_lvl::debug, "rt.gtfs.invalid",
@@ -233,7 +265,7 @@ bool add_rt_trip(source_idx_t const src,
           return false;
         }
       }
-      last_pos = tt.locations_.coordinates_.at(it->second);
+      last_pos = tt.locations_.coordinates_.at(*l);
       last_time = new_time;
       auto in_allowed = true, out_allowed = true;
       if (stu.has_stop_time_properties()) {
@@ -250,40 +282,30 @@ bool add_rt_trip(source_idx_t const src,
                   TripUpdate_StopTimeUpdate_StopTimeProperties_DropOffPickupType_NONE;
         }
       }
-      stops.emplace_back(stop{it->second, in_allowed, out_allowed, false, false}
+      stops.emplace_back(stop{*l, in_allowed, out_allowed, false, false}
                              .value());  // TODO wheelchair
     }
     utl::verify(stops.size() > 1,
                 "added trip must contain more than 1 valid stop");
   }
 
-  auto times = added_or_replaced
-                   ? std::vector<delta_t>(stops.size() * 2U - 2U, 0)
-                   : std::vector<delta_t>{};
+  auto times = added ? std::vector<delta_t>(stops.size() * 2U - 2U, 0)
+                     : std::vector<delta_t>{};
 
   auto const new_trip_id = [&]() -> std::string_view {
     if (is_added(sr) && tripUpdate.trip().has_trip_id()) {
       return std::string_view{tripUpdate.trip().trip_id()};
     }
-    if (sr == gtfsrt::TripDescriptor_ScheduleRelationship_DUPLICATED &&
-        tripUpdate.has_trip_properties() &&
-        tripUpdate.trip_properties().has_trip_id()) {
-      return std::string_view{tripUpdate.trip_properties().trip_id()};
-    }
     return {};
   };
   auto const route_id = [&]() -> std::string_view {
-    if ((is_added(sr) ||
-         sr == gtfsrt::TripDescriptor_ScheduleRelationship_DUPLICATED) &&
-        tripUpdate.trip().has_route_id()) {
+    if (is_added(sr) && tripUpdate.trip().has_route_id()) {
       return std::string_view{tripUpdate.trip().route_id()};
     }
     return {};
   };
   auto const direction_id = [&]() -> direction_id_t {
-    if ((is_added(sr) ||
-         sr == gtfsrt::TripDescriptor_ScheduleRelationship_DUPLICATED) &&
-        tripUpdate.trip().has_direction_id()) {
+    if (is_added(sr) && tripUpdate.trip().has_direction_id()) {
       return direction_id_t{tripUpdate.trip().direction_id() != 0U};
     }
     return direction_id_t{};
@@ -294,13 +316,8 @@ bool add_rt_trip(source_idx_t const src,
           ? std::string_view{tripUpdate.trip_properties().trip_short_name()}
           : std::string_view{};
   // ADDED/NEW stops+times+new_trip_id
-  // REPLACEMENT stops+times
-  // DUPL new_trip_id
   r.rt_ = rtt.add_rt_transport(src, tt, r.t_, stops, times, new_trip_id(),
                                route_id(), direction_id(), trip_short_name);
-  if (sr == transit_realtime::TripDescriptor_ScheduleRelationship_REPLACEMENT) {
-    r.t_ = transport::invalid();
-  }
   return true;
 }
 
@@ -336,32 +353,61 @@ bool update_run(source_idx_t const src,
                 std::span<stop_idx_t>{},
                 static_cast<stop_idx_t>(location_seq.size())};
 
-  auto pred = r.is_scheduled() && r.stop_range_.from_ > 0U
-                  ? std::make_optional<delay_propagation>(delay_propagation{
-                        .pred_time_ = rtt.unix_event_time(
-                            r.rt_, r.stop_range_.from_, event_type::kArr),
-                        .pred_delay_ = 0_minutes})
-                  : std::nullopt;
+  auto const& stus = tripUpdate.stop_time_update();
+
+  // Detect duplicate stop sequence:
+  // SKIPPED + SCHEDULED
+  auto const is_duplicate_seq_with_skip = [&](auto const it) {
+    auto const next = std::next(it);
+    if (next == end(stus)) {
+      return false;
+    }
+    return it->schedule_relationship() ==
+               gtfsrt::TripUpdate_StopTimeUpdate::SKIPPED &&
+           next->schedule_relationship() ==
+               gtfsrt::TripUpdate_StopTimeUpdate::SCHEDULED &&
+           it->has_stop_sequence() && next->has_stop_sequence() &&
+           next->stop_sequence() == it->stop_sequence();
+  };
+
+  auto pred = std::optional<delay_propagation>{};
   auto stop_idx =
       r.is_scheduled() ? r.stop_range_.from_ : static_cast<unsigned short>(0U);
+  auto const last_stop_idx_of_trip =
+      r.is_scheduled() ? static_cast<stop_idx_t>(r.stop_range_.to_ - 1U)
+                       : static_cast<stop_idx_t>(location_seq.size() - 1U);
+  auto no_data = false;
   auto seq_it = begin(seq_numbers);
-  auto const& stus = tripUpdate.stop_time_update();
   auto upd_it = begin(stus);
   for (; seq_it != end(seq_numbers); ++stop_idx, ++seq_it) {
-    auto const loc_idx = stop{location_seq[stop_idx]}.location_idx();
+    auto const loc_idx = tt.base(stop{location_seq[stop_idx]}.location_idx());
     auto matches = false;
     while (upd_it != end(stus)) {
+      if (is_duplicate_seq_with_skip(upd_it)) {
+        ++upd_it;
+        continue;
+      }
       auto matches_any_loc = false;
+      auto const remaining_trip_stops = location_seq.subspan(
+          stop_idx,
+          static_cast<std::size_t>(last_stop_idx_of_trip + 1 - stop_idx));
+      auto const has_seq = r.is_scheduled() && upd_it->has_stop_sequence();
+      auto const use_stop_id =
+          !has_seq ||
+          utl::count_if(remaining_trip_stops, [&](stop::value_type const s) {
+            return tt.locations_.ids_[tt.base(stop{s}.location_idx())].view() ==
+                   upd_it->stop_id();
+          }) < 2;
       auto next_seq_it = seq_it;
       auto next_stop_idx = stop_idx;
       for (; next_seq_it != end(seq_numbers); ++next_stop_idx, ++next_seq_it) {
         auto const next_matches =
-            (r.is_scheduled() && upd_it->has_stop_sequence() &&
-             upd_it->stop_sequence() == *next_seq_it) ||
-            (upd_it->has_stop_id() &&
+            (has_seq && upd_it->stop_sequence() == *next_seq_it) ||
+            (use_stop_id && upd_it->has_stop_id() &&
              upd_it->stop_id() ==
                  tt.locations_
-                     .ids_[stop{location_seq[next_stop_idx]}.location_idx()]
+                     .ids_[tt.base(
+                         stop{location_seq[next_stop_idx]}.location_idx())]
                      .view());
 
         if (next_matches) {
@@ -380,81 +426,94 @@ bool update_run(source_idx_t const src,
     }
 
     if (matches) {
+      // The stop the update assigns within the station (a track change). An
+      // unknown or far one, or the scheduled one, is none: only the times of
+      // the update apply.
+      auto const get_track_change = [&]() -> std::optional<location_idx_t> {
+        auto const has_assigned =
+            upd_it->stop_time_properties().has_assigned_stop_id();
+        if (!has_assigned && !upd_it->has_stop_id()) {
+          return std::nullopt;
+        }
+        auto const& new_id =
+            has_assigned ? upd_it->stop_time_properties().assigned_stop_id()
+                         : upd_it->stop_id();
+        if (new_id == tt.locations_.ids_[loc_idx].view()) {
+          return std::nullopt;
+        }
+        auto const l = tt.find(location_id{.id_ = new_id, .src_ = src});
+        if (!l.has_value()) {
+          log(log_lvl::debug, "gtfsrt.stop_assignment",
+              "stop assignment: src={}, old_stop_id=\"{}\", new_stop_id=\"{}\" "
+              "not found",
+              src, tt.locations_.ids_[loc_idx].view(), new_id);
+          return std::nullopt;
+        }
+        auto const& equiv_locs = tt.locations_.equivalences_.at(loc_idx);
+        if (utl::find(equiv_locs, *l) == end(equiv_locs)) {
+          log(log_lvl::debug, "gtfsrt.stop_assignment",
+              "stop assignment: src={}, old_stop_id=\"{}\", new_stop_id=\"{}\" "
+              "is not a mere track change, skipping",
+              src, tt.locations_.ids_[loc_idx].view(), new_id);
+          return std::nullopt;
+        }
+        return l;
+      };
+
       auto& stp = rtt.rt_transport_location_seq_[r.rt_][stop_idx];
       if (upd_it->schedule_relationship() ==
           gtfsrt::TripUpdate_StopTimeUpdate_ScheduleRelationship_SKIPPED) {
         auto l_idx = stop{stp}.location_idx();
         // Cancel skipped stops (in_allowed = out_allowed = false).
         stp = stop{l_idx, false, false, false, false}.value();
-        rtt.dispatch_stop_change(r, stop_idx, event_type::kArr, l_idx, false);
-        rtt.dispatch_stop_change(r, stop_idx, event_type::kDep, l_idx, false);
-      } else if (upd_it->stop_time_properties().has_assigned_stop_id() ||
-                 (upd_it->has_stop_id() &&
-                  upd_it->stop_id() != tt.locations_.ids_[loc_idx].view())) {
-        // Handle track change.
-        auto const& new_id =
-            upd_it->stop_time_properties().has_assigned_stop_id()
-                ? upd_it->stop_time_properties().assigned_stop_id()
-                : upd_it->stop_id();
-        auto const l_it = tt.locations_.location_id_to_idx_.find(
-            {.id_ = new_id, .src_ = src});
-        if (l_it == end(tt.locations_.location_id_to_idx_)) {
-          log(log_lvl::debug, "gtfsrt.stop_assignment",
-              "stop assignment: src={}, old_stop_id=\"{}\", new_stop_id=\"{}\" "
-              "not found",
-              src, tt.locations_.ids_[loc_idx].view(), new_id);
-          continue;
-        }
-        auto const& equiv_locs = tt.locations_.equivalences_.at(loc_idx);
-        if (utl::find(equiv_locs, l_it->second) == end(equiv_locs)) {
-          log(log_lvl::debug, "gtfsrt.stop_assignment",
-              "stop assignment: src={}, old_stop_id=\"{}\", new_stop_id=\"{}\" "
-              "is not a mere track change, skipping",
-              src, tt.locations_.ids_[loc_idx].view(), new_id);
-          continue;
-        }
-        auto const s = stop{stp};
-        stp = stop{l_it->second, s.in_allowed(), s.out_allowed(),
-                   s.in_allowed_wheelchair(), s.out_allowed_wheelchair()}
-                  .value();
-        auto transports = rtt.location_rt_transports_[l_it->second];
-        if (utl::find(transports, r.rt_) == end(transports)) {
-          transports.push_back(r.rt_);
-        }
-        rtt.dispatch_stop_change(r, stop_idx, event_type::kArr, l_it->second,
-                                 s.out_allowed());
-        rtt.dispatch_stop_change(r, stop_idx, event_type::kDep, l_it->second,
-                                 s.in_allowed());
+        rtt.dispatch_stop_change(r, stop_idx, stop{stp});
       } else {
         // Just reset in case a track change / skipped stop got reversed.
-        if (location_seq[stop_idx] != stp) {
+        auto const target = get_track_change().value_or(
+            stop{location_seq[stop_idx]}.location_idx());
+        auto const has_same_flags = stop{location_seq[stop_idx]}
+                                        .with_location(stop{stp}.location_idx())
+                                        .value() == stp;
+        if (!has_same_flags ||
+            rtt.base(rtt.stop_location(r.rt_, stop_idx)) != tt.base(target)) {
+          // The stop's scheduled flags: a track change revokes a skip.
           stp = location_seq[stop_idx];
-          auto reset_stop = stop{stp};
-          rtt.dispatch_stop_change(r, stop_idx, event_type::kArr,
-                                   reset_stop.location_idx(),
-                                   reset_stop.out_allowed());
-          rtt.dispatch_stop_change(r, stop_idx, event_type::kDep,
-                                   reset_stop.location_idx(),
-                                   reset_stop.in_allowed());
+          rtt.update_stop_location(r.rt_, stop_idx, target);
+          rtt.dispatch_stop_change(r, stop_idx, stop{stp});
         }
       }
+    }
+
+    // NO_DATA: no real-time information for this stop. It is propagated to
+    // all subsequent stops until a stop with real-time information is found.
+    auto const has_data =
+        matches &&
+        upd_it->schedule_relationship() !=
+            gtfsrt::TripUpdate_StopTimeUpdate_ScheduleRelationship_NO_DATA;
+    if (matches && !has_data) {
+      no_data = true;
+      pred = std::nullopt;
     }
 
     // Update arrival, propagate delay.
     if (stop_idx != r.stop_range_.from_) {
-      if (matches && upd_it->has_arrival() &&
+      if (has_data && upd_it->has_arrival() &&
           (upd_it->arrival().has_delay() || upd_it->arrival().has_time())) {
         pred = update_event(
             tt, rtt, r, stop_idx, event_type::kArr, upd_it->arrival(),
             fallback_pred(rtt, r, pred, stop_idx, event_type::kDep));
+        no_data = false;
       } else if (pred.has_value()) {
         pred = update_delay(tt, rtt, r, stop_idx, event_type::kArr,
-                            pred->pred_delay_, pred->pred_time_);
+                            pred->pred_delay_, pred->pred_time_,
+                            rt_data_state::kPropagated);
+      } else if (no_data) {
+        reset_to_schedule(tt, rtt, r, stop_idx, event_type::kArr);
       }
     }
 
     // Update departure, propagate delay.
-    if (stop_idx == 0U && matches && upd_it->has_arrival() &&
+    if (stop_idx == 0U && has_data && upd_it->has_arrival() &&
         !upd_it->has_departure() &&
         (upd_it->arrival().has_delay() || upd_it->arrival().has_time())) {
       // First arrival has update, but first departure doesn't. Update departure
@@ -463,15 +522,20 @@ bool update_run(source_idx_t const src,
       // propagation.
       pred = update_event(tt, rtt, r, stop_idx, event_type::kDep,
                           upd_it->arrival(), unixtime_t{0_minutes});
-    } else if (stop_idx != location_seq.size() - 1U) {
-      if (matches && upd_it->has_departure() &&
+      no_data = false;
+    } else if (stop_idx != last_stop_idx_of_trip) {
+      if (has_data && upd_it->has_departure() &&
           (upd_it->departure().has_time() || upd_it->departure().has_delay())) {
         pred = update_event(
             tt, rtt, r, stop_idx, event_type::kDep, upd_it->departure(),
             fallback_pred(rtt, r, pred, stop_idx, event_type::kArr));
+        no_data = false;
       } else if (pred.has_value()) {
         pred = update_delay(tt, rtt, r, stop_idx, event_type::kDep,
-                            pred->pred_delay_, pred->pred_time_);
+                            pred->pred_delay_, pred->pred_time_,
+                            rt_data_state::kPropagated);
+      } else if (no_data) {
+        reset_to_schedule(tt, rtt, r, stop_idx, event_type::kDep);
       }
     }
 
@@ -493,6 +557,7 @@ bool update_run(source_idx_t const src,
                                    ? tt.event_time(r.t_, stop, ev_type)
                                    : curr_unix_time;
       rtt.dispatch_delay(r, stop, ev_type, curr_unix_time - static_time);
+      rtt.set_data_state(r.rt_, stop, ev_type, rt_data_state::kInconsistent);
     }
     pred_time = curr;
     ++i;
@@ -505,6 +570,40 @@ bool update_run(source_idx_t const src,
     rtt.cancel_run(r);
   }
   return true;
+}
+
+date::sys_days guess_start_date(timetable const& tt,
+                                source_idx_t const src,
+                                gtfsrt::TripDescriptor const& td,
+                                date::sys_days const today,
+                                date::sys_seconds const message_time) {
+  if (td.has_start_date() || !td.has_trip_id()) {
+    return today;
+  }
+
+  auto const now =
+      std::chrono::time_point_cast<unixtime_t::duration>(message_time);
+  auto best_day = today;
+  auto best_distance = i32_minutes{12 * 60};
+  for (auto const offset : {0, -1, 1}) {  // `today` first: it wins a tie
+    auto const day = today + date::days{offset};
+    resolve_static(day, tt, src, td, [&](run const& r, trip_idx_t) {
+      auto const first_dep =
+          tt.event_time(r.t_, r.stop_range_.from_, event_type::kDep);
+      auto const last_arr =
+          tt.event_time(r.t_, static_cast<stop_idx_t>(r.stop_range_.to_ - 1U),
+                        event_type::kArr);
+      auto const distance = now < first_dep  ? first_dep - now
+                            : now > last_arr ? now - last_arr
+                                             : i32_minutes{0};
+      if (distance < best_distance) {
+        best_distance = distance;
+        best_day = day;
+      }
+      return utl::continue_t::kContinue;
+    });
+  }
+  return best_day;
 }
 
 void handle_vehicle_position(timetable const& tt,
@@ -521,12 +620,14 @@ void handle_vehicle_position(timetable const& tt,
     auto const& vp = entity.vehicle();
     auto const& td = vp.trip();
 
-    auto [r, trip_idx] = gtfsrt_resolve_run(today, tt, &rtt, src, td,
-                                            std::string_view{td.trip_id()});
+    auto [r, trip_idx] =
+        gtfsrt_resolve_run(guess_start_date(tt, src, td, today, message_time),
+                           tt, &rtt, src, td, std::string_view{td.trip_id()});
 
     if (!r.is_scheduled()) {
       log(log_lvl::info, "rt.gtfs.unsupported",
           R"(Run is not scheduled. Skipping Message)", tag, entity.id());
+      ++stats.total_entities_fail_;
       return;
     }
 
@@ -536,6 +637,13 @@ void handle_vehicle_position(timetable const& tt,
 
     // add rt_transport if not existent
     if (!r.is_rt()) {
+      if (!rtt.is_in_rt_interval(tt, r.t_)) {
+        log(log_lvl::debug, "rt.gtfs.unsupported",
+            "run outside of real-time interval {} (tag={}, id={}), skipping",
+            rtt.rt_interval(), tag, entity.id());
+        ++stats.total_entities_fail_;
+        return;
+      }
       r.rt_ = rtt.add_rt_transport(src, tt, r.t_);
     }
 
@@ -573,19 +681,22 @@ void handle_vehicle_position(timetable const& tt,
             ? tt.event_time(r.t_, stopped_at_idx, event_type::kDep)
             : tt.event_time(r.t_, stopped_at_idx, event_type::kArr);
     auto const delay_cast =
-        std::chrono::duration_cast<duration_t>(vp_ts - ev_time);
+        std::chrono::duration_cast<i32_minutes>(vp_ts - ev_time);
 
     // update delay for remaining stops
     auto const stops_after = interval{stopped_at_idx, fr.stop_range_.to_};
     if (stopped_at_idx != *fr.stop_range_.begin()) {
       update_delay(tt, rtt, r, stopped_at_idx, event_type::kArr, delay_cast,
-                   std::nullopt);
+                   std::nullopt, rt_data_state::kObserved);
     }
     for (auto const [first, second] : utl::pairwise(stops_after)) {
-      update_delay(tt, rtt, r, first, event_type::kDep, delay_cast,
-                   std::nullopt);
+      // The departure at the first stop is derived from the position directly.
+      update_delay(
+          tt, rtt, r, first, event_type::kDep, delay_cast, std::nullopt,
+          first == *fr.stop_range_.begin() ? rt_data_state::kPredicted
+                                           : rt_data_state::kPropagated);
       update_delay(tt, rtt, r, second, event_type::kArr, delay_cast,
-                   std::nullopt);
+                   std::nullopt, rt_data_state::kPropagated);
     }
 
     // update delay for previous stops if necessary
@@ -599,13 +710,13 @@ void handle_vehicle_position(timetable const& tt,
       if (rtt.unix_event_time(r.rt_, curr_stop, event_type::kArr) <
           rtt.unix_event_time(r.rt_, prev_stop, event_type::kDep)) {
         update_delay(tt, rtt, r, prev_stop, event_type::kDep, delay_cast,
-                     std::nullopt);
+                     std::nullopt, rt_data_state::kInconsistent);
 
         if (prev != *stops_before.begin() &&
             rtt.unix_event_time(r.rt_, prev_stop, event_type::kDep) <
                 rtt.unix_event_time(r.rt_, prev_stop, event_type::kArr)) {
           update_delay(tt, rtt, r, prev_stop, event_type::kArr, delay_cast,
-                       std::nullopt);
+                       std::nullopt, rt_data_state::kInconsistent);
           continue;
         }
       }
@@ -649,6 +760,7 @@ statistics gtfsrt_update_msg(timetable const& tt,
                      msg.header().timestamp());
   span->SetAttribute("nigiri.gtfsrt.total_entities", msg.entity_size());
 
+  auto const sort_alerts = utl::finally{[&]() { rtt.alerts_.sort(); }};
   for (auto const& entity : msg.entity()) {
     auto const unsupported = [&](bool const is_set, char const* field,
                                  int& stat) {
@@ -736,18 +848,7 @@ statistics gtfsrt_update_msg(timetable const& tt,
                         ? entity.trip_update().trip().schedule_relationship()
                         : gtfsrt::TripDescriptor_ScheduleRelationship_SCHEDULED;
 
-    if (sr == gtfsrt::TripDescriptor_ScheduleRelationship_DUPLICATED &&
-        (!entity.trip_update().has_trip_properties() ||
-         !entity.trip_update().trip_properties().has_trip_id())) {
-      log(log_lvl::debug, "rt.gtfs.unsupported",
-          R"(unsupported: no "trip_properties.trip_id" field in "trip_update.trip" for DUPLICATED (tag={}, id={}), skipping message)",
-          tag, entity.id());
-      ++stats.unsupported_no_trip_id_;
-      continue;
-    }
-
     auto const added = is_added(sr);
-    // auto const added_with_ref = is_added_with_ref(sr);
 
     if (sr != gtfsrt::TripDescriptor_ScheduleRelationship_SCHEDULED &&
         sr != gtfsrt::TripDescriptor_ScheduleRelationship_CANCELED && !added) {
@@ -770,7 +871,8 @@ statistics gtfsrt_update_msg(timetable const& tt,
               : std::string_view{};
 
       auto is_resolved_static = false;
-      resolve_static(today, tt, src, td, [&](run r, trip_idx_t const trip) {
+      auto const day = guess_start_date(tt, src, td, today, message_time);
+      resolve_static(day, tt, src, td, [&](run r, trip_idx_t const trip) {
         is_resolved_static = true;
 
         resolve_rt(rtt, r, trip_id, src);
@@ -781,6 +883,8 @@ statistics gtfsrt_update_msg(timetable const& tt,
         } else if (!added) {
           if (update_run(src, tt, rtt, trip, r, entity.trip_update())) {
             ++stats.total_entities_success_;
+          } else {
+            ++stats.total_entities_fail_;
           }
         }
 
@@ -795,6 +899,8 @@ statistics gtfsrt_update_msg(timetable const& tt,
         if (update_run(src, tt, rtt, trip_idx_t::invalid(), r,
                        entity.trip_update())) {
           ++stats.total_entities_success_;
+        } else {
+          ++stats.total_entities_fail_;
         }
         continue;
       }

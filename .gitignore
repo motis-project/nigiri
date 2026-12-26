@@ -1,6 +1,8 @@
+/nigiri_merge_stats
 /*build*
 /deps
 /.idea
 /.clang-tidy
 /.vscode
 shape*.bin
+routed_shapes*.bin

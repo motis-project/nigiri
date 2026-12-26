@@ -2,6 +2,7 @@
 
 #include "nigiri/loader/gtfs/files.h"
 #include "nigiri/loader/gtfs/stop_time.h"
+#include "nigiri/loader/import_context.h"
 #include "nigiri/loader/loader_interface.h"
 
 #include "nigiri/common/sort_by.h"
@@ -50,10 +51,11 @@ trip_id,service_id,route_id
 )";
 
   auto const date = date::sys_days{2025_y / December / 7};
-  auto tt = loader::load({{.tag_ = "test",
-                           .path_ = kTimetable,
-                           .loader_config_ = {.default_tz_ = "Europe/Berlin"}}},
-                         {}, {date, date::sys_days{2025_y / December / 8}});
+  auto const tt =
+      loader::load({{.tag_ = "test",
+                     .path_ = kTimetable,
+                     .loader_config_ = {.default_tz_ = "Europe/Berlin"}}},
+                   {}, {date, 2025_y / December / 8});
 
   auto const fr = resolve(tt, nullptr, "101255-L001I01S1LAB", "20251207");
   ASSERT_EQ(3U, fr.size());
@@ -93,10 +95,11 @@ L001I01S1FES,08:31:00,08:37:00,23,19,,0,0,7.473
 )";
 
   auto const date = date::sys_days{2025_y / December / 7};
-  auto tt = loader::load({{.tag_ = "test",
-                           .path_ = kTimetable,
-                           .loader_config_ = {.default_tz_ = "Europe/Berlin"}}},
-                         {}, {date, date::sys_days{2025_y / December / 8}});
+  auto const tt =
+      loader::load({{.tag_ = "test",
+                     .path_ = kTimetable,
+                     .loader_config_ = {.default_tz_ = "Europe/Berlin"}}},
+                   {}, {date, 2025_y / December / 8});
 
   auto const fr = resolve(tt, nullptr, "L001I01S1FES", "20251207");
   ASSERT_EQ(3U, fr.size());
@@ -123,8 +126,8 @@ L001I01S1FES,08:31:00,,23,19,,0,0,7.473
                     std::array{false, false, false, true}, "", false)
       .trip_idx_ = {};
   auto tt = timetable{};
-  tt.trip_debug_.emplace_back().emplace_back(trip_debug{});
-  auto i18n = translator{.tt_ = tt};
+  auto t11n = transliterator{};
+  auto i18n = translator{.tt_ = tt, .transliterator_ = t11n};
   auto stops = stops_map_t{};
   stops.emplace("6", location_idx_t{0});
   stops.emplace("48", location_idx_t{1});
@@ -161,8 +164,8 @@ L001I01S1FES,,08:31:00,23,19,,0,0,7.473
                     std::array{false, false, false, true}, "", false)
       .trip_idx_ = {};
   auto tt = timetable{};
-  tt.trip_debug_.emplace_back().emplace_back(trip_debug{});
-  auto i18n = translator{.tt_ = tt};
+  auto t11n = transliterator{};
+  auto i18n = translator{.tt_ = tt, .transliterator_ = t11n};
   auto stops = stops_map_t{};
   stops.emplace("6", location_idx_t{0});
   stops.emplace("48", location_idx_t{1});
@@ -190,8 +193,8 @@ L001I01S1FES,,,23,19,,0,0,7.473
                     std::array{false, false, false, true}, "", false)
       .trip_idx_ = {};
   auto tt = timetable{};
-  tt.trip_debug_.emplace_back().emplace_back(trip_debug{});
-  auto i18n = translator{.tt_ = tt};
+  auto t11n = transliterator{};
+  auto i18n = translator{.tt_ = tt, .transliterator_ = t11n};
   auto stops = stops_map_t{};
   stops.emplace("6", location_idx_t{0});
   stops.emplace("48", location_idx_t{1});
@@ -206,17 +209,17 @@ TEST(gtfs, read_stop_times_example_data) {
   auto const files = example_files();
 
   timetable tt;
-  tt.date_range_ = interval{date::sys_days{July / 1 / 2006},
-                            date::sys_days{August / 1 / 2006}};
+  auto ctx = loader::import_context{tt};
+  tt.date_range_ = interval{July / 1 / 2006, August / 1 / 2006};
   tz_map timezones;
-  auto i18n = translator{.tt_ = tt};
+  auto i18n = translator{.tt_ = tt, .transliterator_ = ctx.transliterator_};
 
   auto const config = loader_config{};
   auto [agencies, _] =
       read_agencies(source_idx_t{0}, tt, i18n, timezones,
                     files.get_file(kAgencyFile).data(), "Europe/Berlin");
   auto const routes =
-      read_routes({}, tt, i18n, timezones, agencies,
+      read_routes({}, tt, ctx, i18n, timezones, agencies,
                   files.get_file(kRoutesFile).data(), "Europe/Berlin");
   auto const dates =
       read_calendar_date(files.get_file(kCalendarDatesFile).data());
@@ -224,12 +227,12 @@ TEST(gtfs, read_stop_times_example_data) {
   auto const services =
       merge_traffic_days(tt.internal_interval_days(), calendar, dates);
   auto trip_data = read_trips(
-      source_idx_t{}, source_file_idx_t{}, tt, i18n, routes, services, {},
+      source_idx_t{}, source_file_idx_t{}, tt, ctx, i18n, routes, services, {},
       files.get_file(kTripsFile).data(), config.bikes_allowed_default_,
       config.cars_allowed_default_, config.reservation_not_required_default_);
-  auto const [stops, _transfers, accessibility] = read_stops(
-      source_idx_t{0}, tt, i18n, timezones, files.get_file(kStopFile).data(),
-      files.get_file(kTransfersFile).data(), 0U);
+  auto const [stops, accessibility] =
+      read_stops(source_idx_t{0}, tt, ctx, i18n, timezones,
+                 files.get_file(kStopFile).data(), 0U);
 
   read_stop_times(trip_data, stops, {}, {}, {}, i18n,
                   files.get_file(kStopTimesFile).data(), true, accessibility);

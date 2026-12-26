@@ -3,6 +3,8 @@
 #include <functional>
 #include <iosfwd>
 
+#include "utl/pairwise.h"
+
 #include "geo/latlng.h"
 
 #include "nigiri/common/interval.h"
@@ -12,6 +14,7 @@
 #include "nigiri/types.h"
 
 namespace nigiri {
+enum class rt_data_state : std::uint8_t;
 struct shapes_storage;
 struct rt_timetable;
 struct timetable;
@@ -55,6 +58,8 @@ struct run_stop {
   unixtime_t scheduled_time(event_type) const;
   unixtime_t time(event_type) const;
   duration_t delay(event_type) const;
+  rt_data_state data_state(event_type) const;
+  bool has_rt_data(event_type) const;
   timezone_idx_t get_tz(event_type) const;
   std::optional<std::string> get_tz_name(event_type) const;
 
@@ -165,9 +170,31 @@ struct frun : public run {
   clasz get_clasz() const;
   bool is_cancelled() const;
 
-  void for_each_trip(
-      std::function<void(trip_idx_t const, interval<stop_idx_t> const)> const&)
-      const;
+  template <typename Fn>
+  void for_each_trip(Fn&& callback) const {
+    if (t_.t_idx_ == transport_idx_t::invalid()) {
+      callback(trip_idx_t::invalid(), stop_range_);
+      return;
+    }
+    auto curr_trip_idx = trip_idx_t::invalid();
+    auto curr_from = stop_idx_t{0U};
+    for (auto const [from, to] :
+         utl::pairwise(interval{stop_idx_t{0U}, stop_range_.to_})) {
+      auto const trip_idx =
+          (*this)[static_cast<stop_idx_t>(from - stop_range_.from_)]  //
+              .get_trip_idx(event_type::kDep);
+      if (trip_idx == curr_trip_idx) {
+        continue;
+      }
+      if (from != 0U) {
+        callback(curr_trip_idx, interval{curr_from, to});
+      }
+      curr_trip_idx = trip_idx;
+      curr_from = from;
+    }
+    callback(curr_trip_idx, interval{curr_from, stop_range_.to_});
+  }
+
   void for_each_shape_point(
       shapes_storage const*,
       interval<stop_idx_t> const,

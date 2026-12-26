@@ -1,21 +1,47 @@
 #include "gtest/gtest.h"
 
 #include "utl/equal_ranges_linear.h"
+#include "utl/erase_duplicates.h"
 
 #include "nigiri/loader/gtfs/load_timetable.h"
-#include "nigiri/loader/hrd/load_timetable.h"
-#include "nigiri/loader/init_finish.h"
+#include "nigiri/loader/load.h"
 #include "nigiri/routing/start_times.h"
 #include "nigiri/rt/create_rt_timetable.h"
 #include "nigiri/rt/rt_timetable.h"
 
 #include "nigiri/rt/frun.h"
-#include "../loader/hrd/hrd_timetable.h"
+#include "../abc_timetable.h"
 
 using namespace nigiri;
 using namespace nigiri::loader;
 using namespace nigiri::routing;
-using namespace nigiri::test_data::hrd_timetable;
+using namespace nigiri::test_data::abc_timetable;
+
+namespace {
+
+std::string starts_str(timetable const& tt, std::vector<start> starts) {
+  utl::erase_duplicates(starts, std::greater<>{});
+  std::stringstream ss;
+  ss << "\n";
+  utl::equal_ranges_linear(
+      starts,
+      [](start const& a, start const& b) {
+        return a.time_at_start_ == b.time_at_start_;
+      },
+      [&](std::vector<start>::const_iterator const& from_it,
+          std::vector<start>::const_iterator const& to_it) {
+        ss << "start_time=" << from_it->time_at_start_ << "\n";
+        for (auto const& s : it_range{from_it, to_it}) {
+          ss << "|  {time_at_start=" << s.time_at_start_
+             << ", time_at_stop=" << s.time_at_stop_ << ", stop="
+             << tt.get_default_translation(tt.locations_.names_[s.stop_])
+             << "}\n";
+        }
+      });
+  return ss.str();
+}
+
+}  // namespace
 
 //   +---15--- 30freq --> A
 //  /
@@ -267,10 +293,7 @@ start_time=2020-03-30 00:00
 
 TEST(routing, start_times) {
   auto const src = source_idx_t{0U};
-  auto tt = timetable{};
-  tt.date_range_ = full_period();
-  load_timetable(src, loader::hrd::hrd_5_20_26, files_simple(), tt);
-  finalize(tt);
+  auto const tt = loader::load(files_simple(), full_period());
 
   using namespace date;
   auto const A = tt.locations_.location_id_to_idx_.at(
@@ -281,32 +304,18 @@ TEST(routing, start_times) {
   get_starts(direction::kForward, tt, nullptr,
              interval<unixtime_t>{sys_days{2020_y / March / 30},
                                   sys_days{2020_y / March / 31}},
-             {{A, 15_minutes, 0}, {B, 30_minutes, 0}}, {}, {},
-             duration_t::max(), location_match_mode::kExact, false, starts,
-             true, 0, {});
-  std::sort(begin(starts), end(starts),
-            [](auto&& a, auto&& b) { return a > b; });
-  starts.erase(std::unique(begin(starts), end(starts)), end(starts));
+             query{.start_ = {{A, 15_minutes, 0}, {B, 30_minutes, 0}}}, starts,
+             true);
+  EXPECT_EQ(std::string_view{expected}, starts_str(tt, starts));
 
-  std::stringstream ss;
-  ss << "\n";
-  utl::equal_ranges_linear(
-      starts,
-      [](start const& a, start const& b) {
-        return a.time_at_start_ == b.time_at_start_;
-      },
-      [&](std::vector<start>::const_iterator const& from_it,
-          std::vector<start>::const_iterator const& to_it) {
-        ss << "start_time=" << from_it->time_at_start_ << "\n";
-        for (auto const& s : it_range{from_it, to_it}) {
-          ss << "|  {time_at_start=" << s.time_at_start_
-             << ", time_at_stop=" << s.time_at_stop_ << ", stop="
-             << tt.get_default_translation(tt.locations_.names_[s.stop_])
-             << "}\n";
-        }
-      });
-
-  EXPECT_EQ(std::string_view{expected}, ss.str());
+  // Without on-trip starts, nothing separates A's last start from B's first,
+  // both at 00:15: B's start reaches other trips, it is not redundant.
+  starts.clear();
+  get_starts(direction::kForward, tt, nullptr,
+             interval<unixtime_t>{sys_days{2020_y / March / 30} + 15_minutes,
+                                  sys_days{2020_y / March / 30} + 16_minutes},
+             query{.start_ = {{A, 15_minutes, 0}, {B, 30_minutes, 0}}}, starts);
+  EXPECT_EQ(2U, starts.size());
 }
 
 namespace {
@@ -351,12 +360,9 @@ TEST(routing, rt_start_times) {
   using namespace nigiri::loader::gtfs;
   using namespace date;
 
-  timetable tt;
-  register_special_stations(tt);
-  tt.date_range_ = {sys_days{2024_y / July / 1}, sys_days{2024_y / July / 31}};
   auto const src = source_idx_t{0};
-  load_timetable({}, src, rt_start_times_files(), tt);
-  finalize(tt);
+  auto const tt = loader::load(rt_start_times_files(),
+                               {2024_y / July / 1, 2024_y / July / 31});
 
   auto rtt = rt::create_rt_timetable(tt, sys_days{2024_y / July / 10});
 
@@ -368,30 +374,8 @@ TEST(routing, rt_start_times) {
     get_starts(direction::kForward, tt, &rtt,
                interval<unixtime_t>{sys_days{2024_y / July / 9} + 21_hours,
                                     sys_days{2024_y / July / 9} + 23_hours},
-               {{A, 15_minutes, 0}}, {}, {}, duration_t::max(),
-               location_match_mode::kExact, false, starts, true, 0, {});
-    std::sort(begin(starts), end(starts),
-              [](auto&& a, auto&& b) { return a > b; });
-    starts.erase(std::unique(begin(starts), end(starts)), end(starts));
-
-    std::stringstream ss;
-    ss << "\n";
-    utl::equal_ranges_linear(
-        starts,
-        [](start const& a, start const& b) {
-          return a.time_at_start_ == b.time_at_start_;
-        },
-        [&](std::vector<start>::const_iterator const& from_it,
-            std::vector<start>::const_iterator const& to_it) {
-          ss << "start_time=" << from_it->time_at_start_ << "\n";
-          for (auto const& s : it_range{from_it, to_it}) {
-            ss << "|  {time_at_start=" << s.time_at_start_
-               << ", time_at_stop=" << s.time_at_stop_ << ", stop="
-               << tt.get_default_translation(tt.locations_.names_[s.stop_])
-               << "}\n";
-          }
-        });
-    return ss.str();
+               query{.start_ = {{A, 15_minutes, 0}}}, starts, true);
+    return starts_str(tt, starts);
   };
 
   constexpr auto const expected_static = R"(

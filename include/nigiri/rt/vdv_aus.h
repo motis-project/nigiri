@@ -38,12 +38,14 @@ struct statistics {
   std::uint32_t multiple_matches_{0U};
   std::uint32_t incomplete_not_seen_before_{0U};
   std::uint32_t complete_after_incomplete_{0U};
+  std::uint32_t rematched_on_more_stops_{0U};
   std::uint32_t no_transport_found_at_stop_{0U};
 
   std::uint32_t total_stops_{0U};
   std::uint32_t resolved_stops_{0U};
 
   std::uint32_t runs_without_stops_{0U};
+  std::uint32_t runs_outside_rt_interval_{0U};
 
   std::uint32_t cancelled_runs_{0U};
 
@@ -74,7 +76,8 @@ private:
     explicit vdv_stop(location_idx_t,
                       std::string_view id,
                       pugi::xml_node,
-                      xml_format);
+                      xml_format,
+                      bool is_recorded);
 
     std::optional<std::pair<unixtime_t, event_type>> get_event(
         std::optional<event_type> et = std::nullopt) const;
@@ -85,12 +88,14 @@ private:
     std::optional<std::string_view> dep_track_, arr_track_;
     bool in_forbidden_, out_forbidden_, passing_through_, arr_canceled_,
         dep_canceled_;
+    bool is_recorded_;
   };
 
   struct run_id {
     std::string full_;
     std::string_view run_;
     std::optional<std::string_view> date_{};
+    std::string_view line_{};
   };
 
   std::optional<run_id> resolve_run_id(pugi::xml_node vdv_run);
@@ -118,6 +123,7 @@ private:
         std::chrono::time_point_cast<std::chrono::seconds>(
             std::chrono::system_clock::now())};
     bool only_saw_incomplete_{false};
+    std::size_t n_stops_{0U};
     std::vector<run> runs_{};
   };
 

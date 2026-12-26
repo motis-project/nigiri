@@ -12,7 +12,8 @@ using namespace nigiri::loader::gtfs;
 TEST(gtfs, agency) {
   auto tt = timetable{};
   auto timezones = tz_map{};
-  auto i18n = translator{.tt_ = tt};
+  auto t11n = transliterator{};
+  auto i18n = translator{.tt_ = tt, .transliterator_ = t11n};
   auto const [agencies, _] = read_agencies(
       source_idx_t{0}, tt, i18n, timezones,
       example_files().get_file(kAgencyFile).data(), "Europe/Berlin");
