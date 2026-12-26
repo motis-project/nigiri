@@ -1,5 +1,7 @@
 #include "gtest/gtest.h"
 
+#include <ranges>
+
 #include "utl/to_vec.h"
 
 #include "nigiri/loader/gtfs/load_timetable.h"
@@ -409,17 +411,20 @@ std::string to_string(timetable const& tt,
   auto ss = std::stringstream{};
 
   for (auto const& transfer : fare_transfers) {
-    if (transfer.rule_.has_value()) {
+    if (!transfer.rules_.empty()) {
       ss << "FARE TRANSFER START\n";
       auto const f = tt.fares_[transfer.legs_.front().src_];
-      auto const product =
-          transfer.rule_->fare_product_ == fare_product_idx_t::invalid()
-              ? ""
-              : tt.strings_.get(f.fare_products_[transfer.rule_->fare_product_]
-                                    .front()
-                                    .name_);
-      ss << "TRANSFER PRODUCT: " << product << "\n";
-      ss << "RULE: " << transfer.rule_->fare_transfer_type_ << "\n";
+      auto const same = [](auto const& a, auto const& b) { return a == b; };
+      for (auto const rules : transfer.rules_ | std::views::chunk_by(same)) {
+        auto const& r = rules.front();
+        auto const product =
+            r.fare_product_ == fare_product_idx_t::invalid()
+                ? ""
+                : tt.strings_.get(
+                      f.fare_products_[r.fare_product_].front().name_);
+        ss << "TRANSFER PRODUCT: " << product << "\n";
+        ss << "RULE: " << r.fare_transfer_type_ << "\n";
+      }
     }
     for (auto const& l : transfer.legs_) {
       ss << "FARE LEG:\n";
@@ -456,7 +461,7 @@ std::string to_string(timetable const& tt,
       }
       ss << "\n\n";
     }
-    if (transfer.rule_.has_value()) {
+    if (!transfer.rules_.empty()) {
       ss << "FARE TRANSFER END\n";
     }
   }
@@ -1109,7 +1114,7 @@ using option_shapes_t =
 
 cover_shape_t cover_shape(std::vector<fare_transfer> const& transfers) {
   return utl::to_vec(transfers, [](fare_transfer const& t) {
-    return cover_shape_t::value_type{t.rule_.has_value(), t.legs_.size()};
+    return cover_shape_t::value_type{!t.rules_.empty(), t.legs_.size()};
   });
 }
 
@@ -1131,7 +1136,7 @@ option_shapes_t fare_shapes(std::string_view const fares,
 
 // Legs T1, T2, T3 (lines 1-3) in network G, T4 (air) in network H, each leg
 // 3.00. Discount transfers (A+AB+B): G->G -1.00 (unlimited), G->H -5.00.
-constexpr auto const kTransferPrefixFares = R"(
+constexpr auto const kRepeatedAndOtherRuleFares = R"(
 # networks.txt
 network_id,network_name
 G,G
@@ -1166,17 +1171,22 @@ lg_g,lg_g,-1,,,1,gg
 lg_g,lg_h,,,,1,gh
 )";
 
-TEST(fares, transfer_prefix_is_candidate) {
-  // Cheapest cover: [T1,T2] via G->G (3+3-1 = 5.00) and [T3,T4] via G->H
-  // (3+3-5 = 1.00) = 6.00. The G->G transfer can be extended to T3
-  // ([T1,T2,T3] = 7.00, + T4 = 10.00), so it has to be cut after T2 for the
-  // cheaper G->H transfer to start at T3. Without the shorter transfer as a
-  // candidate, the best cover would be T1 + T2 + [T3,T4] = 7.00.
-  EXPECT_EQ((cover_shape_t{{true, 2U}, {true, 2U}}),
-            fare_shapes(kTransferPrefixFares, "E",
-                        unixtime_t{sys_days{2022_y / March / 30} + 10h})
-                .front()
-                .second);
+TEST(fares, transfer_chain_repeats_and_switches_rules) {
+  // Cheapest cover: one transfer [T1,T2,T3,T4] with G->G, G->G, G->H, each
+  // change processed with its own rule (A+AB+B, GTFS: S + BC + C). The G->H
+  // discount (-5.00) can at most cancel the H fare (3.00):
+  // 3 + (-1 + 3) + (-1 + 3) + (-3 + 3) = 7.00. Cutting the transfer after T2
+  // ([T1,T2] = 5.00 + [T3,T4] = 3.00 = 8.00) would lose the G->G discount for
+  // T2 -> T3, staying with G->G only ([T1,T2,T3] = 7.00 + T4 = 10.00) the G->H
+  // discount. Same cover for the default traveler and ticket holders (fare
+  // media: ticket = 0).
+  auto const ticket =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
+  EXPECT_EQ(
+      (option_shapes_t{{{{fare_profile{}, 7000, "EUR"}, {ticket, 7000, "EUR"}},
+                        {{true, 4U}}}}),
+      fare_shapes(kRepeatedAndOtherRuleFares, "E",
+                  unixtime_t{sys_days{2022_y / March / 30} + 10h}));
 }
 
 TEST(fares, unresolved_leg_rule_is_dropped) {
@@ -1488,6 +1498,328 @@ TEST(fares, cheapest_rule_and_row_per_profile) {
                                              {ticket, 2000, "EUR"},
                                              {app, 1300, "EUR"}}),
             travelers(tt, o));
+}
+
+// MBTA-like: T1 and T3 are buses (1.70), T2 is the subway (2.40). Two
+// different A+AB rules: bus -> subway with an upgrade product (0.70), subway ->
+// bus free, both within 2h of the first departure.
+constexpr auto const kDifferentRulesFares = R"(
+# networks.txt
+network_id,network_name
+bus,Bus
+subway,Subway
+
+# route_networks.txt
+network_id,route_id
+bus,line1
+subway,line2
+bus,line3
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+card,Card,2
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+bus,Bus,card,1.70,USD
+subway,Subway,card,2.40,USD
+upgrade,Upgrade,card,0.70,USD
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg_bus,bus,bus
+lg_subway,subway,subway
+
+# fare_transfer_rules.txt
+from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_type,fare_transfer_type,fare_product_id
+lg_bus,lg_subway,,7200,1,0,upgrade
+lg_subway,lg_bus,,7200,1,0,
+)";
+
+TEST(fares, transfer_chains_different_rules) {
+  // Bus -> subway -> bus. Each transfer is processed with its own rule (GTFS:
+  // A > B = A + AB, B > C = S + BC): 1.70 + 0.70 = 2.40 for bus -> subway, then
+  // + 0 for subway -> bus. One transfer covers all three legs, total 2.40 for
+  // the default traveler and card holders (fare media: card = 0). With one
+  // rule per transfer, the best cover would be [T1,T2] + T3 or T1 + [T2,T3],
+  // both 4.10.
+  auto const card =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
+  EXPECT_EQ(
+      (option_shapes_t{{{{fare_profile{}, 2400, "USD"}, {card, 2400, "USD"}},
+                        {{true, 3U}}}}),
+      fare_shapes(kDifferentRulesFares, "D",
+                  unixtime_t{sys_days{2022_y / March / 30} + 10h}));
+}
+
+// Bay Area-like: T1 is BART (4.00), T2 and T3 are Muni (2.85 each). BART ->
+// Muni is A+AB+B with an interagency credit (-2.85), Muni -> Muni is A+AB
+// without product (free, unlimited), both within 2h of the first departure.
+constexpr auto const kMixedTransferTypesFares = R"(
+# networks.txt
+network_id,network_name
+BA,BART
+SF,Muni
+
+# route_networks.txt
+network_id,route_id
+BA,line1
+SF,line2
+SF,line3
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+clipper,Clipper,2
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+bart,BART,clipper,4.00,USD
+muni,Muni,clipper,2.85,USD
+credit,Interagency credit,clipper,-2.85,USD
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg_ba,BA,bart
+lg_sf,SF,muni
+
+# fare_transfer_rules.txt
+from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_type,fare_transfer_type,fare_product_id
+lg_ba,lg_sf,,7200,1,1,credit
+lg_sf,lg_sf,-1,7200,1,0,
+)";
+
+TEST(fares, transfer_chains_mixed_transfer_types) {
+  // BART -> Muni -> Muni: A > B with A+AB+B, then B > C with A+AB (GTFS:
+  // S + BC): 4.00 - 2.85 + 2.85 + 0 = 4.00. One transfer covers all three
+  // legs, total 4.00 for the default traveler and Clipper (fare media:
+  // clipper = 0). With one rule per transfer, the best cover would be
+  // [T1,T2] + T3 or T1 + [T2,T3], both 6.85.
+  auto const clipper =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
+  EXPECT_EQ(
+      (option_shapes_t{{{{fare_profile{}, 4000, "USD"}, {clipper, 4000, "USD"}},
+                        {{true, 3U}}}}),
+      fare_shapes(kMixedTransferTypesFares, "D",
+                  unixtime_t{sys_days{2022_y / March / 30} + 10h}));
+}
+
+// Bay Area-like: T1 is BART, T2 is Muni. Rider categories: adult = 0
+// (default), youth = 1, senior = 2; fare media: clipper = 0. Fares adult /
+// youth / senior: BART 4.00 / 2.65 / 1.95, Muni 2.85 / 0.00 / 1.40. BART ->
+// Muni is A+AB+B with an interagency credit of -2.85 for all rider categories.
+constexpr auto const kTransferCreditFares = R"(
+# rider_categories.txt
+rider_category_id,rider_category_name,is_default_fare_category,eligibility_url
+adult,Adult,1,
+youth,Youth,0,
+senior,Senior,0,
+
+# networks.txt
+network_id,network_name
+BA,BART
+SF,Muni
+
+# route_networks.txt
+network_id,route_id
+BA,line1
+SF,line2
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+clipper,Clipper,2
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency,rider_category_id
+bart,BART,clipper,4.00,USD,adult
+bart,BART,clipper,2.65,USD,youth
+bart,BART,clipper,1.95,USD,senior
+muni,Muni,clipper,2.85,USD,adult
+muni,Muni,clipper,0.00,USD,youth
+muni,Muni,clipper,1.40,USD,senior
+credit,Interagency credit,clipper,-2.85,USD,
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg_ba,BA,bart
+lg_sf,SF,muni
+
+# fare_transfer_rules.txt
+from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_type,fare_transfer_type,fare_product_id
+lg_ba,lg_sf,,7200,1,1,credit
+)";
+
+TEST(fares, transfer_discount_at_most_next_fare) {
+  // The credit can at most cancel the Muni fare: adults 4.00 - 2.85 + 2.85 =
+  // 4.00, youth 2.65 - 0.00 + 0.00 = 2.65 (not -0.20), seniors 1.95 - 1.40 +
+  // 1.40 = 1.95 (not 0.50). All take the transfer (youth: tie with the
+  // separate legs, 2.65). The default traveler and Clipper without rider
+  // category pay the adult (default category) fares.
+  auto const clipper = [](std::uint32_t const category) {
+    return fare_profile{rider_category_idx_t{category}, fare_media_idx_t{0U}};
+  };
+  EXPECT_EQ((option_shapes_t{{{{fare_profile{}, 4000, "USD"},
+                               {clipper(0U), 4000, "USD"},
+                               {clipper(1U), 2650, "USD"},
+                               {clipper(2U), 1950, "USD"},
+                               {fare_profile{rider_category_idx_t::invalid(),
+                                             fare_media_idx_t{0U}},
+                                4000, "USD"}},
+                              {{true, 2U}}}}),
+            fare_shapes(kTransferCreditFares, "C",
+                        unixtime_t{sys_days{2022_y / March / 30} + 10h}));
+}
+
+// T1 and T2 (network N). Fare media: ticket = 0, app = 1. Single: ticket 1.50,
+// app 1.40. A+AB transfer N -> N with the transfer product: ticket 0.20, app
+// 0.30. fare_media_behavior is empty (= same fare media on both legs).
+constexpr auto const kSameMediaFares = R"(
+# networks.txt
+network_id,network_name
+N,N
+
+# route_networks.txt
+network_id,route_id
+N,line1
+N,line2
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+ticket,Ticket,1
+app,App,4
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+single,Single,ticket,1.50,EUR
+single,Single,app,1.40,EUR
+transfer,Transfer,ticket,0.20,EUR
+transfer,Transfer,app,0.30,EUR
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg,N,single
+
+# fare_transfer_rules.txt
+from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_type,fare_transfer_type,fare_product_id,fare_media_behavior
+lg,lg,-1,,,0,transfer,
+)";
+
+TEST(fares, transfer_requires_same_media) {
+  auto const ticket =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
+  auto const app =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{1U}};
+  auto const start = unixtime_t{sys_days{2022_y / March / 30} + 10h};
+
+  // Same fare media for the whole transfer: ticket 1.50 + 0.20 = 1.70 or app
+  // 1.40 + 0.30 = 1.70. The default traveler (any media) can't combine the
+  // cheaper app single (1.40) with the cheaper ticket transfer (0.20).
+  EXPECT_EQ((option_shapes_t{{{{fare_profile{}, 1700, "EUR"},
+                               {ticket, 1700, "EUR"},
+                               {app, 1700, "EUR"}},
+                              {{true, 2U}}}}),
+            fare_shapes(kSameMediaFares, "C", start));
+
+  // fare_media_behavior=1 (any fare media): the default traveler combines app
+  // single and ticket transfer, 1.40 + 0.20 = 1.60. Ticket and app holders
+  // only have their own media: 1.70.
+  auto any_media = std::string{kSameMediaFares};
+  auto const rule = std::string_view{"lg,lg,-1,,,0,transfer,\n"};
+  any_media.replace(any_media.find(rule), rule.size(),
+                    "lg,lg,-1,,,0,transfer,1\n");
+  EXPECT_EQ((option_shapes_t{{{{fare_profile{}, 1600, "EUR"},
+                               {ticket, 1700, "EUR"},
+                               {app, 1700, "EUR"}},
+                              {{true, 2U}}}}),
+            fare_shapes(any_media, "C", start));
+}
+
+// Bay Area-like: T1 is Caltrain (single 5.00, monthly pass 150.00), T2 is AC
+// Transit (2.50), fare media: clipper = 0. Free A+AB transfer Caltrain -> AC
+// only for monthly pass holders: filter_fare_product_id (not in GTFS, used by
+// MBTA and the Bay Area feed) names the product required on the leg before
+// the transfer.
+constexpr auto const kPassOnlyTransferFares = R"(
+# networks.txt
+network_id,network_name
+CT,Caltrain
+AC,AC Transit
+
+# route_networks.txt
+network_id,route_id
+CT,line1
+AC,line2
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+clipper,Clipper,2
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+ct_single,Caltrain single,clipper,5.00,USD
+ct_month,Caltrain monthly pass,clipper,150.00,USD
+ac_single,AC single,clipper,2.50,USD
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg_ct,CT,ct_single
+lg_ct,CT,ct_month
+lg_ac,AC,ac_single
+
+# fare_transfer_rules.txt
+from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_type,fare_transfer_type,fare_product_id,filter_fare_product_id
+lg_ct,lg_ac,,7200,1,0,,ct_month
+)";
+
+TEST(fares, transfer_filter_fare_product) {
+  // The free transfer needs the monthly pass on T1 (150.00), so single fare
+  // riders pay both legs separately: 5.00 + 2.50 = 7.50. Without the filter,
+  // the Caltrain single would include the AC leg (5.00).
+  auto const clipper =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
+  EXPECT_EQ(
+      (option_shapes_t{{{{fare_profile{}, 7500, "USD"}, {clipper, 7500, "USD"}},
+                        {{false, 1U}, {false, 1U}}}}),
+      fare_shapes(kPassOnlyTransferFares, "C",
+                  unixtime_t{sys_days{2022_y / March / 30} + 10h}));
+}
+
+// T1 (network N): a single ticket (2.00) and a free product whose leg rule has
+// the MBTA extension transfer_only=1 (not in GTFS).
+constexpr auto const kTransferOnlyFares = R"(
+# networks.txt
+network_id,network_name
+N,N
+
+# route_networks.txt
+network_id,route_id
+N,line1
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+ticket,Ticket,1
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+single,Single,ticket,2.00,EUR
+free,Free,ticket,0.00,EUR
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id,transfer_only
+lg,N,single,
+lg_free,N,free,1
+)";
+
+TEST(fares, transfer_only_rule_is_dropped) {
+  // The transfer_only rule is dropped by the loader, so T1 costs 2.00 for the
+  // default traveler and ticket holders (fare media: ticket = 0). Applied
+  // without its condition, the free rule would make T1 free (total 0).
+  auto const ticket =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
+  EXPECT_EQ(
+      (option_shapes_t{{{{fare_profile{}, 2000, "EUR"}, {ticket, 2000, "EUR"}},
+                        {{false, 1U}}}}),
+      fare_shapes(kTransferOnlyFares, "B",
+                  unixtime_t{sys_days{2022_y / March / 30} + 10h}));
 }
 
 namespace {

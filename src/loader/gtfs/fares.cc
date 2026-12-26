@@ -177,6 +177,7 @@ hash_map<std::string, leg_group_idx_t> parse_leg_rules(
         contains_exactly_area_set_id_;
     utl::csv_col<std::optional<utl::cstr>, UTL_NAME("contains_area_set_id")>
         contains_area_set_id_;
+    utl::csv_col<std::optional<int>, UTL_NAME("transfer_only")> transfer_only_;
   };
 
   auto const has_priority =
@@ -189,6 +190,13 @@ hash_map<std::string, leg_group_idx_t> parse_leg_rules(
   auto rules = std::vector<fares::fare_leg_rule>{};
   utl::for_each_row<fare_leg_rule_record>(
       file_content, [&](fare_leg_rule_record const& r) {
+        if (r.transfer_only_->value_or(0) == 1) {
+          log(log_lvl::error, "nigiri.loader.gtfs.fares",
+              "fare_leg_rules: transfer_only not supported, product {} skipped",
+              r.fare_product_id_->view());
+          return;
+        }
+
         auto const fare_product =
             utl::lookup(products, r.fare_product_id_->view());
         if (!fare_product.has_value()) {
@@ -523,6 +531,10 @@ void parse_fare_transfer_rules(
     utl::csv_col<unsigned, UTL_NAME("fare_transfer_type")> fare_transfer_type_;
     utl::csv_col<std::optional<utl::cstr>, UTL_NAME("fare_product_id")>
         fare_product_id_;
+    utl::csv_col<std::optional<unsigned>, UTL_NAME("fare_media_behavior")>
+        fare_media_behavior_;
+    utl::csv_col<std::optional<utl::cstr>, UTL_NAME("filter_fare_product_id")>
+        filter_fare_product_id_;
   };
 
   utl::for_each_row<fare_transfer_rule_record>(
@@ -542,7 +554,11 @@ void parse_fare_transfer_rules(
         auto const fare_product =
             resolve(products, *r.fare_product_id_,
                     "fare_transfer_rules: fare_product_id");
-        if (!from_leg_group || !to_leg_group || !fare_product) {
+        auto const filter_fare_product =
+            resolve(products, *r.filter_fare_product_id_,
+                    "fare_transfer_rules: filter_fare_product_id");
+        if (!from_leg_group || !to_leg_group || !fare_product ||
+            !filter_fare_product) {
           return;
         }
 
@@ -561,7 +577,11 @@ void parse_fare_transfer_rules(
             .fare_transfer_type_ =
                 static_cast<fares::fare_transfer_rule::fare_transfer_type>(
                     *r.fare_transfer_type_),
-            .fare_product_ = *fare_product});
+            .fare_product_ = *fare_product,
+            .fare_media_behavior_ =
+                static_cast<fares::fare_transfer_rule::fare_media_behavior>(
+                    r.fare_media_behavior_->value_or(0U)),
+            .filter_fare_product_ = *filter_fare_product});
       });
 }
 

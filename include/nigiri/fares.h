@@ -96,7 +96,11 @@ struct fares {
       kAB  // fare_transfer_rules.fare_product_id
     };
 
+    enum class fare_media_behavior : std::uint8_t { kSameMedia, kAnyMedia };
+
     friend std::ostream& operator<<(std::ostream&, fare_transfer_type);
+
+    bool operator==(fare_transfer_rule const&) const = default;
 
     leg_group_idx_t from_leg_group_{leg_group_idx_t::invalid()};
     leg_group_idx_t to_leg_group_{leg_group_idx_t::invalid()};
@@ -106,6 +110,8 @@ struct fares {
         duration_limit_type::kCurrDepNextArr};
     fare_transfer_type fare_transfer_type_{fare_transfer_type::kAPlusAB};
     fare_product_idx_t fare_product_{fare_product_idx_t::invalid()};
+    fare_media_behavior fare_media_behavior_{fare_media_behavior::kSameMedia};
+    fare_product_idx_t filter_fare_product_{fare_product_idx_t::invalid()};
   };
 
   struct rider_category {
@@ -173,7 +179,7 @@ struct fare_leg {
 };
 
 struct fare_transfer {
-  std::optional<fares::fare_transfer_rule> rule_;  // !rule=single, no transfer
+  std::vector<fares::fare_transfer_rule> rules_;  // empty=single, no transfer
   std::vector<fare_leg> legs_;
 };
 
