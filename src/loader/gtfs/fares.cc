@@ -33,6 +33,22 @@ constexpr auto const kFareTransferRulesFile = "fare_transfer_rules.txt"sv;
 constexpr auto const kRiderCategoriesFile = "rider_categories.txt"sv;
 constexpr auto const kAreaSetElementsFile = "area_set_elements.txt"sv;
 
+template <typename Map>
+std::optional<typename Map::mapped_type> resolve(
+    Map const& m,
+    std::optional<utl::cstr> const& id,
+    std::string_view const what) {
+  if (!id.has_value()) {
+    return Map::mapped_type::invalid();
+  }
+  auto const x = utl::lookup(m, id->view());
+  if (!x.has_value()) {
+    log(log_lvl::error, "nigiri.loader.gtfs.fares", "{} '{}' not found", what,
+        id->view());
+  }
+  return x;
+}
+
 hash_map<std::string, area_set_idx_t> parse_area_sets(
     timetable& tt,
     fares& f,
@@ -94,7 +110,8 @@ hash_map<std::string, fare_product_idx_t> parse_products(
     utl::csv_col<utl::cstr, UTL_NAME("fare_product_id")> fare_product_id_;
     utl::csv_col<cista::raw::generic_string, UTL_NAME("fare_product_name")>
         fare_product_name_;
-    utl::csv_col<utl::cstr, UTL_NAME("fare_media_id")> fare_media_id_;
+    utl::csv_col<std::optional<utl::cstr>, UTL_NAME("fare_media_id")>
+        fare_media_id_;
     utl::csv_col<double, UTL_NAME("amount")> amount_;
     utl::csv_col<utl::cstr, UTL_NAME("currency")> currency_;
     utl::csv_col<std::optional<utl::cstr>, UTL_NAME("rider_category_id")>
@@ -104,6 +121,15 @@ hash_map<std::string, fare_product_idx_t> parse_products(
   auto m = hash_map<std::string, fare_product_idx_t>{};
   utl::for_each_row<fare_product_record>(
       file_content, [&](fare_product_record const& r) {
+        auto const fare_media =
+            resolve(media, *r.fare_media_id_, "fare_products: fare_media_id");
+        auto const rider_category =
+            resolve(rider_categories, *r.rider_category_id_,
+                    "fare_products: rider_category_id");
+        if (!fare_media || !rider_category) {
+          return;
+        }
+
         auto const product_idx =
             utl::get_or_create(m, r.fare_product_id_->view(), [&]() {
               auto const idx = fare_product_idx_t{f.fare_products_.size()};
@@ -117,15 +143,9 @@ hash_map<std::string, fare_product_idx_t> parse_products(
         f.fare_products_[product_idx].push_back(fares::fare_product{
             .amount_ = static_cast<cost_t>(std::llround(*r.amount_ * 1000.0)),
             .name_ = tt.strings_.store(r.fare_product_name_->view()),
-            .media_ = utl::lookup(media, r.fare_media_id_->view())
-                          .value_or(fare_media_idx_t::invalid()),
+            .media_ = *fare_media,
             .currency_code_ = tt.strings_.store(r.currency_->view()),
-            .rider_category_ = r.rider_category_id_
-                                   ->and_then([&](utl::cstr const& x) {
-                                     return utl::lookup(rider_categories,
-                                                        x.view());
-                                   })
-                                   .value_or(rider_category_idx_t::invalid())});
+            .rider_category_ = *rider_category});
       });
   return m;
 }
@@ -169,6 +189,38 @@ hash_map<std::string, leg_group_idx_t> parse_leg_rules(
   auto rules = std::vector<fares::fare_leg_rule>{};
   utl::for_each_row<fare_leg_rule_record>(
       file_content, [&](fare_leg_rule_record const& r) {
+        auto const fare_product =
+            utl::lookup(products, r.fare_product_id_->view());
+        if (!fare_product.has_value()) {
+          log(log_lvl::error, "nigiri.loader.gtfs.fares",
+              "leg_rules: product {} not found", r.fare_product_id_->view());
+          return;
+        }
+
+        auto const network =
+            resolve(networks, *r.network_id_, "fare_leg_rules: network_id");
+        auto const from_area =
+            resolve(areas, *r.from_area_id_, "fare_leg_rules: from_area_id");
+        auto const to_area =
+            resolve(areas, *r.to_area_id_, "fare_leg_rules: to_area_id");
+        auto const from_timeframe_group =
+            resolve(timeframes, *r.from_timeframe_group_id_,
+                    "fare_leg_rules: from_timeframe_group_id");
+        auto const to_timeframe_group =
+            resolve(timeframes, *r.to_timeframe_group_id_,
+                    "fare_leg_rules: to_timeframe_group_id");
+        auto const contains_exactly_area_set =
+            resolve(area_sets, *r.contains_exactly_area_set_id_,
+                    "fare_leg_rules: contains_exactly_area_set_id");
+        auto const contains_area_set =
+            resolve(area_sets, *r.contains_area_set_id_,
+                    "fare_leg_rules: contains_area_set_id");
+        if (!network || !from_area || !to_area || !from_timeframe_group ||
+            !to_timeframe_group || !contains_exactly_area_set ||
+            !contains_area_set) {
+          return;
+        }
+
         auto const leg_group_idx =
             r.leg_group_id_->has_value()
                 ? utl::get_or_create(
@@ -179,57 +231,18 @@ hash_map<std::string, leg_group_idx_t> parse_leg_rules(
                         return next_leg_group_idx++;
                       })
                 : leg_group_idx_t::invalid();
-        auto const fare_product =
-            utl::lookup(products, r.fare_product_id_->view());
-        if (!fare_product.has_value()) {
-          log(log_lvl::error, "nigiri.loader.gtfs.fares",
-              "leg_rules: product {} not found", r.fare_product_id_->view());
-          return;
-        }
 
         rules.push_back(
             {.rule_priority_ = r.rule_priority_->value_or(0U),
-             .network_ = r.network_id_
-                             ->and_then([&](utl::cstr const& x) {
-                               return utl::lookup(networks, x.view());
-                             })
-                             .value_or(network_idx_t::invalid()),
-             .from_area_ = r.from_area_id_
-                               ->and_then([&](utl::cstr const& x) {
-                                 return utl::lookup(areas, x.view());
-                               })
-                               .value_or(area_idx_t::invalid()),
-             .to_area_ = r.to_area_id_
-                             ->and_then([&](utl::cstr const& x) {
-                               return utl::lookup(areas, x.view());
-                             })
-                             .value_or(area_idx_t::invalid()),
-             .from_timeframe_group_ =
-                 r.from_timeframe_group_id_
-                     ->and_then([&](utl::cstr const& x) {
-                       return utl::lookup(timeframes, x.view());
-                     })
-                     .value_or(timeframe_group_idx_t::invalid()),
-             .to_timeframe_group_ =
-                 r.to_timeframe_group_id_
-                     ->and_then([&](utl::cstr const& x) {
-                       return utl::lookup(timeframes, x.view());
-                     })
-                     .value_or(timeframe_group_idx_t::invalid()),
+             .network_ = *network,
+             .from_area_ = *from_area,
+             .to_area_ = *to_area,
+             .from_timeframe_group_ = *from_timeframe_group,
+             .to_timeframe_group_ = *to_timeframe_group,
              .fare_product_ = *fare_product,
              .leg_group_idx_ = leg_group_idx,
-             .contains_exactly_area_set_id_ =
-                 r.contains_exactly_area_set_id_
-                     ->and_then([&](utl::cstr const& x) {
-                       return utl::lookup(area_sets, x.view());
-                     })
-                     .value_or(area_set_idx_t::invalid()),
-             .contains_area_set_id_ =
-                 r.contains_area_set_id_
-                     ->and_then([&](utl::cstr const& x) {
-                       return utl::lookup(area_sets, x.view());
-                     })
-                     .value_or(area_set_idx_t::invalid())});
+             .contains_exactly_area_set_id_ = *contains_exactly_area_set,
+             .contains_area_set_id_ = *contains_area_set});
       });
 
   utl::sort(rules, [](auto&& a, auto&& b) {
@@ -475,22 +488,19 @@ void parse_fare_leg_join_rules(
           return;
         }
 
-        auto const from_stop_idx = r.from_stop_id_
-                                       ->and_then([&](utl::cstr const& x) {
-                                         return utl::lookup(stops, x.view());
-                                       })
-                                       .value_or(location_idx_t::invalid());
-        auto const to_stop_idx = r.to_stop_id_
-                                     ->and_then([&](utl::cstr const& x) {
-                                       return utl::lookup(stops, x.view());
-                                     })
-                                     .value_or(location_idx_t::invalid());
+        auto const from_stop_idx = resolve(stops, *r.from_stop_id_,
+                                           "fare_leg_join_rules: from_stop_id");
+        auto const to_stop_idx =
+            resolve(stops, *r.to_stop_id_, "fare_leg_join_rules: to_stop_id");
+        if (!from_stop_idx || !to_stop_idx) {
+          return;
+        }
 
         f.fare_leg_join_rules_.push_back(
             fares::fare_leg_join_rule{.from_network_ = *from_network_idx,
                                       .to_network_ = *to_network_idx,
-                                      .from_stop_ = from_stop_idx,
-                                      .to_stop_ = to_stop_idx});
+                                      .from_stop_ = *from_stop_idx,
+                                      .to_stop_ = *to_stop_idx});
       });
 }
 
@@ -522,17 +532,23 @@ void parse_fare_transfer_rules(
               "fare transfer rule with 0 transfers not allowed");
           return;
         }
+
+        auto const from_leg_group =
+            resolve(leg_groups, *r.from_leg_group_id_,
+                    "fare_transfer_rules: from_leg_group_id");
+        auto const to_leg_group =
+            resolve(leg_groups, *r.to_leg_group_id_,
+                    "fare_transfer_rules: to_leg_group_id");
+        auto const fare_product =
+            resolve(products, *r.fare_product_id_,
+                    "fare_transfer_rules: fare_product_id");
+        if (!from_leg_group || !to_leg_group || !fare_product) {
+          return;
+        }
+
         f.fare_transfer_rules_.push_back(fares::fare_transfer_rule{
-            .from_leg_group_ = r.from_leg_group_id_
-                                   ->and_then([&](utl::cstr const& x) {
-                                     return utl::lookup(leg_groups, x.view());
-                                   })
-                                   .value_or(leg_group_idx_t::invalid()),
-            .to_leg_group_ = r.to_leg_group_id_
-                                 ->and_then([&](utl::cstr const& x) {
-                                   return utl::lookup(leg_groups, x.view());
-                                 })
-                                 .value_or(leg_group_idx_t::invalid()),
+            .from_leg_group_ = *from_leg_group,
+            .to_leg_group_ = *to_leg_group,
             .transfer_count_ =
                 static_cast<std::int8_t>(r.transfer_count_->value_or(-1)),
             .duration_limit_ =
@@ -545,11 +561,7 @@ void parse_fare_transfer_rules(
             .fare_transfer_type_ =
                 static_cast<fares::fare_transfer_rule::fare_transfer_type>(
                     *r.fare_transfer_type_),
-            .fare_product_ = r.fare_product_id_
-                                 ->and_then([&](utl::cstr const& x) {
-                                   return utl::lookup(products, x.view());
-                                 })
-                                 .value_or(fare_product_idx_t::invalid())});
+            .fare_product_ = *fare_product});
       });
 }
 

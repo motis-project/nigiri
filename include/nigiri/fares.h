@@ -166,23 +166,15 @@ struct timetable;
 
 using effective_fare_leg_t = std::vector<routing::journey::leg const*>;
 
-using fare_transfer_idx_t =
-    cista::strong<std::uint32_t, struct _fare_transfer_idx>;
-using fare_leg_idx_t = cista::strong<std::uint32_t, struct _fare_leg_idx>;
-using fare_leg_rule_idx_t =
-    cista::strong<std::uint32_t, struct _fare_leg_rule_idx>;
-using fare_product_row_idx_t =
-    cista::strong<std::uint32_t, struct _fare_product_row_idx>;
-
 struct fare_leg {
   source_idx_t src_;
   effective_fare_leg_t joined_leg_;
-  vector_map<fare_leg_rule_idx_t, fares::fare_leg_rule> rule_;
+  std::vector<fares::fare_leg_rule> rule_;
 };
 
 struct fare_transfer {
   std::optional<fares::fare_transfer_rule> rule_;  // !rule=single, no transfer
-  vector_map<fare_leg_idx_t, fare_leg> legs_;
+  std::vector<fare_leg> legs_;
 };
 
 struct fare_profile {
@@ -192,29 +184,15 @@ struct fare_profile {
   fare_media_idx_t media_{fare_media_idx_t::invalid()};
 };
 
-struct fare_ticket {
-  fare_ticket with_leg_rule(fare_leg_rule_idx_t) const;
-  fares::fare_product const& get_product(fares const&) const;
-
-  fare_leg_idx_t leg_;
-  fare_transfer_idx_t transfer_{fare_transfer_idx_t::invalid()};
-  fare_leg_rule_idx_t leg_rule_{fare_leg_rule_idx_t::invalid()};
-  fare_product_idx_t product_{fare_product_idx_t::invalid()};
-  fare_product_row_idx_t row_{fare_product_row_idx_t::invalid()};
-};
-
 struct fare_option {
   struct traveler {
     fare_profile profile_;
     std::optional<cost_t> total_;
-    std::vector<fare_ticket> tickets_;
+    string_idx_t currency_{string_idx_t::invalid()};
   };
 
-  fares::fare_product const& get_product(timetable const&,
-                                         fare_ticket const&) const;
-
   std::vector<traveler> travelers_;
-  vector_map<fare_transfer_idx_t, fare_transfer> transfers_;
+  std::vector<fare_transfer> transfers_;
 };
 
 std::vector<fare_option> get_fare_options(timetable const&,
