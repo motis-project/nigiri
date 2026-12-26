@@ -7,7 +7,9 @@
 #include <ranges>
 #include <span>
 
+#include "utl/enumerate.h"
 #include "utl/erase_duplicates.h"
+#include "utl/erase_if.h"
 #include "utl/helpers/algorithm.h"
 #include "utl/lookup.h"
 #include "utl/to_vec.h"
@@ -16,160 +18,14 @@
 #include "nigiri/rt/frun.h"
 #include "nigiri/timetable.h"
 
-// #define NIGIRI_FARES_DEBUG
-#ifdef NIGIRI_FARES_DEBUG
-#define trace(...) fmt::println(__VA_ARGS__)
-#else
-#define trace(...)
-#endif
-
 namespace nigiri {
 
 namespace sv = std::views;
+namespace sr = std::ranges;
 using routing::journey;
 
-struct journey_leg {
-  friend std::ostream& operator<<(std::ostream& out, journey_leg const& l) {
-    l.l_.print(out, l.tt_, l.rtt_);
-    return out;
-  }
-
-  journey::leg const& l_;
-  timetable const& tt_;
-  rt_timetable const* rtt_;
-};
-
-struct leg_group {
-  friend std::ostream& operator<<(std::ostream& out, leg_group const x) {
-    auto const& [tt, f, g] = x;
-    return out << (g == leg_group_idx_t::invalid()
-                       ? "ANY"
-                       : tt.strings_.get(f.leg_group_name_[g]));
-  }
-
-  timetable const& tt_;
-  fares const& f_;
-  leg_group_idx_t g_;
-};
-
-struct fare_transfer_rule {
-  friend std::ostream& operator<<(std::ostream& out,
-                                  fare_transfer_rule const& x) {
-    auto const& [tt, f, r] = x;
-    return out << "(transfer_type=" << r.fare_transfer_type_
-               << ", from_leg_group=" << leg_group{tt, f, r.from_leg_group_}
-               << ", to_leg_group=" << leg_group{tt, f, r.to_leg_group_}
-               << ", duration_limit="
-               << (r.duration_limit_ ==
-                           fares::fare_transfer_rule::kNoDurationLimit
-                       ? "NO_LIMIT"
-                       : fmt::to_string(r.duration_limit_))
-               << ", duration_limit_type=" << r.duration_limit_type_
-               << ", transfer_count=" << static_cast<int>(r.transfer_count_)
-               << ", product="
-               << (r.fare_product_ == fare_product_idx_t::invalid()
-                       ? "NONE"
-                       : tt.strings_.get(f.fare_product_id_[r.fare_product_]))
-               << ")";
-  }
-
-  timetable const& tt_;
-  fares const& f_;
-  fares::fare_transfer_rule const& r_;
-};
-
-struct area_set {
-  friend std::ostream& operator<<(std::ostream& out, area_set const& x) {
-    if (x.area_set_ == area_set_idx_t::invalid()) {
-      return out << "-";
-    }
-    out << "[";
-    auto first = true;
-    for (auto const& area : x.f_.area_sets_[x.area_set_]) {
-      if (first) {
-        first = false;
-      } else {
-        out << ", ";
-      }
-      out << x.tt_.strings_.get(x.tt_.areas_[area].id_);
-    }
-    return out << "]";
-  }
-
-  timetable const& tt_;
-  fares const& f_;
-  area_set_idx_t const& area_set_;
-};
-
-struct leg_rule {
-  friend std::ostream& operator<<(std::ostream& out, leg_rule const& x) {
-    auto const [tt, f, r] = x;
-    return out
-           << "(from_area="
-           << (r.from_area_ == area_idx_t::invalid()
-                   ? "ANY"
-                   : tt.strings_.get(tt.areas_[r.from_area_].id_))
-           << ", to_area="
-           << (r.to_area_ == area_idx_t::invalid()
-                   ? "ANY"
-                   : tt.strings_.get(tt.areas_[r.to_area_].id_))
-           << ", network="
-           << (r.network_ == network_idx_t::invalid()
-                   ? "ANY"
-                   : tt.strings_.get(f.networks_[r.network_].id_))
-           << ", from_timeframe_group="
-           << (r.from_timeframe_group_ == timeframe_group_idx_t::invalid()
-                   ? "ANY"
-                   : tt.strings_.get(f.timeframe_id_[r.from_timeframe_group_]))
-           << ", to_timeframe_group="
-           << (r.to_timeframe_group_ == timeframe_group_idx_t::invalid()
-                   ? "ANY"
-                   : tt.strings_.get(f.timeframe_id_[r.to_timeframe_group_]))
-           << ", contains_exactly_area_set="
-           << area_set{tt, f, r.contains_exactly_area_set_id_}
-           << ", contains_area_set=" << area_set{tt, f, r.contains_area_set_id_}
-           << ", product="
-           << (r.fare_product_ == fare_product_idx_t::invalid()
-                   ? "-"
-                   : tt.strings_.get(f.fare_product_id_[r.fare_product_]))
-           << ")";
-  }
-
-  timetable const& tt_;
-  fares const& f_;
-  fares::fare_leg_rule const& r_;
-};
-
-std::ostream& operator<<(std::ostream& out,
-                         fares::fare_transfer_rule::duration_limit_type t) {
-  using duration_limit_type = fares::fare_transfer_rule::duration_limit_type;
-  switch (t) {
-    case duration_limit_type::kCurrDepNextArr: return out << "CurrDepNextArr";
-    case duration_limit_type::kCurrDepNextDep: return out << "CurrDepNextDep";
-    case duration_limit_type::kCurrArrNextDep: return out << "CurrArrNextDep";
-    case duration_limit_type::kCurrArrNextArr: return out << "CurrArrNextArr";
-  }
-  std::unreachable();
-}
-
-}  // namespace nigiri
-
-template <>
-struct fmt::formatter<nigiri::leg_group> : ostream_formatter {};
-
-template <>
-struct fmt::formatter<nigiri::leg_rule> : ostream_formatter {};
-
-template <>
-struct fmt::formatter<nigiri::fare_transfer_rule> : ostream_formatter {};
-
-template <>
-struct fmt::formatter<nigiri::journey_leg> : ostream_formatter {};
-
-namespace nigiri {
-
 bool contains(auto&& range, auto&& needle) {
-  return std::ranges::find(range, needle) != std::end(range);
+  return sr::find(range, needle) != std::end(range);
 }
 
 std::ostream& operator<<(
@@ -194,13 +50,6 @@ std::ostream& operator<<(std::ostream& out,
     case fare_media_type::kApp: return out << "APP";
   }
   std::unreachable();
-}
-
-std::ostream& operator<<(std::ostream& out, fares::fare_leg_rule const& r) {
-  return out << "FROM_AREA=" << r.from_area_ << ", TO_AREA=" << r.to_area_
-             << ", NETWORK=" << r.network_
-             << ", FROM_TIMEFRAME_GROUP=" << r.from_timeframe_group_
-             << ", TO_TIMEFRAME_GROUP=" << r.to_timeframe_group_;
 }
 
 location_idx_t parent(timetable const& tt, location_idx_t const l) {
@@ -291,14 +140,14 @@ timeframe_group_idx_t match_timeframe(timetable const& tt,
                                       location_idx_t const l,
                                       transport_idx_t const t,
                                       unixtime_t const time) {
+  if (f.timeframes_.empty()) {
+    return timeframe_group_idx_t::invalid();
+  }
   auto const stop_tz = tt.locations_.location_timezones_.at(l);
   auto const& tz = tt.timezones_.at(
       stop_tz == timezone_idx_t::invalid()
           ? tt.providers_[tt.transport_section_providers_.at(t).at(0)].tz_
           : stop_tz);
-  if (f.timeframes_.empty()) {
-    return timeframe_group_idx_t::invalid();
-  }
   auto const base_day = std::chrono::time_point_cast<date::days>(
       to_local_time(tz, tt.internal_interval_days().from_));
   auto const local_time = to_local_time(tz, time);
@@ -309,12 +158,6 @@ timeframe_group_idx_t match_timeframe(timetable const& tt,
       if (day + tf.start_time_ <= local_time &&
           local_time < day + tf.end_time_ &&  //
           day_idx < tf.service_.size() && tf.service_.test(day_idx)) {
-        trace(
-            "TIMEFRAME MATCH: local_time={}, time={}, day={}, day_idx={}, "
-            "timeframe_group_id={}, service={}, service_id={}",
-            fmt::streamed(local_time), fmt::streamed(time), fmt::streamed(day),
-            day_idx, tt.strings_.get(f.timeframe_id_[i]), tf.service_,
-            tt.strings_.get(tf.service_id_));
         return i;
       }
     }
@@ -322,18 +165,9 @@ timeframe_group_idx_t match_timeframe(timetable const& tt,
   return timeframe_group_idx_t::invalid();
 }
 
-std::pair<source_idx_t, std::vector<fares::fare_leg_rule>> match_leg_rule(
-    timetable const& tt,
-    rt_timetable const* rtt,
-    effective_fare_leg_t const& joined_legs) {
-#ifdef NIGIRI_FARES_DEBUG
-  trace("EFFECTIVE LEG");
-  for (auto const& l : joined_legs) {
-    trace("{}", journey_leg{*l, tt, rtt});
-  }
-  trace("\n");
-#endif
-
+fare_leg match_leg_rule(timetable const& tt,
+                        rt_timetable const* rtt,
+                        effective_fare_leg_t const& joined_legs) {
   auto const& first = joined_legs.front();
   auto const& last = joined_legs.back();
 
@@ -354,7 +188,7 @@ std::pair<source_idx_t, std::vector<fares::fare_leg_rule>> match_leg_rule(
   auto const& f = tt.fares_[src];
 
   if (!first_trip.is_scheduled() || !last_trip.is_scheduled()) {
-    return {src, std::vector<fares::fare_leg_rule>{}};
+    return {src, joined_legs, {}};
   }
 
   auto const from_network = get_network(first_trip);
@@ -362,12 +196,10 @@ std::pair<source_idx_t, std::vector<fares::fare_leg_rule>> match_leg_rule(
   auto const network =
       from_network == to_network ? from_network : network_idx_t::invalid();
 
-  trace("from: {}", fmt::streamed(from));
   auto const from_tf =
       match_timeframe(tt, f, from.get_location_idx(), from.fr_->t_.t_idx_,
                       from.time(event_type::kDep));
 
-  trace("  to: {}", fmt::streamed(to));
   auto const to_tf =
       match_timeframe(tt, f, to.get_location_idx(), to.fr_->t_.t_idx_,
                       to.time(event_type::kArr));
@@ -391,10 +223,6 @@ std::pair<source_idx_t, std::vector<fares::fare_leg_rule>> match_leg_rule(
       [&](vecvec<area_set_idx_t, area_idx_t>::const_bucket const& exact_areas) {
         return any_stop([&](rt::run_stop const& s) {
           auto const stop_areas = get_areas(tt, s.get_location_idx());
-          trace("areas of {}: {}", fmt::streamed(s.get_loc()),
-                stop_areas | sv::transform([&](area_idx_t const x) {
-                  return tt.strings_.get(tt.areas_[x].name_);
-                }));
           return utl::any_of(stop_areas, [&](area_idx_t const x) {
             return !contains(exact_areas, x);
           });
@@ -436,7 +264,7 @@ std::pair<source_idx_t, std::vector<fares::fare_leg_rule>> match_leg_rule(
   };
   auto const no_concrete = hash_set<timeframe_group_idx_t>{};
 
-  auto matching_rules = std::vector<fares::fare_leg_rule>{};
+  auto matching_rules = vector_map<fare_leg_rule_idx_t, fares::fare_leg_rule>{};
   for_each_area(from.get_location_idx(), [&](area_idx_t const from_area) {
     for_each_area(to.get_location_idx(), [&](area_idx_t const to_area) {
       auto const x = fares::fare_leg_rule{.network_ = network,
@@ -468,8 +296,6 @@ std::pair<source_idx_t, std::vector<fares::fare_leg_rule>> match_leg_rule(
                 }
                 for (auto const& r : f.fare_leg_rule_groups_[*group]) {
                   if (area_set_matches(r)) {
-                    trace("RULE MATCH\n\t\tRULE = {}\n\t\tLEG = {}\n",
-                          leg_rule{tt, f, r}, leg_rule{tt, f, x});
                     matching_rules.push_back(r);
                   }
                 }
@@ -504,34 +330,33 @@ std::pair<source_idx_t, std::vector<fares::fare_leg_rule>> match_leg_rule(
 
   if (!matching_rules.empty()) {
     auto const highest_prio = matching_rules.front().rule_priority_;
-    std::erase_if(matching_rules, [&](fares::fare_leg_rule const x) {
+    utl::erase_if(matching_rules, [&](fares::fare_leg_rule const x) {
       return x.rule_priority_ < highest_prio;
     });
   }
 
-  return {src, matching_rules};
+  return {src, joined_legs, std::move(matching_rules)};
 }
 
-std::vector<fares::fare_leg_rule> get_matching_rules(
-    std::vector<fares::fare_leg_rule> const& rules,
+vector_map<fare_leg_rule_idx_t, fares::fare_leg_rule> get_matching_rules(
+    vector_map<fare_leg_rule_idx_t, fares::fare_leg_rule> const& rules,
     leg_group_idx_t const leg_group,
     std::vector<leg_group_idx_t> const& concrete) {
-  return utl::to_vec(rules | sv::filter([&](fares::fare_leg_rule const& x) {
-                       return leg_group == leg_group_idx_t::invalid()
-                                  // unset leg group matches if no other
-                                  // transfer rule names it
-                                  ? !std::ranges::binary_search(
-                                        concrete, x.leg_group_idx_)
-                                  // otherwise: exact match
-                                  : leg_group == x.leg_group_idx_;
-                     }));
+  auto matching = rules | sv::filter([&](fares::fare_leg_rule const& x) {
+                    return leg_group == leg_group_idx_t::invalid()
+                               // unset=wildcard leg group matches if no other
+                               // transfer rule names it
+                               ? !sr::binary_search(concrete, x.leg_group_idx_)
+                               // otherwise: exact match
+                               : leg_group == x.leg_group_idx_;
+                  });
+  return {begin(matching), end(matching)};
 }
 
-using transfer_match_t = std::pair<std::vector<fares::fare_leg_rule>,
-                                   std::vector<fares::fare_leg_rule>>;
+using transfer_match_t =
+    std::pair<vector_map<fare_leg_rule_idx_t, fares::fare_leg_rule>,
+              vector_map<fare_leg_rule_idx_t, fares::fare_leg_rule>>;
 std::optional<transfer_match_t> matches(
-    [[maybe_unused]] timetable const& tt,
-    [[maybe_unused]] fares const& f,
     fares::fare_transfer_rule const& r,
     fare_leg const& from,
     fare_leg const& a,
@@ -570,49 +395,20 @@ std::optional<transfer_match_t> matches(
       (r.duration_limit_ == fares::fare_transfer_rule::kNoDurationLimit ||
        r.duration_limit_ >= (get_end_time() - get_start_time()));
   if (!transfer_limit_ok) {
-    trace(
-        "      transfer limit exceeded: end_time={}, start_time={}, "
-        "duration={}, limit={} (no_limit={})",
-        get_start_time(), get_end_time(), get_end_time() - get_start_time(),
-        r.duration_limit_,
-        r.duration_limit_ == fares::fare_transfer_rule::kNoDurationLimit);
     return std::nullopt;
   }
 
   auto from_rules =
       get_matching_rules(a.rule_, r.from_leg_group_, concrete_from);
   if (from_rules.empty()) {
-    trace(
-        "      from leg group mismatch\n"
-        "        r.from_leg_group: {}\n"
-        "        curr leg groups: {}\n"
-        "        concrete_from: {}",
-        leg_group{tt, f, r.from_leg_group_},
-        a.rule_ | sv::transform([&](auto&& x) {
-          return leg_group{tt, f, x.leg_group_idx_};
-        }),
-        concrete_from |
-            sv::transform([&](auto&& x) { return leg_group{tt, f, x}; }));
     return std::nullopt;
   }
 
   auto to_rules = get_matching_rules(b.rule_, r.to_leg_group_, concrete_to);
   if (to_rules.empty()) {
-    trace(
-        "      to leg group mismatch\n"
-        "        r.to_leg_group: {}\n"
-        "        next leg groups: {}\n"
-        "        concrete_to: {}",
-        leg_group{tt, f, r.to_leg_group_},
-        b.rule_ | sv::transform([&](auto&& x) {
-          return leg_group{tt, f, x.leg_group_idx_};
-        }),
-        concrete_to |
-            sv::transform([&](auto&& x) { return leg_group{tt, f, x}; }));
     return std::nullopt;
   }
 
-  trace("      rule matched!");
   return transfer_match_t{std::move(from_rules), std::move(to_rules)};
 }
 
@@ -643,14 +439,12 @@ struct purchase {
 std::optional<purchase> cheapest(fares const& f,
                                  fare_product_idx_t const p,
                                  fare_profile const& pr,
-                                 fare_option::ticket t) {
-  auto min = std::optional<purchase>{};
-  auto const products = f.fare_products_[p];
-  for (auto i = 0U; i != products.size(); ++i) {
-    auto const& x = products[i];
+                                 fare_option::ticket t,
+                                 std::optional<purchase> min = std::nullopt) {
+  for (auto const [i, x] : utl::enumerate(f.fare_products_[p])) {
     if (is_applicable(f, x, pr) &&
         (!min || x.amount_ < min->product_->amount_)) {
-      t.product_ = i;
+      t.product_ = fare_product_row_idx_t{i};
       min = purchase{t, &x};
     }
   }
@@ -664,45 +458,39 @@ void for_each_fare_transfer_product(fares const& f,
                                     fare_profile const& pr,
                                     auto&& buy_fn) {
   using fare_transfer_type = fares::fare_transfer_rule::fare_transfer_type;
-  auto const buy_leg = [&](std::uint32_t const leg) {
+  auto const buy_leg = [&](fare_leg_idx_t const leg) {
     auto const& l = t.legs_[leg];
-    auto const products =
-        l.rule_ | sv::transform([](auto&& r) { return r.fare_product_; });
     if (!l.rule_.empty() &&
-        !contains(products, fare_product_idx_t::invalid())) {
+        utl::none_of(l.rule_, [](fares::fare_leg_rule const& r) {
+          return r.fare_product_ == fare_product_idx_t::invalid();
+        })) {
       auto min = std::optional<purchase>{};
-      for (auto r = 0U; r != l.rule_.size(); ++r) {
-        auto const x = cheapest(
-            f, l.rule_[r].fare_product_, pr,
-            {.transfer_ = 0U, .leg_ = leg, .rule_ = r, .product_ = 0U});
-        if (x.has_value() &&
-            (!min || x->product_->amount_ < min->product_->amount_)) {
-          min = x;
-        }
+      for (auto const [r, rule] : utl::enumerate(l.rule_)) {
+        min = cheapest(f, rule.fare_product_, pr,
+                       {.leg_ = leg, .rule_ = fare_leg_rule_idx_t{r}}, min);
       }
       buy_fn(min);
     }
   };
 
   if (!t.rule_.has_value()) {
-    buy_leg(0U);
+    buy_leg(fare_leg_idx_t{0U});
     return;
   }
 
   auto const& r = *t.rule_;
   if (r.fare_product_ != fare_product_idx_t::invalid()) {
-    for (auto i = 1U; i != t.legs_.size(); ++i) {
-      buy_fn(cheapest(
-          f, r.fare_product_, pr,
-          {.transfer_ = 0U, .leg_ = i, .rule_ = std::nullopt, .product_ = 0U}));
+    for (auto i = fare_leg_idx_t{1U}; i != t.legs_.size(); ++i) {
+      buy_fn(
+          cheapest(f, r.fare_product_, pr, {.leg_ = i, .rule_ = std::nullopt}));
     }
   }
 
   switch (r.fare_transfer_type_) {
     case fare_transfer_type::kAB: break;
-    case fare_transfer_type::kAPlusAB: buy_leg(0U); break;
+    case fare_transfer_type::kAPlusAB: buy_leg(fare_leg_idx_t{0U}); break;
     case fare_transfer_type::kAPlusABPlusB:
-      for (auto i = 0U; i != t.legs_.size(); ++i) {
+      for (auto i = fare_leg_idx_t{0U}; i != t.legs_.size(); ++i) {
         buy_leg(i);
       }
       break;
@@ -732,8 +520,7 @@ struct fare_candidates {
   std::vector<candidate_idx_t> first_;  // per start (+ end): standalone, chains
 };
 
-fare_candidates collect_candidates(timetable const& tt,
-                                   fares const& f,
+fare_candidates collect_candidates(fares const& f,
                                    std::span<fare_leg const> legs) {
   auto const concrete = [&](auto const leg_group) {
     auto groups = utl::to_vec(
@@ -753,15 +540,14 @@ fare_candidates collect_candidates(timetable const& tt,
     cands.first_.push_back(candidate_idx_t{cands.entries_.size()});
     cands.entries_.push_back({std::nullopt, {legs[i]}});
     for (auto const& r : f.fare_transfer_rules_) {
-      auto chain = std::vector<fare_leg>{};
+      auto chain = vector_map<fare_leg_idx_t, fare_leg>{};
       auto remaining_transfers = r.transfer_count_;
       for (auto j = i + 1U;
            j != legs.size() &&
            remaining_transfers != 0;  // -1=infinite won't reach 0
            ++j, --remaining_transfers) {
-        auto m =
-            matches(tt, f, r, legs[i], chain.empty() ? legs[i] : chain.back(),
-                    legs[j], concrete_from, concrete_to);
+        auto m = matches(r, legs[i], chain.empty() ? legs[i] : chain.back(),
+                         legs[j], concrete_from, concrete_to);
         if (!m.has_value()) {
           break;
         }
@@ -847,20 +633,20 @@ fare_option::traveler buy(fares const& f,
                           cost_t const total) {
   auto traveler = fare_option::traveler{pr, std::nullopt, {}};
   auto bought = std::vector<fares::fare_product const*>{};
-  for (auto i = 0U; i != cover.size(); ++i) {
-    for_each_fare_transfer_product(f, cands.entries_[cover[i]], pr,
-                                   [&](std::optional<purchase> const& x) {
-                                     if (x.has_value()) {
-                                       traveler.tickets_.push_back(x->ticket_);
-                                       traveler.tickets_.back().transfer_ = i;
-                                       bought.push_back(x->product_);
-                                     }
-                                   });
+  for (auto const [i, c] : utl::enumerate(cover)) {
+    for_each_fare_transfer_product(
+        f, cands.entries_[c], pr, [&](std::optional<purchase> const& x) {
+          if (x.has_value()) {
+            traveler.tickets_.push_back(x->ticket_);
+            traveler.tickets_.back().transfer_ = fare_transfer_idx_t{i};
+            bought.push_back(x->product_);
+          }
+        });
   }
-  if (std::ranges::adjacent_find(bought, std::ranges::not_equal_to{},
-                                 [](fares::fare_product const* p) {
-                                   return p->currency_code_;
-                                 }) == bought.end()) {
+  if (sr::adjacent_find(bought, sr::not_equal_to{},
+                        [](fares::fare_product const* p) {
+                          return p->currency_code_;
+                        }) == bought.end()) {
     traveler.total_ = total;
   }
   return traveler;
@@ -872,7 +658,7 @@ fares::fare_product const& fare_option::get_product(timetable const& tt,
   auto const& leg = transfer.legs_[t.leg_];
   auto const p = t.rule_.has_value() ? leg.rule_[*t.rule_].fare_product_
                                      : transfer.rule_->fare_product_;
-  return tt.fares_[leg.src_].fare_products_[p][t.product_];
+  return tt.fares_[leg.src_].fare_products_[p][to_idx(t.product_)];
 }
 
 // Computes for each fare profile (ridership category + fare media type) the
@@ -881,30 +667,29 @@ fares::fare_product const& fare_option::get_product(timetable const& tt,
 std::vector<fare_option> get_fare_options(timetable const& tt,
                                           rt_timetable const* rtt,
                                           journey const& j) {
-  auto const fare_legs = utl::to_vec(
-      join_legs(tt, j), [&](effective_fare_leg_t const& joined_leg) {
-        auto const [src, rules] = match_leg_rule(tt, rtt, joined_leg);
-        return fare_leg{src, joined_leg, rules};
+  auto const fare_legs =
+      utl::to_vec(join_legs(tt, j), [&](effective_fare_leg_t const& l) {
+        return match_leg_rule(tt, rtt, l);
       });
 
   auto options = std::vector<fare_option>{};
   auto const same_src = [](auto&& a, auto&& b) { return a.src_ == b.src_; };
   for (auto const src_legs : fare_legs | sv::chunk_by(same_src)) {
     auto const& f = tt.fares_[src_legs.front().src_];
-    auto const cands = collect_candidates(tt, f, src_legs);
+    auto const cands = collect_candidates(f, src_legs);
     auto const profiles = collect_profiles(f, cands);
     auto const first_option = options.size();
-    auto covers = vecvec<std::size_t, candidate_idx_t>{};
+    auto covers = std::vector<std::vector<candidate_idx_t>>{};
     for (auto const& pr : profiles) {
       auto const [total, cover] = cheapest_cover(f, cands, pr);
       auto const k = static_cast<std::size_t>(
-          std::distance(begin(covers), utl::find_if(covers, [&](auto const& x) {
-                          return std::ranges::equal(x, cover);
-                        })));
+          std::distance(begin(covers), utl::find(covers, cover)));
       if (k == covers.size()) {
-        options.push_back({{}, utl::to_vec(cover, [&](candidate_idx_t const c) {
-                             return cands.entries_[c];
-                           })});
+        auto const transfers =
+            cover | sv::transform([&](candidate_idx_t const c) {
+              return cands.entries_[c];
+            });
+        options.push_back({{}, {begin(transfers), end(transfers)}});
         covers.emplace_back(cover);
       }
       options[first_option + k].travelers_.push_back(

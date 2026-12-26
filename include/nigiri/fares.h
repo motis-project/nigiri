@@ -56,7 +56,6 @@ struct fares {
   };
 
   struct fare_leg_rule {
-    friend std::ostream& operator<<(std::ostream&, fare_leg_rule const&);
 
     std::int32_t rule_priority_{0};
     network_idx_t network_;
@@ -98,9 +97,7 @@ struct fares {
       kAB  // fare_transfer_rules.fare_product_id
     };
 
-    friend std::ostream& operator<<(std::ostream&, fare_transfer_rule const&);
     friend std::ostream& operator<<(std::ostream&, fare_transfer_type);
-    friend std::ostream& operator<<(std::ostream&, duration_limit_type);
 
     leg_group_idx_t from_leg_group_{leg_group_idx_t::invalid()};
     leg_group_idx_t to_leg_group_{leg_group_idx_t::invalid()};
@@ -162,24 +159,32 @@ struct fares {
   hash_set<area_idx_t> concrete_to_areas_;
 };
 
+// ================
+// FARE COMPUTATION
+// ----------------
+
 struct timetable;
 
 using effective_fare_leg_t = std::vector<routing::journey::leg const*>;
 
+using fare_transfer_idx_t =
+    cista::strong<std::uint32_t, struct _fare_transfer_idx>;
+using fare_leg_idx_t = cista::strong<std::uint32_t, struct _fare_leg_idx>;
+using fare_leg_rule_idx_t =
+    cista::strong<std::uint32_t, struct _fare_leg_rule_idx>;
+using fare_product_row_idx_t =
+    cista::strong<std::uint32_t, struct _fare_product_row_idx>;
+
 struct fare_leg {
   source_idx_t src_;
   effective_fare_leg_t joined_leg_;
-  std::vector<fares::fare_leg_rule> rule_;
+  vector_map<fare_leg_rule_idx_t, fares::fare_leg_rule> rule_;
 };
 
 struct fare_transfer {
   std::optional<fares::fare_transfer_rule> rule_;
-  std::vector<fare_leg> legs_;
+  vector_map<fare_leg_idx_t, fare_leg> legs_;
 };
-
-// ================
-// FARE COMPUTATION
-// ----------------
 
 struct fare_profile {
   bool operator==(fare_profile const&) const = default;
@@ -190,10 +195,10 @@ struct fare_profile {
 
 struct fare_option {
   struct ticket {
-    std::uint32_t transfer_;
-    std::uint32_t leg_;
-    std::optional<std::uint32_t> rule_;
-    std::uint32_t product_;
+    fare_transfer_idx_t transfer_{fare_transfer_idx_t::invalid()};
+    fare_leg_idx_t leg_;
+    std::optional<fare_leg_rule_idx_t> rule_;
+    fare_product_row_idx_t product_{fare_product_row_idx_t::invalid()};
   };
 
   struct traveler {
@@ -205,7 +210,7 @@ struct fare_option {
   fares::fare_product const& get_product(timetable const&, ticket const&) const;
 
   std::vector<traveler> travelers_;
-  std::vector<fare_transfer> transfers_;
+  vector_map<fare_transfer_idx_t, fare_transfer> transfers_;
 };
 
 std::vector<fare_option> get_fare_options(timetable const&,

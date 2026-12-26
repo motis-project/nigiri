@@ -403,9 +403,10 @@ T4,02:05:00,26:05:00,3600
 
 }  // namespace
 
-std::string to_string(timetable const& tt,
-                      rt_timetable const* rtt,
-                      std::vector<fare_transfer> const& fare_transfers) {
+std::string to_string(
+    timetable const& tt,
+    rt_timetable const* rtt,
+    vector_map<fare_transfer_idx_t, fare_transfer> const& fare_transfers) {
   auto ss = std::stringstream{};
 
   for (auto const& transfer : fare_transfers) {
@@ -464,9 +465,8 @@ std::string to_string(timetable const& tt,
 }
 
 // Default traveler's fares of a journey within one feed: the first option.
-std::vector<fare_transfer> default_fares(timetable const& tt,
-                                         rt_timetable const* rtt,
-                                         routing::journey const& j) {
+vector_map<fare_transfer_idx_t, fare_transfer> default_fares(
+    timetable const& tt, rt_timetable const* rtt, routing::journey const& j) {
   auto options = get_fare_options(tt, rtt, j);
   EXPECT_EQ(fare_profile{}, options.front().travelers_.front().profile_);
   return std::move(options.front().transfers_);
@@ -483,7 +483,7 @@ std::vector<traveler_summary_t> travelers(timetable const& tt,
   return utl::to_vec(o.travelers_, [&](fare_option::traveler const& t) {
     auto products = std::vector<std::vector<std::string>>(o.transfers_.size());
     for (auto const& x : t.tickets_) {
-      products[x.transfer_].emplace_back(
+      products[to_idx(x.transfer_)].emplace_back(
           tt.strings_.get(o.get_product(tt, x).name_));
     }
     return traveler_summary_t{t.profile_, t.total_, std::move(products)};
@@ -1113,9 +1113,10 @@ using cover_shape_t = std::vector<std::pair<bool, std::size_t>>;
 using option_shapes_t =
     std::vector<std::pair<std::vector<traveler_summary_t>, cover_shape_t>>;
 
-cover_shape_t cover_shape(std::vector<fare_transfer> const& transfers) {
+cover_shape_t cover_shape(
+    vector_map<fare_transfer_idx_t, fare_transfer> const& transfers) {
   return utl::to_vec(transfers, [](fare_transfer const& t) {
-    return std::pair{t.rule_.has_value(), t.legs_.size()};
+    return cover_shape_t::value_type{t.rule_.has_value(), t.legs_.size()};
   });
 }
 
@@ -1418,8 +1419,10 @@ TEST(fares, tickets_reference_bought_products) {
   ASSERT_EQ(1U, options.size());
   auto const& o = options.front();
   ASSERT_EQ(1U, o.transfers_.size());
-  ASSERT_EQ(2U, o.transfers_[0].legs_.size());
-  EXPECT_EQ(3U, o.transfers_[0].legs_[0].rule_.size());
+  ASSERT_EQ(2U, o.transfers_[fare_transfer_idx_t{0U}].legs_.size());
+  EXPECT_EQ(3U, o.transfers_[fare_transfer_idx_t{0U}]
+                    .legs_[fare_leg_idx_t{0U}]
+                    .rule_.size());
 
   // Tickets reference the bought products by position:
   // (transfer, leg, leg rule, product row). The transfer product (no leg
@@ -1432,7 +1435,11 @@ TEST(fares, tickets_reference_bought_products) {
                               std::optional<std::uint32_t>, std::uint32_t>;
   auto const tickets = [](fare_option::traveler const& t) {
     return utl::to_vec(t.tickets_, [](fare_option::ticket const& x) {
-      return ticket_t{x.transfer_, x.leg_, x.rule_, x.product_};
+      return ticket_t{to_idx(x.transfer_), to_idx(x.leg_),
+                      x.rule_.transform([](fare_leg_rule_idx_t const r) {
+                        return to_idx(r);
+                      }),
+                      to_idx(x.product_)};
     });
   };
   auto const names = [&](fare_option::traveler const& t) {
