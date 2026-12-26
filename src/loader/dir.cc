@@ -1,22 +1,19 @@
 #include "nigiri/loader/dir.h"
 
-#include <cstdint>
-#include <cstdlib>
-#include <cstring>
-#include <limits>
+#include <optional>
 #include <ranges>
+#include <variant>
 #include <vector>
 
 #include "fmt/ostream.h"
 
-#include "mz.h"
-#include "mz_strm.h"
-#include "mz_zip.h"
-#include "mz_zip_rw.h"
+#include "miniz.h"
+#include "zstd.h"
 
 #include "cista/mmap.h"
 
 #include "utl/parser/cstr.h"
+#include "utl/to_vec.h"
 #include "utl/verify.h"
 
 #include "wyhash.h"
@@ -107,163 +104,30 @@ std::uint64_t fs_dir::hash() const {
 }
 
 // --- ZIP directory implementation ---
+constexpr auto const kZstdMethod = mz_uint16{93U};
 
-// Read-only mz_stream over a byte vector. Same as mz_stream_mem but with
-// 64-bit positions. mz_zip_reader_open_buffer only supports 32-bit positions.
-struct mz_stream_vec {
-  mz_stream base{};
-  std::vector<std::uint8_t> const* buf{nullptr};
-  std::int64_t pos{0};
-};
-
-static void* mz_stream_vec_create();
-static void mz_stream_vec_destroy(void** stream) {
-  free(*stream);
-  *stream = nullptr;
+std::optional<mz_uint32> find_file_idx(mz_zip_archive* ar,
+                                       std::filesystem::path const& p) {
+  mz_uint32 file_idx = 0U;
+  auto const r = mz_zip_reader_locate_file_v2(ar, p.string().c_str(), nullptr,
+                                              0, &file_idx);
+  return r == MZ_TRUE ? std::make_optional<mz_uint32>(file_idx) : std::nullopt;
 }
-static std::int32_t mz_stream_vec_open(void*, char const*, std::int32_t) {
-  return MZ_OK;
+mz_uint32 get_file_idx(mz_zip_archive* ar, std::filesystem::path const& p) {
+  auto const file_idx = find_file_idx(ar, p);
+  utl::verify(file_idx.has_value(), "cannot locate file {} in zip", p);
+  return *file_idx;
 }
-static std::int32_t mz_stream_vec_is_open(void*) { return MZ_OK; }
-static std::int32_t mz_stream_vec_read(void* stream, void* b,
-                                       std::int32_t size) {
-  auto* s = static_cast<mz_stream_vec*>(stream);
-  auto const remaining = static_cast<std::int64_t>(s->buf->size()) - s->pos;
-  auto const n = static_cast<std::int32_t>(
-      std::min<std::int64_t>(size, std::max<std::int64_t>(remaining, 0)));
-  if (n <= 0) {
-    return 0;
-  }
-  std::memcpy(b, s->buf->data() + s->pos, static_cast<std::size_t>(n));
-  s->pos += n;
-  return n;
+mz_zip_archive_file_stat get_stat(mz_zip_archive* ar,
+                                  mz_uint32 const file_idx) {
+  auto file_stat = mz_zip_archive_file_stat{};
+  auto const r = mz_zip_reader_file_stat(ar, file_idx, &file_stat);
+  utl::verify(r == MZ_TRUE, "zip: cannot stat file {}", file_idx);
+  return file_stat;
 }
-static std::int32_t mz_stream_vec_write(void*, void const*, std::int32_t) {
-  return MZ_READ_ERROR;
-}
-static std::int64_t mz_stream_vec_tell(void* stream) {
-  return static_cast<mz_stream_vec*>(stream)->pos;
-}
-static std::int32_t mz_stream_vec_seek(void* stream, std::int64_t offset,
-                                       std::int32_t origin) {
-  auto* s = static_cast<mz_stream_vec*>(stream);
-  auto new_pos = s->pos;
-  switch (origin) {
-    case MZ_SEEK_CUR: {
-      new_pos += offset;
-      break;
-    }
-    case MZ_SEEK_END: {
-      new_pos = static_cast<std::int64_t>(s->buf->size()) + offset;
-      break;
-    }
-    case MZ_SEEK_SET: {
-      new_pos = offset;
-      break;
-    }
-    default: {
-      return MZ_SEEK_ERROR;
-    }
-  }
-  if (new_pos < 0 || new_pos > static_cast<std::int64_t>(s->buf->size())) {
-    return MZ_SEEK_ERROR;
-  }
-  s->pos = new_pos;
-  return MZ_OK;
-}
-static std::int32_t mz_stream_vec_close(void*) { return MZ_OK; }
-static std::int32_t mz_stream_vec_error(void*) { return MZ_OK; }
-
-static mz_stream_vtbl mz_stream_vec_vtbl = {
-    mz_stream_vec_open,    mz_stream_vec_is_open, mz_stream_vec_read,
-    mz_stream_vec_write,   mz_stream_vec_tell,    mz_stream_vec_seek,
-    mz_stream_vec_close,   mz_stream_vec_error,   mz_stream_vec_create,
-    mz_stream_vec_destroy, nullptr,               nullptr};
-
-static void* mz_stream_vec_create() {
-  auto* s = static_cast<mz_stream_vec*>(calloc(1, sizeof(mz_stream_vec)));
-  if (s != nullptr) {
-    s->base.vtbl = &mz_stream_vec_vtbl;
-  }
-  return s;
-}
-
-std::string mz_code_str(int32_t const code) {
-  switch (code) {
-    case MZ_OK: {
-      return "ok";
-    }
-    case MZ_FORMAT_ERROR: {
-      return "format error";
-    }
-    case MZ_INTERNAL_ERROR: {
-      return "internal error";
-    }
-    case MZ_OPEN_ERROR: {
-      return "open error";
-    }
-    case MZ_READ_ERROR: {
-      return "read error";
-    }
-    case MZ_SEEK_ERROR: {
-      return "seek error";
-    }
-    case MZ_TELL_ERROR: {
-      return "tell error";
-    }
-    case MZ_CRC_ERROR: {
-      return "crc error";
-    }
-    case MZ_MEM_ERROR: {
-      return "memory error";
-    }
-    case MZ_SUPPORT_ERROR: {
-      return "unsupported compression method";
-    }
-    case MZ_DATA_ERROR: {
-      return "data error";
-    }
-    case MZ_END_OF_LIST: {
-      return "end of list";
-    }
-    case MZ_EXIST_ERROR: {
-      return "entry does not exist";
-    }
-    case MZ_PASSWORD_ERROR: {
-      return "password required";
-    }
-    case MZ_SIGN_ERROR: {
-      return "signature error";
-    }
-    case MZ_SYMLINK_ERROR: {
-      return "symlink error";
-    }
-    case MZ_PARAM_ERROR: {
-      return "parameter error";
-    }
-    case MZ_CRYPT_ERROR: {
-      return "crypt error";
-    }
-    default: {
-      return fmt::to_string(code);
-    }
-  }
-}
-mz_zip_file* entry_info(void* reader, std::string const& p) {
-  auto* info = static_cast<mz_zip_file*>(nullptr);
-  auto const err = mz_zip_reader_entry_get_info(reader, &info);
-  utl::verify(err == MZ_OK && info != nullptr, "zip: cannot get info for {}: {}",
-              p, mz_code_str(err));
-  return info;
-}
-
-mz_zip_file* locate(void* reader, std::string const& p) {
-  auto const err = mz_zip_reader_locate_entry(reader, p.c_str(), 0);
-  if (err == MZ_END_OF_LIST) {
-    return nullptr;
-  }
-  utl::verify(err == MZ_OK, "zip: cannot locate file {}: {}", p, mz_code_str(err));
-  return entry_info(reader, p);
+std::filesystem::path get_file_path(mz_zip_archive* ar,
+                                    mz_uint32 const file_idx) {
+  return get_stat(ar, file_idx).m_filename;
 }
 struct zip_file_content final : public file::content {
   zip_file_content() = delete;
@@ -271,37 +135,36 @@ struct zip_file_content final : public file::content {
   zip_file_content(zip_file_content&&) = delete;
   zip_file_content& operator=(zip_file_content&&) = delete;
   zip_file_content& operator=(zip_file_content const&) = delete;
-  ~zip_file_content() final = default;
-  zip_file_content(void* reader, std::filesystem::path const& p) {
-    auto const info = locate(reader, p.string());
-    utl::verify(info != nullptr, "zip: cannot locate file {} in zip", p);
-    auto const size = static_cast<std::size_t>(info->uncompressed_size);
-
-    buf_.resize(size);
-    auto err = mz_zip_reader_entry_open(reader);
-    utl::verify(err == MZ_OK, "zip: cannot open file {}: {}", p, mz_code_str(err));
-
-    constexpr auto kMaxChunk =
-        static_cast<std::size_t>(std::numeric_limits<int32_t>::max());
-    auto offset = std::size_t{0U};
-    while (offset < size) {
-      auto const chunk =
-          static_cast<int32_t>(std::min(size - offset, kMaxChunk));
-      auto const n =
-          mz_zip_reader_entry_read(reader, buf_.data() + offset, chunk);
-      utl::verify(n >= 0, "zip: cannot extract file {}: {}", p, mz_code_str(n));
-      if (n == 0) {
-        break;  // premature end of entry
-      }
-      offset += static_cast<std::size_t>(n);
+  ~zip_file_content() final;
+  zip_file_content(mz_zip_archive* ar,
+                   std::filesystem::path const& p,
+                   mz_uint32 const file_idx) {
+    auto const file_stat = get_stat(ar, file_idx);
+    buf_.resize(file_stat.m_uncomp_size);
+    if (file_stat.m_method == kZstdMethod) {
+      auto compressed = std::vector<std::uint8_t>(file_stat.m_comp_size);
+      auto const r = mz_zip_reader_extract_to_mem(
+          ar, file_idx, compressed.data(), compressed.size(),
+          MZ_ZIP_FLAG_COMPRESSED_DATA);
+      utl::verify(r == MZ_TRUE, "cannot extract file {} from zip: {}", p,
+                  mz_zip_get_error_string(mz_zip_get_last_error(ar)));
+      auto const n = ZSTD_decompress(buf_.data(), buf_.size(),
+                                     compressed.data(), compressed.size());
+      utl::verify(!ZSTD_isError(n), "cannot decompress file {} from zip: {}", p,
+                  ZSTD_getErrorName(n));
+      utl::verify(n == buf_.size() &&
+                      mz_crc32(MZ_CRC32_INIT, buf_.data(), buf_.size()) ==
+                          file_stat.m_crc32,
+                  "cannot decompress file {} from zip: size/crc mismatch", p);
+      return;
     }
-    utl::verify(offset == size,
-                "zip: unexpected size for {}: read {} of {} bytes", p, offset,
-                size);
-
-    err = mz_zip_reader_entry_close(reader);
-    utl::verify(err == MZ_OK, "zip: cannot close file {}: {}", p, mz_code_str(err));
+    auto const r =
+        mz_zip_reader_extract_to_mem(ar, file_idx, buf_.data(), buf_.size(), 0);
+    utl::verify(r == MZ_TRUE, "cannot extract file {} from zip: {}", p,
+                mz_zip_get_error_string(mz_zip_get_last_error(ar)));
   }
+  zip_file_content(mz_zip_archive* ar, std::filesystem::path const& p)
+      : zip_file_content{ar, p, get_file_idx(ar, p)} {}
   std::string_view get() const final {
     return {reinterpret_cast<char const*>(buf_.data()), buf_.size()};
   }
@@ -310,40 +173,30 @@ struct zip_file_content final : public file::content {
   std::size_t size() const override { return buf_.size(); }
   std::vector<std::uint8_t> buf_;
 };
+zip_file_content::~zip_file_content() = default;
 struct zip_dir::impl {
   impl() = delete;
   impl(impl const&) = delete;
   impl(impl&&) = delete;
   impl& operator=(impl&&) = delete;
   impl& operator=(impl const&) = delete;
+  explicit impl(std::vector<std::uint8_t> b) : memory_{std::move(b)} {
+    open("inmemory");
+  }
   explicit impl(std::filesystem::path const& p)
-      : reader_{mz_zip_reader_create()} {
-    utl::verify(reader_ != nullptr, "zip: cannot create reader for {}", p);
-    auto const err = mz_zip_reader_open_file(reader_, p.string().c_str());
-    utl::verify(err == MZ_OK, "unable to open zip at {}, error={}", p,
-                mz_code_str(err));
+      : memory_{
+            cista::mmap{p.string().c_str(), cista::mmap::protection::READ}} {
+    open(p);
   }
-  explicit impl(std::vector<std::uint8_t> b)
-      : memory_{std::move(b)},
-        reader_{mz_zip_reader_create()},
-        stream_{mz_stream_vec_create()},
-        from_memory_{true} {
-    utl::verify(reader_ != nullptr,
-                "zip: cannot create reader for in-memory archive");
-    utl::verify(stream_ != nullptr,
-                "zip: cannot create stream for in-memory archive");
-    static_cast<mz_stream_vec*>(stream_)->buf = &memory_;
-    auto const err = mz_zip_reader_open(reader_, stream_);
-    utl::verify(err == MZ_OK, "unable to open in-memory zip, error={}",
-                mz_code_str(err));
-  }
-  ~impl() {
-    if (reader_ != nullptr) {
-      mz_zip_reader_delete(&reader_);
-    }
-    if (stream_ != nullptr) {
-      mz_stream_delete(&stream_);
-    }
+  ~impl() { mz_zip_reader_end(&ar_); }
+  void open(std::filesystem::path const& p) {
+    std::visit(
+        [&](auto&& buf) {
+          mz_zip_zero_struct(&ar_);
+          auto r = mz_zip_reader_init_mem(&ar_, buf.data(), buf.size(), 0);
+          utl::verify(r, "unable to open zip at {}, error={}", p, r);
+        },
+        memory_);
   }
   std::vector<std::filesystem::path> list_files(
       std::filesystem::path const& p) {
@@ -354,40 +207,36 @@ struct zip_dir::impl {
     if (parent == "./" || parent == "/") {
       parent = "";
     } else {
-      utl::verify(locate(reader_, parent) != nullptr,
-                  "zip: cannot locate file {} in zip", parent);
-      if (mz_zip_reader_entry_is_dir(reader_) != MZ_OK) {
+      auto const file_idx = get_file_idx(&ar_, parent);
+      auto const is_dir = mz_zip_reader_is_file_a_directory(&ar_, file_idx);
+      if (is_dir != MZ_TRUE) {
         return {p};
       }
     }
 
     std::vector<std::filesystem::path> files;
-    auto err = mz_zip_reader_goto_first_entry(reader_);
-    while (err == MZ_OK) {
-      auto const name = std::string{entry_info(reader_, parent)->filename};
-      if (name.starts_with(parent) && name != parent) {
-        files.emplace_back(name);
+    auto const num_files = mz_zip_reader_get_num_files(&ar_);
+    for (auto i = mz_uint32{0U}; i != num_files; ++i) {
+      auto path = get_file_path(&ar_, i);
+      auto const p_str = path.string();
+      if (p_str.starts_with(parent) && p_str != parent) {
+        files.emplace_back(std::move(path));
       }
-      err = mz_zip_reader_goto_next_entry(reader_);
     }
-    utl::verify(err == MZ_END_OF_LIST, "zip: error while listing {}: {}", p,
-                mz_code_str(err));
     std::sort(begin(files), end(files));
     return files;
   }
   bool exists(std::filesystem::path const& p) {
-    return locate(reader_, p.string()) != nullptr;
+    return find_file_idx(&ar_, p).has_value();
   }
   std::size_t file_size(std::filesystem::path const& p) {
-    auto const info = locate(reader_, p.string());
-    utl::verify(info != nullptr, "zip_dir::file_size: not found: {}", p);
-    return static_cast<std::size_t>(info->uncompressed_size);
+    auto const file_idx = find_file_idx(&ar_, p);
+    utl::verify(file_idx.has_value(), "zip_dir::file_size: not found: {}", p);
+    return get_stat(&ar_, *file_idx).m_uncomp_size;
   }
 
-  std::vector<std::uint8_t> memory_;
-  void* reader_{nullptr};
-  void* stream_{nullptr};
-  bool from_memory_{false};
+  mz_zip_archive ar_{};
+  std::variant<std::vector<std::uint8_t>, cista::mmap> memory_;
 };
 zip_dir::zip_dir(std::filesystem::path const& p)
     : dir{p}, impl_{std::make_unique<impl>(p)} {}
@@ -400,7 +249,7 @@ std::vector<std::filesystem::path> zip_dir::list_files(
 }
 file zip_dir::get_file(std::filesystem::path const& p) const {
   return file{p.string(),
-              std::make_unique<zip_file_content>(impl_->reader_, normalize(p))};
+              std::make_unique<zip_file_content>(&impl_->ar_, normalize(p))};
 }
 bool zip_dir::exists(std::filesystem::path const& p) const {
   return impl_->exists(normalize(p));
@@ -410,12 +259,11 @@ std::size_t zip_dir::file_size(std::filesystem::path const& p) const {
 }
 dir_type zip_dir::type() const { return dir_type::kZip; }
 std::uint64_t zip_dir::hash() const {
-  if (impl_->from_memory_) {
-    return wyhash(impl_->memory_.data(), impl_->memory_.size(), 0U, _wyp);
-  }
-  auto const data =
-      cista::mmap{path_.string().c_str(), cista::mmap::protection::READ};
-  return wyhash(data.data(), data.size(), 0U, _wyp);
+  return std::visit(
+      [](auto const& data) {
+        return wyhash(data.data(), data.size(), 0, _wyp);
+      },
+      impl_->memory_);
 }
 
 // --- In-memory directory implementation ---

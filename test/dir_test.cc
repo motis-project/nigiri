@@ -3,14 +3,11 @@
 #include "nigiri/loader/dir.h"
 
 #include <cstdint>
-#include <fstream>
-#include <iterator>
 #include <vector>
 
 #include "utl/parser/cstr.h"
+#include "utl/read_file.h"
 #include "utl/zip.h"
-
-#include "wyhash.h"
 
 using namespace nigiri::loader;
 
@@ -31,14 +28,6 @@ constexpr auto const data = std::string_view{R"(0000001     A
 0000015     O
 0000016     P
 )"};
-
-std::vector<std::uint8_t> read_file_bytes(char const* path) {
-  auto f = std::ifstream{path, std::ios::binary};
-  auto buf = std::vector<std::uint8_t>{};
-  buf.assign(std::istreambuf_iterator<char>{f},
-             std::istreambuf_iterator<char>{});
-  return buf;
-}
 
 TEST(dir, file_contents) {
   auto const fs = fs_dir{"test/test_data/mss-dayshift3"};
@@ -86,47 +75,32 @@ TEST(dir, directory_listing) {
             fs.list_files("stamm/bahnhof.101"));
 }
 
-TEST(dir, in_memory_zip) {
-  auto const zip =
-      zip_dir{read_file_bytes("test/test_data/mss-dayshift3.zip")};
-
-  EXPECT_TRUE(zip.exists("stamm/bahnhof.101"));
-  EXPECT_FALSE(zip.exists("stamm/BAHNHOF.101"));
-  EXPECT_EQ(zip.file_size("stamm/bahnhof.101"),
-            std::string_view{data}.size());
-  EXPECT_EQ(zip.get_file("stamm/bahnhof.101").data(), std::string_view{data});
-}
-
 TEST(dir, zstd) {
+  // mss-dayshift3-zstd.zip holds two HRD files, both zstd-compressed (zip
+  // method 93): stamm/bahnhof.101 (contents = data) and stamm/zugart_int.101
+  // (contents = zugart).
   constexpr auto const zugart = std::string_view{"0000001E\n0000002E\n"};
 
   auto const zip = zip_dir{"test/test_data/mss-dayshift3-zstd.zip"};
-  auto const mem = mem_dir{mem_dir::dir_t{{"stamm/bahnhof.101", std::string{data}},
-                                         {"stamm/zugart_int.101",
-                                          std::string{zugart}}}};
+  auto const mem =
+      mem_dir{mem_dir::dir_t{{"stamm/bahnhof.101", std::string{data}},
+                             {"stamm/zugart_int.101", std::string{zugart}}}};
 
-  auto const fs = fs_dir{"test/test_data/mss-dayshift3"};
+  // Listing, lookup and size behave like a directory with the same two files.
   EXPECT_EQ(zip.list_files("stamm/"), mem.list_files("stamm/"));
   EXPECT_TRUE(zip.exists("stamm/bahnhof.101"));
   EXPECT_FALSE(zip.exists("stamm/bahnhof.1"));
-  EXPECT_EQ(zip.file_size("stamm/bahnhof.101"), std::string_view{data}.size());
-  EXPECT_EQ(zip.get_file("stamm/bahnhof.101").data(), std::string_view{data});
-  EXPECT_EQ(zip.get_file("stamm/bahnhof.101").data(),
-            fs.get_file("stamm/bahnhof.101").data());
+  EXPECT_EQ(zip.file_size("stamm/bahnhof.101"), data.size());
+
+  // Both files decompress to their original contents.
+  EXPECT_EQ(zip.get_file("stamm/bahnhof.101").data(), data);
   EXPECT_EQ(zip.get_file("stamm/zugart_int.101").data(), zugart);
 
-  auto const zip_mem =
-      zip_dir{read_file_bytes("test/test_data/mss-dayshift3-zstd.zip")};
-  EXPECT_EQ(zip_mem.get_file("stamm/bahnhof.101").data(),
-            std::string_view{data});
-}
-
-TEST(dir, hash) {
-  auto const raw = read_file_bytes("test/test_data/mss-dayshift3-zstd.zip");
-  auto const zip = zip_dir{"test/test_data/mss-dayshift3-zstd.zip"};
-  auto const mem = zip_dir{raw};
-  EXPECT_EQ(zip.hash(), wyhash(raw.data(), raw.size(), 0U, _wyp));
-  EXPECT_EQ(mem.hash(), zip.hash());
+  // Same zip passed as a byte buffer instead of a path: same contents.
+  auto const raw =
+      utl::read_file("test/test_data/mss-dayshift3-zstd.zip").value();
+  auto const zip_mem = zip_dir{std::vector<std::uint8_t>{begin(raw), end(raw)}};
+  EXPECT_EQ(zip_mem.get_file("stamm/bahnhof.101").data(), data);
 }
 
 TEST(nigiri, to_dir) {

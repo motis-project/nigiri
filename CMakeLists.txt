@@ -12,29 +12,7 @@ if (NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
 endif ()
 
 include(cmake/buildcache.cmake)
-
-if (NOT DEFINED PROJECT_IS_TOP_LEVEL OR PROJECT_IS_TOP_LEVEL)
-  # minizip-ng (added by pkg) needs these options and the shim configs below
-  # so its package discovery resolves the pinned in-tree dependencies.
-  set(MZ_ZLIB ON CACHE BOOL "Enables ZLIB compression")
-  set(MZ_ZLIB_FLAVOR "zlib" CACHE STRING
-      "Select the preferred zlib flavor - auto searches for zlib-ng then zlib")
-  set(MZ_BZIP2 OFF CACHE BOOL "Enables BZIP2 compression")
-  set(MZ_LZMA OFF CACHE BOOL "Enables LZMA & XZ compression")
-  set(MZ_PPMD OFF CACHE BOOL "Enables PPMD compression")
-  set(MZ_ZSTD ON CACHE BOOL "Enables ZSTD compression")
-  set(MZ_FETCH_LIBS OFF CACHE BOOL "Enables fetching third-party libraries if not found")
-  set(MZ_FORCE_FETCH_LIBS OFF CACHE BOOL "Enables fetching third-party libraries always")
-  set(MZ_PKCRYPT OFF CACHE BOOL "Enables PKWARE traditional encryption")
-  set(MZ_WZAES OFF CACHE BOOL "Enables WinZIP AES encryption")
-  set(MZ_OPENSSL OFF CACHE BOOL "Enables OpenSSL for encryption")
-  set(MZ_LIBBSD OFF CACHE BOOL "Builds with libbsd crypto random")
-  set(MZ_DECOMPRESS_ONLY ON CACHE BOOL "Builds only the decompression code")
-  include(cmake/minizip-ng-deps.cmake)
-endif ()
-
 include(cmake/pkg.cmake)
-include(cmake/minizip-ng-vendored-zstd.cmake)
 
 
 # --- GTFS-RT PROTOBUF ---
@@ -114,7 +92,7 @@ target_link_libraries(
   utl
   fmt
   date
-  MINIZIP::minizip
+  miniz
   date-tz
   wyhash
   unordered_dense
@@ -129,6 +107,7 @@ target_link_libraries(
   PRIVATE
   boost-iostreams
   zlibstatic
+  zstd
 )
 target_compile_features(nigiri PUBLIC cxx_std_23)
 target_compile_options(nigiri PRIVATE ${nigiri-compile-options})
