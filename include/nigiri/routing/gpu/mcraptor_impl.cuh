@@ -119,7 +119,7 @@ inline constexpr auto kBoardingMax = 20U << 20U;  // 20M: 210 MB
 inline constexpr auto kSmallRouteBagSize = 2U;
 
 // a stop's boardings in the pairwise scan; more fails the query (canary)
-inline constexpr auto kStopBoardingsMax = 64U;
+inline constexpr auto kStopBoardingsMax = 96U;
 
 // an entry of the boardings pool (board_pool)
 using board_idx_t = cista::strong<std::uint32_t, struct _board_idx>;
@@ -1190,7 +1190,8 @@ struct mcraptor_impl {
                                 bool const kills,
                                 auto&& board_at,
                                 auto&& alight_at,
-                                auto&& killed_at) {
+                                auto&& killed_at,
+                                auto&& escalate) {
     using bag_t = route_bag<kStopBoardingsMax>;
     constexpr auto kNumWarps =
         Size == route_size::kHuge ? kLargeRouteWarps : 1U;
@@ -1275,7 +1276,13 @@ struct mcraptor_impl {
 
       // Pairwise buffer overflow check
       if (n_boardings + total > kNumWarps * kPairwiseBufferSize) {
-        atomicOr(overflow_, kOverflowRouteBag);
+        if constexpr (kNumWarps == 1U) {
+          if (thread == 0U) {
+            escalate();  // kLarge -> kHuge
+          }
+        } else {
+          atomicOr(overflow_, kOverflowRouteBag);
+        }
         return false;
       }
 
@@ -1448,9 +1455,9 @@ struct mcraptor_impl {
       };
 
       if constexpr (kLarge) {
-        marked |= scan_pairwise<Size>(n_stops, kHuge ? threadIdx.x : lane,
-                                      section_mask != 0U, board_at, alight_at,
-                                      killed_at);
+        marked |= scan_pairwise<Size>(
+            n_stops, kHuge ? threadIdx.x : lane, section_mask != 0U, board_at,
+            alight_at, killed_at, [&] { defer_pairwise(i, kHugeRouteStops); });
       } else if (!scan_prefix<1U>(n_stops, lane, marked, board_at, alight_at,
                                   killed_at) &&
                  !scan_prefix<kSmallRouteBagSize>(
@@ -1514,8 +1521,9 @@ struct mcraptor_impl {
 
     auto marked = false;
     if constexpr (Size != route_size::kSmall) {
-      marked = scan_pairwise<Size>(n_stops, thread, section_mask != 0U,
-                                   board_at, alight_at, killed_at);
+      marked = scan_pairwise<Size>(
+          n_stops, thread, section_mask != 0U, board_at, alight_at, killed_at,
+          [&] { defer_pairwise(to_idx(rt_t) | kRtRunTag, kHugeRouteStops); });
     } else if (!scan_prefix<1U>(n_stops, thread, marked, board_at, alight_at,
                                 killed_at) &&
                !scan_prefix<kSmallRouteBagSize>(

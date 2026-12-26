@@ -50,6 +50,8 @@ void link_nearby_stations(
       continue;  // no dummy stations
     }
 
+    auto const from_name =
+        tt.get_default_translation(tt.locations_.names_[l_from_idx]);
     auto dist = dist_at{from_pos};
     for (auto const& to_idx :
          locations_rtree.in_radius(from_pos, kLinkNearbyMaxDistance)) {
@@ -67,7 +69,10 @@ void link_nearby_stations(
 
       walks[l_from_idx].emplace_back(l_to_idx, walk_duration(dist.get(to_pos)));
 
-      if (dist.lt(to_pos, kEqDist)) {
+      if (dist.lt(to_pos, kEqDist) ||
+          (!from_name.empty() &&
+           from_name ==
+               tt.get_default_translation(tt.locations_.names_[l_to_idx]))) {
         ctx.equivalences_[l_from_idx].emplace_back(l_to_idx);
       }
     }

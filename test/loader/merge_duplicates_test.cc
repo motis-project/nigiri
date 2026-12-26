@@ -3,6 +3,7 @@
 #include <fstream>
 #include "gtest/gtest.h"
 
+#include "utl/helpers/algorithm.h"
 #include "utl/to_vec.h"
 #include "utl/zip.h"
 
@@ -1173,4 +1174,104 @@ TEST(loader, merge_overlap_moves_merged_trips) {
   EXPECT_TRUE(resolves(tt, 1U, 1U));
   EXPECT_TRUE(resolves(tt, 2U, 1U));
   EXPECT_TRUE(resolves(tt, 2U, 2U));
+}
+
+// Transitous issue 2848: gondola feed i, a cabin every 30 s from 08:30 to 08:40
+// (frequencies.txt, one trip T<i> with an 8 min ride, stops shifted by
+// 0.0001 * i degrees). The loader rounds the headway to 1 min: ten runs of
+// the same trip at 08:30, 08:31, .., 08:39, each one an own transport.
+mem_dir gondola_feed(unsigned const i) {
+  auto const d = 0.0001 * i;
+  return mem_dir::read(fmt::format(R"(
+# agency.txt
+agency_id,agency_name,agency_url,agency_timezone
+A{0},Gondola,https://example.com,Europe/Berlin
+
+# calendar.txt
+service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date
+S{0},1,1,1,1,1,1,1,20190501,20190501
+
+# routes.txt
+route_id,agency_id,route_short_name,route_long_name,route_type
+R{0},A{0},,Gondola,6
+
+# stops.txt
+stop_id,stop_name,stop_lat,stop_lon
+BOTTOM{0},Bottom,45.126026,{1}
+TOP{0},Top,45.127320,{2}
+
+# trips.txt
+route_id,service_id,trip_id
+R{0},S{0},T{0}
+
+# stop_times.txt
+trip_id,arrival_time,departure_time,stop_id,stop_sequence
+T{0},08:30:00,08:30:00,BOTTOM{0},1
+T{0},08:38:00,08:38:00,TOP{0},2
+
+# frequencies.txt
+trip_id,start_time,end_time,headway_secs,exact_times
+T{0},08:30:00,08:40:00,30,0
+)",
+                                   i, 6.038039 + d, 6.072457 + d));
+}
+
+// Whether a realtime update for T<i> with start_time hh:mm finds a run that
+// departs at hh:mm (Europe/Berlin) on kDay.
+bool resolves_run(timetable const& tt,
+                  unsigned const i,
+                  std::string_view const hhmm) {
+  auto td = transit_realtime::TripDescriptor();
+  *td.mutable_trip_id() = fmt::format("T{}", i);
+  *td.mutable_start_date() = "20190501";
+  *td.mutable_start_time() = fmt::format("{}:00", hhmm);
+  auto const r =
+      rt::gtfsrt_resolve_run(test::kDay, tt, nullptr, source_idx_t{i}, td)
+          .first;
+  return r.valid() && tt.event_time(r.t_, r.stop_range_.from_,
+                                    event_type::kDep) == test::at(hhmm);
+}
+
+constexpr auto const kGondolaRuns =
+    std::array{"08:30", "08:31", "08:32", "08:33", "08:34",
+               "08:35", "08:36", "08:37", "08:38", "08:39"};
+
+// One feed: neighbouring runs differ by exactly 1 min at every event, which is
+// within the merge threshold. They are still no duplicates of each other:
+// they are different runs of the same trip. Before the fix, 08:30 was merged
+// into 08:31, that one into 08:32, and so on: only 08:39 was left (in the
+// issue: only the last run of the day, 17:59).
+TEST(loader, merge_keeps_frequency_runs) {
+  auto const tt =
+      loader::load(gondola_feed(0U), {test::kDay, test::kDay + date::days{1}},
+                   {.merge_dupes_intra_src_ = true});
+
+  // All ten runs are left, one transport each, and the trip finds each one.
+  EXPECT_EQ(10U, tt.transport_traffic_days_.size());
+  for (auto const hhmm : kGondolaRuns) {
+    EXPECT_TRUE(resolves_run(tt, 0U, hhmm)) << hhmm;
+  }
+}
+
+// Two feeds with the same gondola: run k of T0 is a duplicate of run k of T1
+// (same times), but also within the threshold of runs k - 1 and k + 1. Once
+// 08:30 of T0 is merged into 08:30 of T1, that transport carries T0: 08:31 of
+// T0 must not be merged into it as well (it would be two runs of T0 on one
+// transport), but into 08:31 of T1.
+TEST(loader, merge_frequency_runs_across_feeds) {
+  auto const tt = loader::load(
+      std::vector<loader::dir_source>{{gondola_feed(0U), {}},
+                                      {gondola_feed(1U), {}}},
+      {test::kDay, test::kDay + date::days{1}},
+      {.merge_dupes_intra_src_ = true, .merge_dupes_inter_src_ = true});
+
+  // Both feeds collapse into one set of ten runs.
+  EXPECT_EQ(10U, tt.transport_traffic_days_.size());
+
+  // Each run of both trips is found at its own time.
+  for (auto const i : {0U, 1U}) {
+    for (auto const hhmm : kGondolaRuns) {
+      EXPECT_TRUE(resolves_run(tt, i, hhmm)) << "T" << i << " " << hhmm;
+    }
+  }
 }

@@ -175,10 +175,12 @@ auto get_virts(timetable const& tt,
   return std::array{static_virts, rt_virts} | std::views::join;
 }
 
-std::vector<location_idx_t> get_rule_partner_bases(timetable const& tt,
-                                                   changed_event const& x) {
+std::vector<location_idx_t> const& get_rule_partner_bases(
+    timetable const& tt,
+    changed_event const& x,
+    std::vector<location_idx_t>& locations) {
   auto const& tr = tt.transfer_rules_;
-  auto locations = std::vector<location_idx_t>{x.base_};
+  locations = {x.base_};
   for (auto const l : {x.base_, tt.locations_.parents_[x.base_]}) {
     if (l == location_idx_t::invalid()) {
       continue;
@@ -452,11 +454,13 @@ bool can_join(timetable const& tt,
               rt_timetable const& rtt,
               duration_cache_t& durations,
               rt_fps_t const& rt_fps,
+              std::vector<location_idx_t>& partner_bases_mem,
               std::span<changed_event const> stop_events,
               std::span<rule_transfer const> transfers,
               location_idx_t const l) {
   for (auto const& x : stop_events) {
-    for (auto const other_base : get_rule_partner_bases(tt, x)) {
+    for (auto const other_base :
+         get_rule_partner_bases(tt, x, partner_bases_mem)) {
       auto const expected =
           get_expected(tt, rtt, durations, rt_fps, x, {}, other_base);
       auto const fits = [&](location_idx_t const other) {
@@ -484,6 +488,7 @@ std::pair<location_idx_t, std::vector<run_event>> add_location(
     duration_cache_t& durations,
     rt_fps_t& rt_fps,
     rt_fps_t& rt_fps_in,
+    std::vector<location_idx_t>& partner_bases_mem,
     location_idx_t const base,
     std::span<changed_event const> stop_events,
     std::span<rule_transfer const> transfers) {
@@ -511,7 +516,8 @@ std::pair<location_idx_t, std::vector<run_event>> add_location(
       if (x.ev_ != ev) {
         continue;
       }
-      for (auto const other_base : get_rule_partner_bases(tt, x)) {
+      for (auto const other_base :
+           get_rule_partner_bases(tt, x, partner_bases_mem)) {
         auto const expected =
             get_expected(tt, rtt, durations, rt_fps, x, {}, other_base);
         fps[other_base] = expected;
@@ -624,6 +630,7 @@ void resolve_conflicts(timetable const& tt, rt_timetable& rtt) {
   auto placements = hash_map<rt_stop, std::uint32_t>{};
   auto stop_events = std::vector<changed_event>{};
   auto transfers = std::vector<rule_transfer>{};
+  auto partner_bases_mem = std::vector<location_idx_t>{};
 
   // Solve conflicts until they're all gone.
   while (!queue.empty()) {
@@ -653,7 +660,8 @@ void resolve_conflicts(timetable const& tt, rt_timetable& rtt) {
     transfers.clear();
     for (auto const& x : stop_events) {
       auto max_expected = tr.max_rule_duration_[base];
-      for (auto const other_base : get_rule_partner_bases(tt, x)) {
+      for (auto const other_base :
+           get_rule_partner_bases(tt, x, partner_bases_mem)) {
         max_expected = std::max(
             max_expected, get_shortest_transfer(tt, rtt, durations, rt_fps,
                                                 x.ev_, x.base_, other_base));
@@ -665,7 +673,8 @@ void resolve_conflicts(timetable const& tt, rt_timetable& rtt) {
 
     // Check if stop events can stay where they are.
     // otherwise: handle conflict
-    if (can_join(tt, rtt, durations, rt_fps, stop_events, transfers, l)) {
+    if (can_join(tt, rtt, durations, rt_fps, partner_bases_mem, stop_events,
+                 transfers, l)) {
       continue;
     }
 
@@ -676,8 +685,8 @@ void resolve_conflicts(timetable const& tt, rt_timetable& rtt) {
     }
 
     auto const join = [&](location_idx_t const c) {
-      if (c == l ||
-          !can_join(tt, rtt, durations, rt_fps, stop_events, transfers, c)) {
+      if (c == l || !can_join(tt, rtt, durations, rt_fps, partner_bases_mem,
+                              stop_events, transfers, c)) {
         return false;
       }
       rtt.update_stop_location(rt_t, i, c);
@@ -696,8 +705,9 @@ void resolve_conflicts(timetable const& tt, rt_timetable& rtt) {
     }
 
     // Couldn't join any existing location (base / virt) -> create a new virt.
-    auto const [v, conflicting] = add_location(
-        tt, rtt, durations, rt_fps, rt_fps_in, base, stop_events, transfers);
+    auto const [v, conflicting] =
+        add_location(tt, rtt, durations, rt_fps, rt_fps_in, partner_bases_mem,
+                     base, stop_events, transfers);
     rtt.update_stop_location(rt_t, i, v);
     ++n_moves;
 
@@ -757,6 +767,7 @@ std::uint64_t validate_transfer_times(timetable const& tt,
   auto const rt_fps = rt_fps_t{};
   auto n_violations = std::uint64_t{0U};
   auto candidates = std::vector<location_idx_t>{};
+  auto partner_bases_mem = std::vector<location_idx_t>{};
   auto const is_rule_location = [&](location_idx_t const l) {
     return rtt.is_rt_location(l) ||
            tt.transfer_rules_.is_rule_location_.test(l);
@@ -781,7 +792,8 @@ std::uint64_t validate_transfer_times(timetable const& tt,
             candidates.push_back(b);
             utl::concat(candidates, get_virts(tt, rtt, b));
           };
-          for (auto const b : get_rule_partner_bases(tt, x)) {
+          for (auto const b :
+               get_rule_partner_bases(tt, x, partner_bases_mem)) {
             add(b);
           }
           for (auto const from : {x.base_, l}) {

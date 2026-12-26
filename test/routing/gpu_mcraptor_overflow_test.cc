@@ -31,7 +31,9 @@ namespace {
 // min (N - g non_transit units) to its own access stop A<g>, whose trip Q<g>
 // drops it at S<b> 5 min before R's trip g departs there. Each label catches a
 // different trip of R, so all N = sum(per_stop) journeys to D stay
-// pareto-optimal and R's route bag holds N entries.
+// pareto-optimal and R's route bag holds N entries. R's trips run from 01:10
+// every 10 min, all before midnight (N <= 127, the most non_transit units):
+// one route R with N trips.
 loader::mem_dir make_files(std::vector<unsigned> const& per_stop) {
   auto const n = std::accumulate(begin(per_stop), end(per_stop), 0U);
   auto const n_board = static_cast<unsigned>(per_stop.size());
@@ -40,7 +42,7 @@ loader::mem_dir make_files(std::vector<unsigned> const& per_stop) {
   };
   // R's trip g at S<b>
   auto const dep = [](unsigned const g, unsigned const b) {
-    return 9U * 60U + 10U + 10U * g + 2U * b;
+    return 1U * 60U + 10U + 10U * g + 2U * b;
   };
 
   auto stops = std::string{};
@@ -109,6 +111,9 @@ struct fixture {
                          {2024_y / June / 16, 2024_y / June / 19})} {}
 
   // from the first m access stops: m pareto journeys
+  // The search starts 5 * (N + 1) min before 01:00 (on June 16 from N = 12):
+  // label g reaches A<g> at 00:55 - 5 * g, before Q<g> departs (01:00 + 10 * g
+  // at the earliest).
   routing::query query(unsigned const m) const {
     auto starts = std::vector<routing::offset>{};
     for (auto g = 0U; g != m; ++g) {
@@ -117,7 +122,8 @@ struct fixture {
           duration_t{5U * (n_ - g)}, 0U);
     }
     return {
-        .start_time_ = unixtime_t{sys_days{2024_y / June / 17} + 3h},
+        .start_time_ = unixtime_t{sys_days{2024_y / June / 17} + 1h -
+                                  duration_t{5U * (n_ + 1U)}},
         .start_match_mode_ = routing::location_match_mode::kIntermodal,
         .dest_match_mode_ = routing::location_match_mode::kIntermodal,
         .start_ = starts,
@@ -205,11 +211,11 @@ TEST(gpu_mcraptor, capacity_overflows_throw) {
             "arena=true",
             1U,
             "3 breadcrumbs per journey (2 rides + egress), arena of 8"},
-           {{65U},
+           {{97U},
             {},
             "route_bag=true",
             4U,
-            "65 boardings at S, the pairwise scan holds 64 per stop"}}) {
+            "97 boardings at S, the pairwise scan holds 96 per stop"}}) {
     auto const f = fixture{c.per_stop_};
     ASSERT_EQ(f.n_, run_cpu(f.tt_, f.query(f.n_)).size()) << c.what_;
 
