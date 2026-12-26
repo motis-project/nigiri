@@ -56,7 +56,6 @@ struct fares {
   };
 
   struct fare_leg_rule {
-
     std::int32_t rule_priority_{0};
     network_idx_t network_;
     area_idx_t from_area_;
@@ -182,7 +181,7 @@ struct fare_leg {
 };
 
 struct fare_transfer {
-  std::optional<fares::fare_transfer_rule> rule_;
+  std::optional<fares::fare_transfer_rule> rule_;  // !rule=single, no transfer
   vector_map<fare_leg_idx_t, fare_leg> legs_;
 };
 
@@ -193,21 +192,26 @@ struct fare_profile {
   fare_media_idx_t media_{fare_media_idx_t::invalid()};
 };
 
-struct fare_option {
-  struct ticket {
-    fare_transfer_idx_t transfer_{fare_transfer_idx_t::invalid()};
-    fare_leg_idx_t leg_;
-    std::optional<fare_leg_rule_idx_t> rule_;
-    fare_product_row_idx_t product_{fare_product_row_idx_t::invalid()};
-  };
+struct fare_ticket {
+  fare_ticket with_leg_rule(fare_leg_rule_idx_t) const;
+  fares::fare_product const& get_product(fares const&) const;
 
+  fare_leg_idx_t leg_;
+  fare_transfer_idx_t transfer_{fare_transfer_idx_t::invalid()};
+  fare_leg_rule_idx_t leg_rule_{fare_leg_rule_idx_t::invalid()};
+  fare_product_idx_t product_{fare_product_idx_t::invalid()};
+  fare_product_row_idx_t row_{fare_product_row_idx_t::invalid()};
+};
+
+struct fare_option {
   struct traveler {
     fare_profile profile_;
     std::optional<cost_t> total_;
-    std::vector<ticket> tickets_;
+    std::vector<fare_ticket> tickets_;
   };
 
-  fares::fare_product const& get_product(timetable const&, ticket const&) const;
+  fares::fare_product const& get_product(timetable const&,
+                                         fare_ticket const&) const;
 
   std::vector<traveler> travelers_;
   vector_map<fare_transfer_idx_t, fare_transfer> transfers_;

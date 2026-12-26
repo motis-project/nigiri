@@ -1308,6 +1308,48 @@ TEST(fares, no_default_rider_category_no_reduced_prices) {
                   unixtime_t{sys_days{2022_y / March / 30} + 10h}));
 }
 
+// T1 (line1, network N1) is sold in EUR (2.00), T2 (line2, network N2) in CHF
+// (3.00). Without transfer rules, each leg is paid on its own.
+constexpr auto const kTwoCurrencyFares = R"(
+# networks.txt
+network_id,network_name
+N1,N1
+N2,N2
+
+# route_networks.txt
+network_id,route_id
+N1,line1
+N2,line2
+
+# fare_media.txt
+fare_media_id,fare_media_name,fare_media_type
+ticket,Ticket,1
+
+# fare_products.txt
+fare_product_id,fare_product_name,fare_media_id,amount,currency
+eur,Euro Ticket,ticket,2.00,EUR
+chf,Franc Ticket,ticket,3.00,CHF
+
+# fare_leg_rules.txt
+leg_group_id,network_id,fare_product_id
+lg_eur,N1,eur
+lg_chf,N2,chf
+)";
+
+TEST(fares, different_currencies_no_total) {
+  // The default traveler and the ticket profile both buy one ticket per leg
+  // (separate legs), but 2.00 EUR + 3.00 CHF has no sum: no total for either.
+  auto const ticket =
+      fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
+  EXPECT_EQ(
+      (option_shapes_t{
+          {{{fare_profile{}, std::nullopt, {{"Euro Ticket"}, {"Franc Ticket"}}},
+            {ticket, std::nullopt, {{"Euro Ticket"}, {"Franc Ticket"}}}},
+           {{false, 1U}, {false, 1U}}}}),
+      fare_shapes(kTwoCurrencyFares, "C",
+                  unixtime_t{sys_days{2022_y / March / 30} + 10h}));
+}
+
 // T1, T2, T3 (network N) each cost 1.50 (single). One transfer rule N -> N
 // with fare_transfer_type=2 (AB): transfer product 2.00, unlimited transfers,
 // no duration limit.
@@ -1434,16 +1476,16 @@ TEST(fares, tickets_reference_bought_products) {
   using ticket_t = std::tuple<std::uint32_t, std::uint32_t,
                               std::optional<std::uint32_t>, std::uint32_t>;
   auto const tickets = [](fare_option::traveler const& t) {
-    return utl::to_vec(t.tickets_, [](fare_option::ticket const& x) {
+    return utl::to_vec(t.tickets_, [](fare_ticket const& x) {
       return ticket_t{to_idx(x.transfer_), to_idx(x.leg_),
-                      x.rule_.transform([](fare_leg_rule_idx_t const r) {
-                        return to_idx(r);
-                      }),
-                      to_idx(x.product_)};
+                      x.leg_rule_ == fare_leg_rule_idx_t::invalid()
+                          ? std::nullopt
+                          : std::optional{to_idx(x.leg_rule_)},
+                      to_idx(x.row_)};
     });
   };
   auto const names = [&](fare_option::traveler const& t) {
-    return utl::to_vec(t.tickets_, [&](fare_option::ticket const& x) {
+    return utl::to_vec(t.tickets_, [&](fare_ticket const& x) {
       return std::string{tt.strings_.get(o.get_product(tt, x).name_)};
     });
   };
