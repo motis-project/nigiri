@@ -422,25 +422,18 @@ void for_each_cheapest_product(fares const& f,
   auto const& legs = t.transfer_.legs_;
   for (auto const l : legs) {
     auto const i = to_idx(l - legs.from_);
-    auto const leg = cheapest(f, pr, media, leg_products(t.leg_rules_[i]));
 
     // Buy the transfer product for each transfer.
     if (i != 0U) {
       auto const product = t.transfer_.rules_[i - 1U].fare_product_;
       if (product != fare_product_idx_t::invalid()) {
-        auto transfer = cheapest(f, pr, media, sv::single(product));
-        if (transfer.has_value()) {
-          transfer->price_.amount_ =
-              std::max(transfer->price_.amount_,
-                       leg.has_value() ? -leg->price_.amount_ : cost_t{0});
-        }
-        fn(transfer);
+        fn(cheapest(f, pr, media, sv::single(product)));
       }
     }
 
     // Buy leg products according to the transfer rule.
     if (!covered_by_transfer(t.transfer_, l)) {
-      fn(leg);
+      fn(cheapest(f, pr, media, leg_products(t.leg_rules_[i])));
     }
   }
 }
@@ -463,7 +456,8 @@ std::optional<cost_t> price_of(fares const& f,
   for_each_cheapest_product(f, pr, media, t, add);
   return !t.transfer_.rules_.empty() && missing
              ? std::nullopt
-             : std::optional{missing ? sum + kUnpriced : sum};
+             : std::optional{missing ? sum + kUnpriced
+                                     : std::max(sum, cost_t{0})};
 }
 
 std::optional<std::pair<cost_t, fare_media_idx_t>> cheapest_media(
@@ -604,10 +598,11 @@ fare_profile price_profile(fares const& f,
                            cover_t const& cover) {
   auto p = pr;
   auto total = cost_t{0};
+  auto transfer_total = cost_t{0};
   auto currencies = std::vector<string_idx_t>{};
   auto const add = [&](std::optional<fares::fare_product> const& x) {
     if (x.has_value()) {
-      total += x->price_.amount_;
+      transfer_total += x->price_.amount_;
       currencies.push_back(x->price_.currency_);
       if (x->media_ != fare_media_idx_t::invalid() &&
           !contains(p.used_media_, x->media_)) {
@@ -619,7 +614,9 @@ fare_profile price_profile(fares const& f,
     auto const media = cheapest_media(f, pr, *t)
                            .transform([](auto const& x) { return x.second; })
                            .value_or(fare_media_idx_t::invalid());
+    transfer_total = cost_t{0};
     for_each_cheapest_product(f, pr, media, *t, add);
+    total += std::max(transfer_total, cost_t{0});
     if (t->transfer_.rules_.empty() &&
         !cheapest(f, pr, media, leg_products(t->leg_rules_.front()))
              .has_value()) {

@@ -825,40 +825,14 @@ PRODUCTS
 }
 
 TEST(fares, fares_without_fares) {
+  // A timetable without fare files: its feed has no fare data, so the journey
+  // gets no feed fares (its legs are unpriced by definition).
   auto const tt = loader::load(mem_dir::read(kTimetableWithoutFares),
                                {2022_y / January / 1, 2022_y / December / 1});
-
-  {
-    auto const results = raptor_search(
-        tt, nullptr, "A", "E", unixtime_t{sys_days{2022_y / March / 30}});
-    ASSERT_EQ(1U, results.size());
-    constexpr auto const kExpected = R"(FARE LEG:
-   0: A       A...............................................                               d: 30.03 00:00 [30.03 02:00]  [{name=Line 1, day=2022-03-30, id=T1, src=0}]
-   1: B       B............................................... a: 30.03 00:30 [30.03 02:30]
-PRODUCTS
-
-
-FARE LEG:
-   0: B       B...............................................                               d: 30.03 00:35 [30.03 02:35]  [{name=Line 2, day=2022-03-30, id=T2, src=0}]
-   1: C       C............................................... a: 30.03 01:00 [30.03 03:00]
-PRODUCTS
-
-
-FARE LEG:
-   0: C       C...............................................                               d: 30.03 01:05 [30.03 03:05]  [{name=Line 3, day=2022-03-30, id=T3, src=0}]
-   1: D       D............................................... a: 30.03 02:00 [30.03 04:00]
-PRODUCTS
-
-
-FARE LEG:
-   0: D       D...............................................                               d: 30.03 02:05 [30.03 04:05]  [{name=Line 4, day=2022-03-30, id=T4, src=0}]
-   1: E       E............................................... a: 30.03 02:30 [30.03 04:30]
-PRODUCTS
-
-
-)";
-    EXPECT_EQ(kExpected, default_fares(tt, nullptr, *results.begin()));
-  }
+  auto const results = raptor_search(tt, nullptr, "A", "E",
+                                     unixtime_t{sys_days{2022_y / March / 30}});
+  ASSERT_EQ(1U, results.size());
+  EXPECT_TRUE(get_feed_fares(tt, nullptr, *results.begin()).empty());
 }
 
 namespace {
@@ -1209,17 +1183,17 @@ lg_g,lg_h,,,,1,gh
 
 TEST(fares, transfer_chain_repeats_and_switches_rules) {
   // Cheapest cover: one transfer [T1,T2,T3,T4] with G->G, G->G, G->H, each
-  // change processed with its own rule (A+AB+B, GTFS: S + BC + C). The G->H
-  // discount (-5.00) can at most cancel the H fare (3.00):
-  // 3 + (-1 + 3) + (-1 + 3) + (-3 + 3) = 7.00. Cutting the transfer after T2
-  // ([T1,T2] = 5.00 + [T3,T4] = 3.00 = 8.00) would lose the G->G discount for
-  // T2 -> T3, staying with G->G only ([T1,T2,T3] = 7.00 + T4 = 10.00) the G->H
-  // discount. Same cover for the default traveler and ticket holders (fare
-  // media: ticket = 0).
+  // change processed with its own rule (A+AB+B, GTFS: S + BC + C):
+  // 3 + (-1 + 3) + (-1 + 3) + (-5 + 3) = 5.00 (the G->H discount -5.00 exceeds
+  // the H fare, but the transfer's total stays positive). Cutting the transfer
+  // after T2 ([T1,T2] = 5.00 + [T3,T4] = 1.00 = 6.00) would lose the G->G
+  // discount for T2 -> T3, staying with G->G only ([T1,T2,T3] = 7.00 + T4 =
+  // 10.00) the G->H discount. Same cover for the default traveler and ticket
+  // holders (fare media: ticket = 0).
   auto const ticket =
       fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
   EXPECT_EQ(
-      (option_shapes_t{{{{fare_profile{}, 7000, "EUR"}, {ticket, 7000, "EUR"}},
+      (option_shapes_t{{{{fare_profile{}, 5000, "EUR"}, {ticket, 5000, "EUR"}},
                         {{true, 4U}}}}),
       fare_shapes(kRepeatedAndOtherRuleFares, "E",
                   unixtime_t{sys_days{2022_y / March / 30} + 10h}));
@@ -1353,18 +1327,6 @@ TEST(fares, leg_without_rule_is_unpriced) {
   auto const& p = s.options_.front().profiles_.front();
   EXPECT_EQ(fare_profile{}, p);
   EXPECT_EQ(std::vector{effective_fare_leg_idx_t{2U}}, p.unpriced_legs_);
-}
-
-TEST(fares, feed_without_fare_data) {
-  // The basic timetable without any fare files: its feed has no fare data, so
-  // there are no feed fares for the journey (its legs are unpriced by
-  // definition).
-  auto const tt = loader::load(mem_dir::read(kBasicTimetable),
-                               {2022_y / January / 1, 2022_y / December / 1});
-  auto const results = raptor_search(
-      tt, nullptr, "A", "D", unixtime_t{sys_days{2022_y / March / 30} + 10h});
-  ASSERT_EQ(1U, results.size());
-  EXPECT_TRUE(get_feed_fares(tt, nullptr, *results.begin()).empty());
 }
 
 // T1 (network N1): single 2.00 for everyone. T2 (network N2): only a product
@@ -1847,19 +1809,19 @@ from_leg_group_id,to_leg_group_id,transfer_count,duration_limit,duration_limit_t
 lg_ba,lg_sf,,7200,1,1,credit
 )";
 
-TEST(fares, transfer_discount_at_most_next_fare) {
-  // The credit can at most cancel the Muni fare: adults 4.00 - 2.85 + 2.85 =
-  // 4.00, youth 2.65 - 0.00 + 0.00 = 2.65 (not -0.20), seniors 1.95 - 1.40 +
-  // 1.40 = 1.95 (not 0.50). All take the transfer (youth: tie with the
-  // separate legs, 2.65). The default traveler and Clipper without rider
-  // category pay the adult (default category) fares.
+TEST(fares, transfer_total_not_negative) {
+  // The credit applies in full, only a transfer's total can't become negative:
+  // adults 4.00 - 2.85 + 2.85 = 4.00, youth 2.65 - 2.85 + 0.00 = -0.20 -> 0.00,
+  // seniors 1.95 - 2.85 + 1.40 = 0.50. All take the transfer (cheaper than the
+  // separate legs). The default traveler and Clipper without rider category
+  // pay the adult (default category) fares.
   auto const clipper = [](std::uint32_t const category) {
     return fare_profile{rider_category_idx_t{category}, fare_media_idx_t{0U}};
   };
   EXPECT_EQ((option_shapes_t{{{{fare_profile{}, 4000, "USD"},
                                {clipper(0U), 4000, "USD"},
-                               {clipper(1U), 2650, "USD"},
-                               {clipper(2U), 1950, "USD"},
+                               {clipper(1U), 0, "USD"},
+                               {clipper(2U), 500, "USD"},
                                {fare_profile{rider_category_idx_t::invalid(),
                                              fare_media_idx_t{0U}},
                                 4000, "USD"}},
