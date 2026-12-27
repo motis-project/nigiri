@@ -563,6 +563,13 @@ void parse_fare_transfer_rules(
           return;
         }
 
+        if (*from_leg_group != leg_group_idx_t::invalid()) {
+          f.concrete_from_leg_groups_.emplace(*from_leg_group);
+        }
+        if (*to_leg_group != leg_group_idx_t::invalid()) {
+          f.concrete_to_leg_groups_.emplace(*to_leg_group);
+        }
+
         f.fare_transfer_rules_.push_back(fares::fare_transfer_rule{
             .from_leg_group_ = *from_leg_group,
             .to_leg_group_ = *to_leg_group,

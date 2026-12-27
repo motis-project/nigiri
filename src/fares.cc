@@ -237,17 +237,11 @@ std::vector<fares::fare_leg_rule> match_leg_rule(
   auto matching_rules = std::vector<fares::fare_leg_rule>{};
   for_each_area(from.get_location_idx(), [&](area_idx_t const from_area) {
     for_each_area(to.get_location_idx(), [&](area_idx_t const to_area) {
-      auto const x = fares::fare_leg_rule{.network_ = network,
-                                          .from_area_ = from_area,
-                                          .to_area_ = to_area,
-                                          .from_timeframe_group_ = from_tf,
-                                          .to_timeframe_group_ = to_tf};
-
-      auto const nets = opts(x.network_, f.concrete_networks_);
-      auto const froms = opts(x.from_area_, f.concrete_from_areas_);
-      auto const tos = opts(x.to_area_, f.concrete_to_areas_);
-      auto const from_tfs = opts(x.from_timeframe_group_, no_concrete);
-      auto const to_tfs = opts(x.to_timeframe_group_, no_concrete);
+      auto const nets = opts(network, f.concrete_networks_);
+      auto const froms = opts(from_area, f.concrete_from_areas_);
+      auto const tos = opts(to_area, f.concrete_to_areas_);
+      auto const from_tfs = opts(from_tf, no_concrete);
+      auto const to_tfs = opts(to_tf, no_concrete);
 
       for (auto const nw : nets) {
         for (auto const fa : froms) {
@@ -277,23 +271,18 @@ std::vector<fares::fare_leg_rule> match_leg_rule(
     });
   });
   utl::erase_duplicates(matching_rules);
-  utl::sort(matching_rules, [&](fares::fare_leg_rule const& a,
-                                fares::fare_leg_rule const& b) {
-    auto const ap = f.fare_products_[a.fare_product_].front();
-    auto const bp = f.fare_products_[b.fare_product_].front();
-    auto const a_rider_not_default =
-        ap.rider_category_ == rider_category_idx_t::invalid() ||
-        !f.rider_categories_[ap.rider_category_].is_default_fare_category_;
-    auto const b_rider_not_default =
-        bp.rider_category_ == rider_category_idx_t::invalid() ||
-        !f.rider_categories_[bp.rider_category_].is_default_fare_category_;
-    return std::tuple{-a.rule_priority_, a_rider_not_default,
-                      ap.rider_category_, ap.price_.amount_,
-                      tt.strings_.get(ap.name_)} <
-           std::tuple{-b.rule_priority_, b_rider_not_default,
-                      bp.rider_category_, bp.price_.amount_,
-                      tt.strings_.get(bp.name_)};
-  });
+  auto const sort_key = [&](fares::fare_leg_rule const& r) {
+    auto const p = f.fare_products_[r.fare_product_].front();
+    auto const rider_not_default =
+        p.rider_category_ == rider_category_idx_t::invalid() ||
+        !f.rider_categories_[p.rider_category_].is_default_fare_category_;
+    return std::tuple{-r.rule_priority_, rider_not_default, p.rider_category_,
+                      p.price_.amount_, tt.strings_.get(p.name_)};
+  };
+  utl::sort(matching_rules,
+            [&](fares::fare_leg_rule const& a, fares::fare_leg_rule const& b) {
+              return sort_key(a) < sort_key(b);
+            });
 
   if (!matching_rules.empty()) {
     auto const highest_prio = matching_rules.front().rule_priority_;
@@ -308,12 +297,12 @@ std::vector<fares::fare_leg_rule> match_leg_rule(
 std::vector<fares::fare_leg_rule> get_matching_rules(
     std::span<fares::fare_leg_rule const> rules,
     leg_group_idx_t const leg_group,
-    std::vector<leg_group_idx_t> const& concrete) {
+    hash_set<leg_group_idx_t> const& concrete) {
   auto matching = rules | sv::filter([&](fares::fare_leg_rule const& x) {
                     return leg_group == leg_group_idx_t::invalid()
                                // unset=wildcard leg group matches if no other
                                // transfer rule names it
-                               ? !sr::binary_search(concrete, x.leg_group_idx_)
+                               ? !concrete.contains(x.leg_group_idx_)
                                // otherwise: exact match
                                : leg_group == x.leg_group_idx_;
                   });
@@ -323,13 +312,12 @@ std::vector<fares::fare_leg_rule> get_matching_rules(
 using transfer_match_t = std::pair<std::vector<fares::fare_leg_rule>,
                                    std::vector<fares::fare_leg_rule>>;
 std::optional<transfer_match_t> match_transfer_rule(
+    fares const& f,
     fares::fare_transfer_rule const& r,
     effective_fare_leg_t const& from,
     std::span<fares::fare_leg_rule const> a_rules,
     effective_fare_leg_t const& b,
-    std::span<fares::fare_leg_rule const> b_rules,
-    std::vector<leg_group_idx_t> const& concrete_from,
-    std::vector<leg_group_idx_t> const& concrete_to) {
+    std::span<fares::fare_leg_rule const> b_rules) {
   using duration_limit_type = fares::fare_transfer_rule::duration_limit_type;
 
   auto const curr_dep =
@@ -348,8 +336,8 @@ std::optional<transfer_match_t> match_transfer_rule(
     return std::nullopt;
   }
 
-  auto from_rules =
-      get_matching_rules(a_rules, r.from_leg_group_, concrete_from);
+  auto from_rules = get_matching_rules(a_rules, r.from_leg_group_,
+                                       f.concrete_from_leg_groups_);
   if (r.filter_fare_product_ != fare_product_idx_t::invalid()) {
     utl::erase_if(from_rules, [&](fares::fare_leg_rule const& x) {
       return x.fare_product_ != r.filter_fare_product_;
@@ -359,7 +347,8 @@ std::optional<transfer_match_t> match_transfer_rule(
     return std::nullopt;
   }
 
-  auto to_rules = get_matching_rules(b_rules, r.to_leg_group_, concrete_to);
+  auto to_rules =
+      get_matching_rules(b_rules, r.to_leg_group_, f.concrete_to_leg_groups_);
   if (to_rules.empty()) {
     return std::nullopt;
   }
@@ -510,19 +499,6 @@ using cover_t = std::vector<fare_candidate const*>;
 fare_candidates_t collect_candidates(fares const& f,
                                      feed_fares const& s,
                                      leg_rules_t const& leg_rules) {
-  auto const concrete = [&](auto const leg_group) {
-    auto groups = utl::to_vec(
-        f.fare_transfer_rules_  //
-        | sv::transform(leg_group)  //
-        | sv::filter([](auto x) { return x != leg_group_idx_t::invalid(); }));
-    utl::erase_duplicates(groups);
-    return groups;
-  };
-
-  auto const concrete_from =
-      concrete(&fares::fare_transfer_rule::from_leg_group_);
-  auto const concrete_to = concrete(&fares::fare_transfer_rule::to_leg_group_);
-
   auto cands = fare_candidates_t{};
   for (auto i = effective_fare_leg_idx_t{0U}; i != s.legs_.size(); ++i) {
     // kStandaloneLeg candiate
@@ -544,9 +520,8 @@ fare_candidates_t collect_candidates(fares const& f,
         if (r.transfer_count_ != -1 && same_rule >= r.transfer_count_) {
           continue;
         }
-        auto m = match_transfer_rule(r, s.legs_[i], t.leg_rules_.back(),
-                                     s.legs_[next], leg_rules[next],
-                                     concrete_from, concrete_to);
+        auto m = match_transfer_rule(f, r, s.legs_[i], t.leg_rules_.back(),
+                                     s.legs_[next], leg_rules[next]);
         if (!m.has_value()) {
           continue;
         }

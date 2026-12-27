@@ -172,6 +172,8 @@ struct fares {
   hash_set<network_idx_t> concrete_networks_;
   hash_set<area_idx_t> concrete_from_areas_;
   hash_set<area_idx_t> concrete_to_areas_;
+  hash_set<leg_group_idx_t> concrete_from_leg_groups_;
+  hash_set<leg_group_idx_t> concrete_to_leg_groups_;
 };
 
 // ================
