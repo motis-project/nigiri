@@ -1335,6 +1335,38 @@ TEST(fares, profile_used_media_and_unpriced_legs) {
   EXPECT_EQ("D", tt.locations_.ids_[t3.front().to_].view());
 }
 
+TEST(fares, leg_without_rule_is_unpriced) {
+  // Same Saturday journey A -> D as profile_used_media_and_unpriced_legs, but
+  // without the leg rule of the school network: T3 (line3) matches no leg rule
+  // at all. It can't be priced, so it is reported as unpriced (effective fare
+  // leg 2) instead of silently counting as free.
+  auto fares = std::string{kUnpricedLegFares};
+  auto const school_rule = std::string_view{"school_network,2,,,school,\n"};
+  fares.erase(fares.find(school_rule), school_rule.size());
+  auto const tt =
+      loader::load(mem_dir::read(fmt::format("{}{}", kBasicTimetable, fares)),
+                   {2022_y / January / 1, 2022_y / December / 1});
+  auto const results = raptor_search(
+      tt, nullptr, "A", "D", unixtime_t{sys_days{2022_y / April / 2} + 10h});
+  ASSERT_EQ(1U, results.size());
+  auto const s = single_feed_fares(tt, nullptr, *results.begin());
+  auto const& p = s.options_.front().profiles_.front();
+  EXPECT_EQ(fare_profile{}, p);
+  EXPECT_EQ(std::vector{effective_fare_leg_idx_t{2U}}, p.unpriced_legs_);
+}
+
+TEST(fares, feed_without_fare_data) {
+  // The basic timetable without any fare files: its feed has no fare data, so
+  // there are no feed fares for the journey (its legs are unpriced by
+  // definition).
+  auto const tt = loader::load(mem_dir::read(kBasicTimetable),
+                               {2022_y / January / 1, 2022_y / December / 1});
+  auto const results = raptor_search(
+      tt, nullptr, "A", "D", unixtime_t{sys_days{2022_y / March / 30} + 10h});
+  ASSERT_EQ(1U, results.size());
+  EXPECT_TRUE(get_feed_fares(tt, nullptr, *results.begin()).empty());
+}
+
 // T1 (network N1): single 2.00 for everyone. T2 (network N2): only a product
 // for the non-default rider category "reduced" (1.00). A+AB transfer N1 -> N2
 // with a transfer product for everyone (0.50). Rider categories: adult = 0

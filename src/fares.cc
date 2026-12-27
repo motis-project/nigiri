@@ -620,7 +620,7 @@ fare_profile price_profile(fares const& f,
                            .transform([](auto const& x) { return x.second; })
                            .value_or(fare_media_idx_t::invalid());
     for_each_cheapest_product(f, pr, media, *t, add);
-    if (t->transfer_.rules_.empty() && !t->leg_rules_.front().empty() &&
+    if (t->transfer_.rules_.empty() &&
         !cheapest(f, pr, media, leg_products(t->leg_rules_.front()))
              .has_value()) {
       p.unpriced_legs_.push_back(t->transfer_.legs_.from_);
@@ -659,8 +659,11 @@ std::vector<feed_fares> get_feed_fares(timetable const& tt,
   auto feeds = std::vector<feed_fares>{};
   for (auto const src_legs :
        j.legs_ | sv::filter(is_transit) | sv::chunk_by(same_src)) {
+    auto const& f = tt.fares_[src(src_legs.front())];
+    if (f.fare_leg_rule_groups_.empty()) {
+      continue;
+    }
     auto& s = feeds.emplace_back(src(src_legs.front()));
-    auto const& f = tt.fares_[s.src_];
     auto const can_join = [&](journey::leg const& a, journey::leg const& b) {
       return join(tt, rtt, f, a, b);
     };
