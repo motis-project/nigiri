@@ -245,8 +245,8 @@ transport_idx_t merge(timetable& tt,
     return a;
   }
 
-  // CASE (2): B is subset of A => B disappears
-  if (rest_b.none()) {
+  // CASE (2): B is subset of A => B disappears (unless B took over others)
+  if (rest_b.none() && !moved_trips.contains(b)) {
     copy_rules(tt, copied_rules, b, a);
     absorb(tt, ctx, moved_trips, b, a);
     return b;
@@ -355,7 +355,14 @@ bool merge_route_pair(timetable& tt,
         continue;
       }
 
-      auto const absorbed = merge(tt, ctx, copied_rules, moved_trips, a_t, b_t);
+      // Not transitive: a transport that took over another one keeps its times.
+      auto const a_kept = moved_trips.contains(a_t);
+      if (a_kept && moved_trips.contains(b_t)) {
+        continue;
+      }
+      auto const absorbed =
+          a_kept ? merge(tt, ctx, copied_rules, moved_trips, b_t, a_t)
+                 : merge(tt, ctx, copied_rules, moved_trips, a_t, b_t);
 
       ++stats.n_merges_;
       if (absorbed != transport_idx_t::invalid()) {
@@ -511,6 +518,16 @@ void merge_duplicates(timetable& tt,
   auto const seq_matches = [&](route_idx_t const a, route_idx_t const b) {
     auto const sa = tt.route_location_seq_[a];
     auto const sb = tt.route_location_seq_[b];
+
+    // All stops equivalent (e.g. a funicular): A->B would match B->A.
+    auto const first = tt.locations_.get_root_idx(stop{sa[0]}.location_idx());
+    if (utl::all_of(sa, [&](stop::value_type const s) {
+          auto const r = tt.locations_.get_root_idx(stop{s}.location_idx());
+          return r == first || std::binary_search(begin(neighbours[first]),
+                                                  end(neighbours[first]), r);
+        })) {
+      return false;
+    }
 
     for (auto i = 0U; i != sa.size(); ++i) {
       auto const ra = tt.locations_.get_root_idx(stop{sa[i]}.location_idx());

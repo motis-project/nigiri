@@ -1275,3 +1275,74 @@ TEST(loader, merge_frequency_runs_across_feeds) {
     }
   }
 }
+
+timetable load_merged(std::string const& feed) {
+  auto const dir = mem_dir::read(feed);
+  return loader::load(
+      std::vector<loader::dir_source>{{dir, {}}},
+      {test::kDay, test::kDay + date::days{1}},
+      {.merge_dupes_intra_src_ = true, .merge_dupes_inter_src_ = true});
+}
+
+// Departures of the transports that start at the stop.
+std::vector<unixtime_t> departures_at(timetable const& tt,
+                                      std::string_view const stop_id) {
+  auto const l = test::lidx(tt, stop_id);
+  auto deps = std::vector<unixtime_t>{};
+  for (auto r = route_idx_t{0U}; r != tt.n_routes(); ++r) {
+    if (stop{tt.route_location_seq_[r].front()}.location_idx() != l) {
+      continue;
+    }
+    for (auto const t : tt.route_transport_ranges_[r]) {
+      auto const& days = tt.bitfields_[tt.transport_traffic_days_[t]];
+      for (auto d = day_idx_t{0U}; d != day_idx_t{kMaxDays}; ++d) {
+        if (days.test(to_idx(d))) {
+          deps.push_back(tt.event_time({t, d}, 0U, event_type::kDep));
+        }
+      }
+    }
+  }
+  utl::sort(deps);
+  return deps;
+}
+
+// T0 ~ T1 ~ ... ~ T9 (one minute apart each) but not T0 ~ T9: every trip
+// keeps a run within the merge threshold of its own departure.
+TEST(loader, merge_is_not_transitive) {
+  auto trips = std::vector<test::trip_def>{};
+  auto ids = std::vector<std::string>{};
+  auto times = std::vector<std::pair<std::string, std::string>>{};
+  for (auto i = 0U; i != 10U; ++i) {
+    ids.push_back(fmt::format("T{}", i));
+    times.emplace_back(fmt::format("08:{:02}", i),
+                       fmt::format("08:{:02}", 10U + i));
+  }
+  for (auto i = 0U; i != 10U; ++i) {
+    trips.push_back(
+        {ids[i], "R", {{"A", times[i].first}, {"B", times[i].second}}});
+  }
+  auto const tt =
+      load_merged(test::feed({{"A", 50.0, 6.0}, {"B", 50.0, 6.5}}, trips, ""));
+  for (auto i = 0U; i != 10U; ++i) {
+    auto td = transit_realtime::TripDescriptor();
+    *td.mutable_trip_id() = ids[i];
+    auto const [r, t] =
+        rt::gtfsrt_resolve_run(test::kDay, tt, nullptr, source_idx_t{0}, td);
+    ASSERT_TRUE(r.valid()) << ids[i];
+    auto const dep = tt.event_time(r.t_, 0U, event_type::kDep);
+    EXPECT_LE(std::chrono::abs(dep - test::at(times[i].first)), duration_t{1})
+        << ids[i];
+  }
+}
+
+// A -> B and B -> A at the same times, the stops ~90m apart: both directions
+// stay.
+TEST(loader, merge_keeps_opposite_direction) {
+  auto const tt = load_merged(
+      test::feed({{"A", 47.497874, 19.039737}, {"B", 47.497649, 19.038591}},
+                 {{"UP", "R", {{"A", "08:10"}, {"B", "08:12"}}},
+                  {"DOWN", "R", {{"B", "08:10"}, {"A", "08:12"}}}},
+                 ""));
+  EXPECT_EQ(std::vector{test::at("08:10")}, departures_at(tt, "A"));
+  EXPECT_EQ(std::vector{test::at("08:10")}, departures_at(tt, "B"));
+}
