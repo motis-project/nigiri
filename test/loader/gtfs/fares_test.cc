@@ -407,7 +407,7 @@ T4,02:05:00,26:05:00,3600
 
 std::string to_string(timetable const& tt,
                       rt_timetable const* rtt,
-                      fare_system const& s,
+                      feed_fares const& s,
                       fare_option const& o) {
   auto ss = std::stringstream{};
   auto const& f = tt.fares_[s.src_];
@@ -472,12 +472,12 @@ std::string to_string(timetable const& tt,
 }
 
 // Fares of a journey within one feed.
-fare_system feed_fares(timetable const& tt,
-                       rt_timetable const* rtt,
-                       routing::journey const& j) {
-  auto systems = get_fare_systems(tt, rtt, j);
-  EXPECT_EQ(1U, systems.size());
-  return std::move(systems.at(0U));
+feed_fares single_feed_fares(timetable const& tt,
+                             rt_timetable const* rtt,
+                             routing::journey const& j) {
+  auto feeds = get_feed_fares(tt, rtt, j);
+  EXPECT_EQ(1U, feeds.size());
+  return std::move(feeds.at(0U));
 }
 
 // Default profile's fares of a journey within one feed (printed): the first
@@ -485,7 +485,7 @@ fare_system feed_fares(timetable const& tt,
 std::string default_fares(timetable const& tt,
                           rt_timetable const* rtt,
                           routing::journey const& j) {
-  auto const s = feed_fares(tt, rtt, j);
+  auto const s = single_feed_fares(tt, rtt, j);
   EXPECT_EQ(fare_profile{}, s.options_.front().profiles_.front());
   return to_string(tt, rtt, s, s.options_.front());
 }
@@ -984,7 +984,7 @@ Bus Card [priority=0]: 1.9 USD, fare_media_name=CharlieCard, fare_type=CARD, rid
   // holders share the card transfer (cash products are cheaper per leg, but
   // not in sum): buy the subway card product (2.90), the bus is included.
   // Cash travelers get the separate legs: subway cash + bus cash (4.10).
-  auto const s = feed_fares(tt, nullptr, *results.begin());
+  auto const s = single_feed_fares(tt, nullptr, *results.begin());
   auto const& options = s.options_;
   ASSERT_EQ(2U, options.size());
   auto const cash =
@@ -1061,7 +1061,8 @@ TEST(fares, cheapest_transfer_or_separate_legs) {
 
     // All traveler profiles (default, no ticket needed, paper ticket) share
     // the default traveler's cover: three free legs, total 0.
-    auto const options = feed_fares(tt, nullptr, *results.begin()).options_;
+    auto const options =
+        single_feed_fares(tt, nullptr, *results.begin()).options_;
     ASSERT_EQ(1U, options.size());
     EXPECT_EQ(3U, options[0].profiles_.size());
     EXPECT_EQ(3U, options[0].transfers_.size());
@@ -1101,7 +1102,8 @@ Gratuit [priority=1]: 0 EUR, fare_media_name=No ticket needed, fare_type=NONE, r
     // All traveler profiles (default, paper ticket) share the default
     // traveler's cover: 1h transfer product (1.80) for the first two legs,
     // cheapest product 1h (1.80, not 24h) for the third leg, total 3.60.
-    auto const options = feed_fares(tt, nullptr, *results.begin()).options_;
+    auto const options =
+        single_feed_fares(tt, nullptr, *results.begin()).options_;
     ASSERT_EQ(1U, options.size());
     EXPECT_EQ(2U, options[0].profiles_.size());
     EXPECT_EQ(2U, options[0].transfers_.size());
@@ -1161,7 +1163,7 @@ option_shapes_t fare_shapes(std::string_view const fares,
                    {2022_y / January / 1, 2022_y / December / 1});
   auto const results = raptor_search(tt, nullptr, "A", to, start);
   EXPECT_EQ(1U, results.size());
-  return utl::to_vec(feed_fares(tt, nullptr, *results.begin()).options_,
+  return utl::to_vec(single_feed_fares(tt, nullptr, *results.begin()).options_,
                      [&](fare_option const& o) {
                        return std::pair{profiles(tt, o),
                                         cover_shape(o.transfers_)};
@@ -1319,14 +1321,14 @@ TEST(fares, profile_used_media_and_unpriced_legs) {
   auto const results = raptor_search(
       tt, nullptr, "A", "D", unixtime_t{sys_days{2022_y / April / 2} + 10h});
   ASSERT_EQ(1U, results.size());
-  auto const s = feed_fares(tt, nullptr, *results.begin());
+  auto const s = single_feed_fares(tt, nullptr, *results.begin());
   ASSERT_FALSE(s.options_.empty());
   auto const& p = s.options_.front().profiles_.front();
   EXPECT_EQ(fare_profile{}, p);
   EXPECT_EQ(std::vector{fare_media_idx_t{1U}}, p.used_media_);
   EXPECT_EQ(std::vector{effective_fare_leg_idx_t{2U}}, p.unpriced_legs_);
 
-  // The unpriced leg is a key of the fare system's legs: T3 from C to D.
+  // The unpriced leg is a key of the feed fares' legs: T3 from C to D.
   auto const& t3 = s.legs_[p.unpriced_legs_.front()];
   ASSERT_EQ(1U, t3.size());
   EXPECT_EQ("C", tt.locations_.ids_[t3.front().from_].view());
@@ -1433,7 +1435,8 @@ TEST(fares, leg_rule_listed_once) {
   auto const results = raptor_search(
       tt, nullptr, "A", "B", unixtime_t{sys_days{2022_y / March / 30} + 10h});
   ASSERT_EQ(1U, results.size());
-  auto const o = feed_fares(tt, nullptr, *results.begin()).options_.front();
+  auto const o =
+      single_feed_fares(tt, nullptr, *results.begin()).options_.front();
   ASSERT_EQ(1U, o.transfers_.size());
   EXPECT_EQ(1U, o.leg_rules_.front().size());
 }
@@ -1640,7 +1643,8 @@ TEST(fares, cheapest_rule_and_row_per_profile) {
 
   // One option, one transfer covering both legs, which keeps all three leg
   // rules as alternatives (all in leg group lg).
-  auto const options = feed_fares(tt, nullptr, *results.begin()).options_;
+  auto const options =
+      single_feed_fares(tt, nullptr, *results.begin()).options_;
   ASSERT_EQ(1U, options.size());
   auto const& o = options.front();
   ASSERT_EQ(1U, o.transfers_.size());

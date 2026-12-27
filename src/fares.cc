@@ -499,7 +499,7 @@ using fare_candidates_t = vecvec<effective_fare_leg_idx_t, fare_candidate>;
 using cover_t = std::vector<fare_candidate const*>;
 
 fare_candidates_t collect_candidates(fares const& f,
-                                     fare_system const& s,
+                                     feed_fares const& s,
                                      leg_rules_t const& leg_rules) {
   auto const concrete = [&](auto const leg_group) {
     auto groups = utl::to_vec(
@@ -660,9 +660,9 @@ fare_option to_fare_option(cover_t const& cover) {
   return o;
 }
 
-std::vector<fare_system> get_fare_systems(timetable const& tt,
-                                          rt_timetable const* rtt,
-                                          journey const& j) {
+std::vector<feed_fares> get_feed_fares(timetable const& tt,
+                                       rt_timetable const* rtt,
+                                       journey const& j) {
   auto const src = [&](journey::leg const& l) {
     auto const fr =
         rt::frun{tt, rtt, std::get<journey::run_enter_exit>(l.uses_).r_};
@@ -672,10 +672,10 @@ std::vector<fare_system> get_fare_systems(timetable const& tt,
     return src(a) == src(b);
   };
 
-  auto systems = std::vector<fare_system>{};
+  auto feeds = std::vector<feed_fares>{};
   for (auto const src_legs :
        j.legs_ | sv::filter(is_transit) | sv::chunk_by(same_src)) {
-    auto& s = systems.emplace_back(src(src_legs.front()));
+    auto& s = feeds.emplace_back(src(src_legs.front()));
     auto const& f = tt.fares_[s.src_];
     auto const can_join = [&](journey::leg const& a, journey::leg const& b) {
       return join(tt, rtt, f, a, b);
@@ -701,7 +701,7 @@ std::vector<fare_system> get_fare_systems(timetable const& tt,
       s.options_[k].profiles_.push_back(price_profile(f, pr, cover));
     }
   }
-  return systems;
+  return feeds;
 }
 
 }  // namespace nigiri

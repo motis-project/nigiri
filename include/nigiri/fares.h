@@ -208,14 +208,14 @@ struct fare_option {
   leg_rules_t leg_rules_;
 };
 
-struct fare_system {
+struct feed_fares {
   source_idx_t src_;
   vector_map<effective_fare_leg_idx_t, effective_fare_leg_t> legs_;
   std::vector<fare_option> options_;
 };
 
-std::vector<fare_system> get_fare_systems(timetable const&,
-                                          rt_timetable const*,
-                                          routing::journey const&);
+std::vector<feed_fares> get_feed_fares(timetable const&,
+                                       rt_timetable const*,
+                                       routing::journey const&);
 
 }  // namespace nigiri
