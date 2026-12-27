@@ -1286,7 +1286,7 @@ timetable load_merged(std::string const& feed) {
 
 // Departures of the transports that start at the stop.
 std::vector<unixtime_t> departures_at(timetable const& tt,
-                                   std::string_view const stop_id) {
+                                      std::string_view const stop_id) {
   auto const l = test::lidx(tt, stop_id);
   auto deps = std::vector<unixtime_t>{};
   for (auto r = route_idx_t{0U}; r != tt.n_routes(); ++r) {
@@ -1321,13 +1321,13 @@ TEST(loader, merge_is_not_transitive) {
     trips.push_back(
         {ids[i], "R", {{"A", times[i].first}, {"B", times[i].second}}});
   }
-  auto const tt = load_merged(
-      test::feed({{"A", 50.0, 6.0}, {"B", 50.0, 6.5}}, trips, ""));
+  auto const tt =
+      load_merged(test::feed({{"A", 50.0, 6.0}, {"B", 50.0, 6.5}}, trips, ""));
   for (auto i = 0U; i != 10U; ++i) {
     auto td = transit_realtime::TripDescriptor();
     *td.mutable_trip_id() = ids[i];
-    auto const [r, t] = rt::gtfsrt_resolve_run(test::kDay, tt, nullptr,
-                                               source_idx_t{0}, td);
+    auto const [r, t] =
+        rt::gtfsrt_resolve_run(test::kDay, tt, nullptr, source_idx_t{0}, td);
     ASSERT_TRUE(r.valid()) << ids[i];
     auto const dep = tt.event_time(r.t_, 0U, event_type::kDep);
     EXPECT_LE(std::chrono::abs(dep - test::at(times[i].first)), duration_t{1})
@@ -1338,11 +1338,11 @@ TEST(loader, merge_is_not_transitive) {
 // A -> B and B -> A at the same times, the stops ~90m apart: both directions
 // stay.
 TEST(loader, merge_keeps_opposite_direction) {
-  auto const tt = load_merged(test::feed(
-      {{"A", 47.497874, 19.039737}, {"B", 47.497649, 19.038591}},
-      {{"UP", "R", {{"A", "08:10"}, {"B", "08:12"}}},
-       {"DOWN", "R", {{"B", "08:10"}, {"A", "08:12"}}}},
-      ""));
+  auto const tt = load_merged(
+      test::feed({{"A", 47.497874, 19.039737}, {"B", 47.497649, 19.038591}},
+                 {{"UP", "R", {{"A", "08:10"}, {"B", "08:12"}}},
+                  {"DOWN", "R", {{"B", "08:10"}, {"A", "08:12"}}}},
+                 ""));
   EXPECT_EQ(std::vector{test::at("08:10")}, departures_at(tt, "A"));
   EXPECT_EQ(std::vector{test::at("08:10")}, departures_at(tt, "B"));
 }
