@@ -414,35 +414,44 @@ struct fare_candidate {
   std::vector<std::vector<fares::fare_leg_rule>> leg_rules_;
 };
 
+bool covered_by_transfer(fare_transfer const& t,
+                         effective_fare_leg_idx_t const l) {
+  using ftt = fares::fare_transfer_rule::fare_transfer_type;
+  if (t.rules_.empty()) {
+    return false;
+  }
+  auto const i = to_idx(l - t.legs_.from_);
+  return i == 0U ? t.rules_.front().fare_transfer_type_ == ftt::kAB
+                 : t.rules_[i - 1U].fare_transfer_type_ != ftt::kAPlusABPlusB;
+}
+
 void for_each_cheapest_product(fares const& f,
                                fare_profile const& pr,
                                fare_media_idx_t const media,
                                fare_candidate const& t,
                                auto&& fn) {
-  using ftt = fares::fare_transfer_rule::fare_transfer_type;
-
-  // Buy leg products according to the transfer rule.
-  if (t.transfer_.rules_.empty() ||
-      t.transfer_.rules_.front().fare_transfer_type_ != ftt::kAB) {
-    fn(cheapest(f, pr, media, leg_products(t.leg_rules_.front())));
-  }
-
-  for (auto const [i, r] : utl::enumerate(t.transfer_.rules_)) {
-    auto const next =
-        cheapest(f, pr, media, leg_products(t.leg_rules_[i + 1U]));
+  auto const& legs = t.transfer_.legs_;
+  for (auto const l : legs) {
+    auto const i = to_idx(l - legs.from_);
+    auto const leg = cheapest(f, pr, media, leg_products(t.leg_rules_[i]));
 
     // Buy the transfer product for each transfer.
-    if (r.fare_product_ != fare_product_idx_t::invalid()) {
-      auto transfer = cheapest(f, pr, media, sv::single(r.fare_product_));
-      if (transfer.has_value()) {
-        transfer->price_.amount_ =
-            std::max(transfer->price_.amount_,
-                     next.has_value() ? -next->price_.amount_ : cost_t{0});
+    if (i != 0U) {
+      auto const product = t.transfer_.rules_[i - 1U].fare_product_;
+      if (product != fare_product_idx_t::invalid()) {
+        auto transfer = cheapest(f, pr, media, sv::single(product));
+        if (transfer.has_value()) {
+          transfer->price_.amount_ =
+              std::max(transfer->price_.amount_,
+                       leg.has_value() ? -leg->price_.amount_ : cost_t{0});
+        }
+        fn(transfer);
       }
-      fn(transfer);
     }
-    if (r.fare_transfer_type_ == ftt::kAPlusABPlusB) {
-      fn(next);
+
+    // Buy leg products according to the transfer rule.
+    if (!covered_by_transfer(t.transfer_, l)) {
+      fn(leg);
     }
   }
 }

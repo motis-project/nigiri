@@ -190,6 +190,8 @@ struct fare_transfer {
   interval<effective_fare_leg_idx_t> legs_;
 };
 
+bool covered_by_transfer(fare_transfer const&, effective_fare_leg_idx_t);
+
 struct fare_profile {
   bool operator==(fare_profile const& o) const {
     return rider_category_ == o.rider_category_ && media_ == o.media_;
