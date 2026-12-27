@@ -407,13 +407,17 @@ T4,02:05:00,26:05:00,3600
 
 std::string to_string(timetable const& tt,
                       rt_timetable const* rtt,
-                      std::vector<fare_transfer> const& fare_transfers) {
+                      fare_system const& s,
+                      fare_option const& o) {
   auto ss = std::stringstream{};
+  auto const& f = tt.fares_[s.src_];
+  auto const is_transit = [](routing::journey::leg const& l) {
+    return std::holds_alternative<routing::journey::run_enter_exit>(l.uses_);
+  };
 
-  for (auto const& transfer : fare_transfers) {
+  for (auto const& transfer : o.transfers_) {
     if (!transfer.rules_.empty()) {
       ss << "FARE TRANSFER START\n";
-      auto const f = tt.fares_[transfer.legs_.front().src_];
       auto const same = [](auto const& a, auto const& b) { return a == b; };
       for (auto const rules : transfer.rules_ | std::views::chunk_by(same)) {
         auto const& r = rules.front();
@@ -426,20 +430,19 @@ std::string to_string(timetable const& tt,
         ss << "RULE: " << r.fare_transfer_type_ << "\n";
       }
     }
-    for (auto const& l : transfer.legs_) {
+    for (auto const l : transfer.legs_) {
       ss << "FARE LEG:\n";
       auto first = true;
-      for (auto const& jl : l.joined_leg_) {
+      for (auto const& jl : s.legs_[l] | std::views::filter(is_transit)) {
         if (first) {
           first = false;
         } else {
           ss << "** JOINED WITH\n";
         }
-        jl->print(ss, tt, rtt);
+        jl.print(ss, tt, rtt);
       }
       ss << "PRODUCTS\n";
-      for (auto const& r : l.rule_) {
-        auto const& f = tt.fares_[l.src_];
+      for (auto const& r : o.leg_rules_[l]) {
         auto const products = f.fare_products_[r.fare_product_];
         for (auto const& p : products) {
           auto const id = f.fare_product_id_[r.fare_product_];
@@ -448,8 +451,8 @@ std::string to_string(timetable const& tt,
             ss << "id=" << tt.strings_.get(id) << ", name=";
           }
           ss << tt.strings_.get(p.name_) << " [priority=" << r.rule_priority_
-             << "]: " << static_cast<double>(p.amount_) / 1000.0 << " "
-             << tt.strings_.get(p.currency_code_)
+             << "]: " << static_cast<double>(p.price_.amount_) / 1000.0 << " "
+             << tt.strings_.get(p.price_.currency_)
              << ", fare_media_name=" << tt.strings_.get(m.name_)
              << ", fare_type=" << m.type_ << ", ride_category="
              << (p.rider_category_ == rider_category_idx_t::invalid()
@@ -468,27 +471,40 @@ std::string to_string(timetable const& tt,
   return ss.str();
 }
 
-// Default traveler's fares of a journey within one feed: the first option.
-std::vector<fare_transfer> default_fares(timetable const& tt,
-                                         rt_timetable const* rtt,
-                                         routing::journey const& j) {
-  auto options = get_fare_options(tt, rtt, j);
-  EXPECT_EQ(fare_profile{}, options.front().travelers_.front().profile_);
-  return std::move(options.front().transfers_);
+// Fares of a journey within one feed.
+fare_system feed_fares(timetable const& tt,
+                       rt_timetable const* rtt,
+                       routing::journey const& j) {
+  auto systems = get_fare_systems(tt, rtt, j);
+  EXPECT_EQ(1U, systems.size());
+  return std::move(systems.at(0U));
 }
 
-// Per traveler of a fare option: profile, total and the currency of the total
-// (empty if not set).
-using traveler_summary_t =
+// Default profile's fares of a journey within one feed (printed): the first
+// option.
+std::string default_fares(timetable const& tt,
+                          rt_timetable const* rtt,
+                          routing::journey const& j) {
+  auto const s = feed_fares(tt, rtt, j);
+  EXPECT_EQ(fare_profile{}, s.options_.front().profiles_.front());
+  return to_string(tt, rtt, s, s.options_.front());
+}
+
+// Per profile of a fare option: rider category + fare media, total and the
+// currency of the total (empty if not set).
+using profile_summary_t =
     std::tuple<fare_profile, std::optional<cost_t>, std::string>;
 
-std::vector<traveler_summary_t> travelers(timetable const& tt,
-                                          fare_option const& o) {
-  return utl::to_vec(o.travelers_, [&](fare_option::traveler const& t) {
-    return traveler_summary_t{t.profile_, t.total_,
-                              t.currency_ == string_idx_t::invalid()
-                                  ? std::string{}
-                                  : std::string{tt.strings_.get(t.currency_)}};
+std::vector<profile_summary_t> profiles(timetable const& tt,
+                                        fare_option const& o) {
+  return utl::to_vec(o.profiles_, [&](fare_profile const& p) {
+    return profile_summary_t{
+        p, p.total_.transform([](price const& x) { return x.amount_; }),
+        std::string{p.total_
+                        .transform([&](price const& x) {
+                          return tt.strings_.get(x.currency_);
+                        })
+                        .value_or("")}};
   });
 }
 
@@ -512,7 +528,6 @@ TEST(fares, area_sets) {
   auto const results = raptor_search(tt, nullptr, "A", "C",
                                      unixtime_t{sys_days{2022_y / March / 30}});
   ASSERT_EQ(1U, results.size());
-  auto const fare_legs = default_fares(tt, nullptr, *results.begin());
 
   constexpr auto const kExpected = R"(FARE LEG:
    0: A       A...............................................                               d: 30.03 00:00 [30.03 02:00]  [{name=Line 1, day=2022-03-30, id=T1, src=0}]
@@ -532,7 +547,7 @@ id=three_zone_single_ticket, name=Children Three Zone Ticket [priority=0]: 2.2 E
 
 
 )";
-  EXPECT_EQ(kExpected, to_string(tt, nullptr, fare_legs));
+  EXPECT_EQ(kExpected, default_fares(tt, nullptr, *results.begin()));
 }
 
 // The fares of the journey A -> C (joined at B) with these fare files and
@@ -547,10 +562,8 @@ std::string fares_a_to_c(std::string_view const fares,
   auto const results = raptor_search(tt, nullptr, "A", "C",
                                      unixtime_t{sys_days{2022_y / March / 30}});
   EXPECT_EQ(1U, results.size());
-  return results.size() == 0U
-             ? std::string{"no journey"}
-             : to_string(tt, nullptr,
-                         default_fares(tt, nullptr, *results.begin()));
+  return results.size() == 0U ? std::string{"no journey"}
+                              : default_fares(tt, nullptr, *results.begin());
 }
 
 // A leg join rule and B's area are stated for the stop B or its station BS,
@@ -621,7 +634,6 @@ TEST(fares, simple_fares) {
     auto const results = raptor_search(
         tt, nullptr, "A", "E", unixtime_t{sys_days{2022_y / March / 30}});
     ASSERT_EQ(1U, results.size());
-    auto const fare_legs = default_fares(tt, nullptr, *results.begin());
     constexpr auto const kExpected = R"(FARE TRANSFER START
 TRANSFER PRODUCT: Full Airport Extension Card
 RULE: A+AB
@@ -654,14 +666,13 @@ Airport Card [priority=0]: 10 EUR, fare_media_name=Paper Card, fare_type=PAPER, 
 
 FARE TRANSFER END
 )";
-    EXPECT_EQ(kExpected, to_string(tt, nullptr, fare_legs));
+    EXPECT_EQ(kExpected, default_fares(tt, nullptr, *results.begin()));
   }
 
   {  // PEAK TEST
     auto const results = raptor_search(
         tt, nullptr, "A", "E", unixtime_t{sys_days{2022_y / March / 30} + 6h});
     ASSERT_EQ(1U, results.size());
-    auto const fare_legs = default_fares(tt, nullptr, *results.begin());
     constexpr auto const kExpected = R"(FARE TRANSFER START
 TRANSFER PRODUCT: Full Airport Extension Card
 RULE: A+AB
@@ -694,14 +705,13 @@ Airport Card [priority=0]: 10 EUR, fare_media_name=Paper Card, fare_type=PAPER, 
 
 FARE TRANSFER END
 )";
-    EXPECT_EQ(kExpected, to_string(tt, nullptr, fare_legs));
+    EXPECT_EQ(kExpected, default_fares(tt, nullptr, *results.begin()));
   }
 
   {  // OFFPEAK TEST
     auto const results = raptor_search(
         tt, nullptr, "C", "E", unixtime_t{sys_days{2022_y / March / 30}});
     ASSERT_EQ(1U, results.size());
-    auto const fare_legs = default_fares(tt, nullptr, *results.begin());
     constexpr auto const kExpected = R"(FARE TRANSFER START
 TRANSFER PRODUCT: Full Airport Extension Card
 RULE: A+AB
@@ -728,7 +738,7 @@ Airport Card [priority=0]: 10 EUR, fare_media_name=Paper Card, fare_type=PAPER, 
 
 FARE TRANSFER END
 )";
-    EXPECT_EQ(kExpected, to_string(tt, nullptr, fare_legs));
+    EXPECT_EQ(kExpected, default_fares(tt, nullptr, *results.begin()));
   }
 }
 
@@ -789,7 +799,6 @@ TEST(fares, rt_added_fares) {
     auto const results = raptor_search(
         tt, &rtt, "A", "E", unixtime_t{sys_days{2022_y / March / 30}});
     ASSERT_EQ(1U, results.size());
-    auto const fare_legs = default_fares(tt, &rtt, *results.begin());
     constexpr auto const kExpected = R"(FARE LEG:
    0: A       A...............................................                               d: 30.03 00:00 [30.03 02:00]  [{name=Line 1, day=2022-03-30, id=T1, src=0}]
    1: B       B............................................... a: 30.03 00:30 [30.03 02:30]
@@ -811,7 +820,7 @@ PRODUCTS
 
 
 )";
-    EXPECT_EQ(kExpected, to_string(tt, &rtt, fare_legs));
+    EXPECT_EQ(kExpected, default_fares(tt, &rtt, *results.begin()));
   }
 }
 
@@ -823,7 +832,6 @@ TEST(fares, fares_without_fares) {
     auto const results = raptor_search(
         tt, nullptr, "A", "E", unixtime_t{sys_days{2022_y / March / 30}});
     ASSERT_EQ(1U, results.size());
-    auto const fare_legs = default_fares(tt, nullptr, *results.begin());
     constexpr auto const kExpected = R"(FARE LEG:
    0: A       A...............................................                               d: 30.03 00:00 [30.03 02:00]  [{name=Line 1, day=2022-03-30, id=T1, src=0}]
    1: B       B............................................... a: 30.03 00:30 [30.03 02:30]
@@ -849,7 +857,7 @@ PRODUCTS
 
 
 )";
-    EXPECT_EQ(kExpected, to_string(tt, nullptr, fare_legs));
+    EXPECT_EQ(kExpected, default_fares(tt, nullptr, *results.begin()));
   }
 }
 
@@ -976,19 +984,20 @@ Bus Card [priority=0]: 1.9 USD, fare_media_name=CharlieCard, fare_type=CARD, rid
   // holders share the card transfer (cash products are cheaper per leg, but
   // not in sum): buy the subway card product (2.90), the bus is included.
   // Cash travelers get the separate legs: subway cash + bus cash (4.10).
-  auto const options = get_fare_options(tt, nullptr, *results.begin());
+  auto const s = feed_fares(tt, nullptr, *results.begin());
+  auto const& options = s.options_;
   ASSERT_EQ(2U, options.size());
   auto const cash =
       fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
   auto const card =
       fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{1U}};
-  EXPECT_EQ((std::vector<traveler_summary_t>{{fare_profile{}, 2900, "USD"},
-                                             {card, 2900, "USD"}}),
-            travelers(tt, options[0]));
-  EXPECT_EQ(kCardTransfer, to_string(tt, nullptr, options[0].transfers_));
-  EXPECT_EQ((std::vector<traveler_summary_t>{{cash, 4100, "USD"}}),
-            travelers(tt, options[1]));
-  EXPECT_EQ(kSeparateLegs, to_string(tt, nullptr, options[1].transfers_));
+  EXPECT_EQ((std::vector<profile_summary_t>{{fare_profile{}, 2900, "USD"},
+                                            {card, 2900, "USD"}}),
+            profiles(tt, options[0]));
+  EXPECT_EQ(kCardTransfer, to_string(tt, nullptr, s, options[0]));
+  EXPECT_EQ((std::vector<profile_summary_t>{{cash, 4100, "USD"}}),
+            profiles(tt, options[1]));
+  EXPECT_EQ(kSeparateLegs, to_string(tt, nullptr, s, options[1]));
 }
 
 namespace {
@@ -1049,17 +1058,15 @@ TEST(fares, cheapest_transfer_or_separate_legs) {
     auto const results = raptor_search(
         tt, nullptr, "A", "D", unixtime_t{sys_days{2022_y / April / 2} + 10h});
     ASSERT_EQ(1U, results.size());
-    auto const fare_legs = default_fares(tt, nullptr, *results.begin());
-    EXPECT_EQ(3U, fare_legs.size());
 
     // All traveler profiles (default, no ticket needed, paper ticket) share
     // the default traveler's cover: three free legs, total 0.
-    auto const options = get_fare_options(tt, nullptr, *results.begin());
+    auto const options = feed_fares(tt, nullptr, *results.begin()).options_;
     ASSERT_EQ(1U, options.size());
-    EXPECT_EQ(3U, options[0].travelers_.size());
+    EXPECT_EQ(3U, options[0].profiles_.size());
     EXPECT_EQ(3U, options[0].transfers_.size());
-    EXPECT_EQ((traveler_summary_t{fare_profile{}, 0, "EUR"}),
-              travelers(tt, options[0]).front());
+    EXPECT_EQ((profile_summary_t{fare_profile{}, 0, "EUR"}),
+              profiles(tt, options[0]).front());
     constexpr auto const kExpected = R"(FARE LEG:
    0: A       A...............................................                               d: 02.04 10:00 [02.04 12:00]  [{name=Line 1, day=2022-04-02, id=T1, src=0}]
    1: B       B............................................... a: 02.04 10:30 [02.04 12:30]
@@ -1082,7 +1089,7 @@ Gratuit [priority=1]: 0 EUR, fare_media_name=No ticket needed, fare_type=NONE, r
 
 
 )";
-    EXPECT_EQ(kExpected, to_string(tt, nullptr, fare_legs));
+    EXPECT_EQ(kExpected, default_fares(tt, nullptr, *results.begin()));
   }
 
   {  // Wednesday: 1h ticket for the first two legs (60min), third leg
@@ -1090,18 +1097,16 @@ Gratuit [priority=1]: 0 EUR, fare_media_name=No ticket needed, fare_type=NONE, r
     auto const results = raptor_search(
         tt, nullptr, "A", "D", unixtime_t{sys_days{2022_y / March / 30} + 10h});
     ASSERT_EQ(1U, results.size());
-    auto const fare_legs = default_fares(tt, nullptr, *results.begin());
-    EXPECT_EQ(2U, fare_legs.size());
 
     // All traveler profiles (default, paper ticket) share the default
     // traveler's cover: 1h transfer product (1.80) for the first two legs,
     // cheapest product 1h (1.80, not 24h) for the third leg, total 3.60.
-    auto const options = get_fare_options(tt, nullptr, *results.begin());
+    auto const options = feed_fares(tt, nullptr, *results.begin()).options_;
     ASSERT_EQ(1U, options.size());
-    EXPECT_EQ(2U, options[0].travelers_.size());
+    EXPECT_EQ(2U, options[0].profiles_.size());
     EXPECT_EQ(2U, options[0].transfers_.size());
-    EXPECT_EQ((traveler_summary_t{fare_profile{}, 3600, "EUR"}),
-              travelers(tt, options[0]).front());
+    EXPECT_EQ((profile_summary_t{fare_profile{}, 3600, "EUR"}),
+              profiles(tt, options[0]).front());
     constexpr auto const kExpected = R"(FARE TRANSFER START
 TRANSFER PRODUCT: 1h
 RULE: AB
@@ -1131,7 +1136,7 @@ PRODUCTS
 
 
 )";
-    EXPECT_EQ(kExpected, to_string(tt, nullptr, fare_legs));
+    EXPECT_EQ(kExpected, default_fares(tt, nullptr, *results.begin()));
   }
 }
 
@@ -1139,7 +1144,7 @@ PRODUCTS
 // of effective fare legs.
 using cover_shape_t = std::vector<std::pair<bool, std::size_t>>;
 using option_shapes_t =
-    std::vector<std::pair<std::vector<traveler_summary_t>, cover_shape_t>>;
+    std::vector<std::pair<std::vector<profile_summary_t>, cover_shape_t>>;
 
 cover_shape_t cover_shape(std::vector<fare_transfer> const& transfers) {
   return utl::to_vec(transfers, [](fare_transfer const& t) {
@@ -1156,9 +1161,9 @@ option_shapes_t fare_shapes(std::string_view const fares,
                    {2022_y / January / 1, 2022_y / December / 1});
   auto const results = raptor_search(tt, nullptr, "A", to, start);
   EXPECT_EQ(1U, results.size());
-  return utl::to_vec(get_fare_options(tt, nullptr, *results.begin()),
+  return utl::to_vec(feed_fares(tt, nullptr, *results.begin()).options_,
                      [&](fare_option const& o) {
-                       return std::pair{travelers(tt, o),
+                       return std::pair{profiles(tt, o),
                                         cover_shape(o.transfers_)};
                      });
 }
@@ -1300,8 +1305,32 @@ TEST(fares, unpriced_leg_does_not_decide_other_legs) {
 
   // Nothing to buy for T3 (no product for the default traveler): counted as
   // free, total 0 in the currency of the free tickets for T1 and T2.
-  EXPECT_EQ((traveler_summary_t{fare_profile{}, 0, "EUR"}),
+  EXPECT_EQ((profile_summary_t{fare_profile{}, 0, "EUR"}),
             options.front().first.front());
+}
+
+TEST(fares, profile_used_media_and_unpriced_legs) {
+  // Same Saturday journey as unpriced_leg_does_not_decide_other_legs. The
+  // default profile uses the free product of T1 and T2 (fare media "No ticket
+  // needed" = 1) and has no product for T3 (effective fare leg 2).
+  auto const tt = loader::load(
+      mem_dir::read(fmt::format("{}{}", kBasicTimetable, kUnpricedLegFares)),
+      {2022_y / January / 1, 2022_y / December / 1});
+  auto const results = raptor_search(
+      tt, nullptr, "A", "D", unixtime_t{sys_days{2022_y / April / 2} + 10h});
+  ASSERT_EQ(1U, results.size());
+  auto const s = feed_fares(tt, nullptr, *results.begin());
+  ASSERT_FALSE(s.options_.empty());
+  auto const& p = s.options_.front().profiles_.front();
+  EXPECT_EQ(fare_profile{}, p);
+  EXPECT_EQ(std::vector{fare_media_idx_t{1U}}, p.used_media_);
+  EXPECT_EQ(std::vector{effective_fare_leg_idx_t{2U}}, p.unpriced_legs_);
+
+  // The unpriced leg is a key of the fare system's legs: T3 from C to D.
+  auto const& t3 = s.legs_[p.unpriced_legs_.front()];
+  ASSERT_EQ(1U, t3.size());
+  EXPECT_EQ("C", tt.locations_.ids_[t3.front().from_].view());
+  EXPECT_EQ("D", tt.locations_.ids_[t3.front().to_].view());
 }
 
 // T1 (network N1): single 2.00 for everyone. T2 (network N2): only a product
@@ -1404,9 +1433,9 @@ TEST(fares, leg_rule_listed_once) {
   auto const results = raptor_search(
       tt, nullptr, "A", "B", unixtime_t{sys_days{2022_y / March / 30} + 10h});
   ASSERT_EQ(1U, results.size());
-  auto const fare_legs = default_fares(tt, nullptr, *results.begin());
-  ASSERT_EQ(1U, fare_legs.size());
-  EXPECT_EQ(1U, fare_legs.front().legs_.front().rule_.size());
+  auto const o = feed_fares(tt, nullptr, *results.begin()).options_.front();
+  ASSERT_EQ(1U, o.transfers_.size());
+  EXPECT_EQ(1U, o.leg_rules_.front().size());
 }
 
 // Two rider categories, none flagged as default. T1 and T2 (network G) each
@@ -1611,12 +1640,12 @@ TEST(fares, cheapest_rule_and_row_per_profile) {
 
   // One option, one transfer covering both legs, which keeps all three leg
   // rules as alternatives (all in leg group lg).
-  auto const options = get_fare_options(tt, nullptr, *results.begin());
+  auto const options = feed_fares(tt, nullptr, *results.begin()).options_;
   ASSERT_EQ(1U, options.size());
   auto const& o = options.front();
   ASSERT_EQ(1U, o.transfers_.size());
   ASSERT_EQ(2U, o.transfers_.front().legs_.size());
-  EXPECT_EQ(3U, o.transfers_.front().legs_.front().rule_.size());
+  EXPECT_EQ(3U, o.leg_rules_[o.transfers_.front().legs_.from_].size());
 
   // All travelers take the transfer (A+AB: first leg + transfer product), each
   // with the cheapest rule and product row applicable to their media. The
@@ -1628,10 +1657,10 @@ TEST(fares, cheapest_rule_and_row_per_profile) {
       fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{0U}};
   auto const app =
       fare_profile{rider_category_idx_t::invalid(), fare_media_idx_t{1U}};
-  EXPECT_EQ((std::vector<traveler_summary_t>{{fare_profile{}, 1300, "EUR"},
-                                             {ticket, 2000, "EUR"},
-                                             {app, 1300, "EUR"}}),
-            travelers(tt, o));
+  EXPECT_EQ((std::vector<profile_summary_t>{{fare_profile{}, 1300, "EUR"},
+                                            {ticket, 2000, "EUR"},
+                                            {app, 1300, "EUR"}}),
+            profiles(tt, o));
 }
 
 // MBTA-like: T1 and T3 are buses (1.70), T2 is the subway (2.40). Two

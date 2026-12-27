@@ -1,7 +1,9 @@
 #pragma once
 
 #include <compare>
+#include <span>
 
+#include "nigiri/common/interval.h"
 #include "nigiri/routing/journey.h"
 #include "nigiri/string_store.h"
 #include "nigiri/types.h"
@@ -30,6 +32,11 @@ using area_set_idx_t = cista::strong<std::uint32_t, struct _area_set_idx_t>;
 // exact for all currencies (ISO 4217 minor units <= 3)
 using cost_t = std::int64_t;
 
+struct price {
+  cost_t amount_;
+  string_idx_t currency_;
+};
+
 struct area {
   string_idx_t id_;
   string_idx_t name_;
@@ -50,10 +57,9 @@ struct fares {
   };
 
   struct fare_product {
-    cost_t amount_;
+    price price_;
     string_idx_t name_;
     fare_media_idx_t media_;
-    string_idx_t currency_code_;
     rider_category_idx_t rider_category_{rider_category_idx_t::invalid()};
   };
 
@@ -174,38 +180,41 @@ struct fares {
 
 struct timetable;
 
-using effective_fare_leg_t = std::vector<routing::journey::leg const*>;
-
-struct fare_leg {
-  source_idx_t src_;
-  effective_fare_leg_t joined_leg_;
-  std::vector<fares::fare_leg_rule> rule_;
-};
+using effective_fare_leg_t = std::span<routing::journey::leg const>;
+using effective_fare_leg_idx_t =
+    cista::strong<std::uint32_t, struct _effective_fare_leg_idx>;
+using leg_rules_t = vecvec<effective_fare_leg_idx_t, fares::fare_leg_rule>;
 
 struct fare_transfer {
   std::vector<fares::fare_transfer_rule> rules_;  // empty=single, no transfer
-  std::vector<fare_leg> legs_;
+  interval<effective_fare_leg_idx_t> legs_;
 };
 
 struct fare_profile {
-  bool operator==(fare_profile const&) const = default;
+  bool operator==(fare_profile const& o) const {
+    return rider_category_ == o.rider_category_ && media_ == o.media_;
+  }
 
   rider_category_idx_t rider_category_{rider_category_idx_t::invalid()};
   fare_media_idx_t media_{fare_media_idx_t::invalid()};
+  std::optional<price> total_{std::nullopt};
+  std::vector<fare_media_idx_t> used_media_{};
+  std::vector<effective_fare_leg_idx_t> unpriced_legs_{};
 };
 
 struct fare_option {
-  struct traveler {
-    fare_profile profile_;
-    std::optional<cost_t> total_;
-    string_idx_t currency_{string_idx_t::invalid()};
-  };
-
-  std::vector<traveler> travelers_;
+  std::vector<fare_profile> profiles_;
   std::vector<fare_transfer> transfers_;
+  leg_rules_t leg_rules_;
 };
 
-std::vector<fare_option> get_fare_options(timetable const&,
+struct fare_system {
+  source_idx_t src_;
+  vector_map<effective_fare_leg_idx_t, effective_fare_leg_t> legs_;
+  std::vector<fare_option> options_;
+};
+
+std::vector<fare_system> get_fare_systems(timetable const&,
                                           rt_timetable const*,
                                           routing::journey const&);
 
