@@ -418,8 +418,8 @@ void for_each_cheapest_product(fares const& f,
                                fare_profile const& pr,
                                fare_media_idx_t const media,
                                fare_candidate const& t,
-                               auto&& transfer_product_fn,
-                               auto&& leg_product_fn) {
+                               auto&& buy_fn) {
+  using ftt = fares::fare_transfer_rule::fare_transfer_type;
   auto const& legs = t.transfer_.legs_;
   for (auto const l : legs) {
     auto const i = to_idx(l - legs.from_);
@@ -430,13 +430,15 @@ void for_each_cheapest_product(fares const& f,
       auto const product = rule.fare_product_;
       auto const continues_rule = i != 1U && t.transfer_.rules_[i - 2U] == rule;
       if (product != fare_product_idx_t::invalid() && !continues_rule) {
-        transfer_product_fn(l, cheapest(f, pr, media, sv::single(product)));
+        auto const bought_at =
+            i == 1U && rule.fare_transfer_type_ == ftt::kAB ? legs.from_ : l;
+        buy_fn(bought_at, cheapest(f, pr, media, sv::single(product)));
       }
     }
 
     // Buy leg products according to the transfer rule.
     if (!covered_by_transfer(t.transfer_, l)) {
-      leg_product_fn(l, cheapest(f, pr, media, leg_products(t.leg_rules_[i])));
+      buy_fn(l, cheapest(f, pr, media, leg_products(t.leg_rules_[i])));
     }
   }
 }
@@ -457,7 +459,7 @@ std::optional<cost_t> price_of(fares const& f,
       missing = true;
     }
   };
-  for_each_cheapest_product(f, pr, media, t, add, add);
+  for_each_cheapest_product(f, pr, media, t, add);
   return !t.transfer_.rules_.empty() && missing
              ? std::nullopt
              : std::optional{missing ? sum + kUnpriced
@@ -607,34 +609,24 @@ fare_profile price_profile(fares const& f,
   auto total = cost_t{0};
   auto transfer_total = cost_t{0};
   auto currencies = std::vector<string_idx_t>{};
-  auto const add = [&](std::optional<picked_product> const& x) {
+  auto const buy = [&](effective_fare_leg_idx_t const l,
+                       std::optional<picked_product> const& x) {
     if (x.has_value()) {
+      p.picked_products_[l].products_.push_back(*x);
       transfer_total += x->product_->price_.amount_;
       currencies.push_back(x->product_->price_.currency_);
     }
-  };
-  auto const add_transfer_product =
-      [&](effective_fare_leg_idx_t const l,
-          std::optional<picked_product> const& x) {
-        p.picked_products_[l].transfer_product_ = x;
-        add(x);
-      };
-  auto const add_leg_product = [&](effective_fare_leg_idx_t const l,
-                                   std::optional<picked_product> const& x) {
-    p.picked_products_[l].leg_product_ = x;
-    add(x);
   };
   for (auto const* t : cover) {
     auto const media = cheapest_media(f, pr, *t)
                            .transform([](auto const& x) { return x.second; })
                            .value_or(fare_media_idx_t::invalid());
     transfer_total = cost_t{0};
-    for_each_cheapest_product(f, pr, media, *t, add_transfer_product,
-                              add_leg_product);
+    for_each_cheapest_product(f, pr, media, *t, buy);
     total += std::max(transfer_total, cost_t{0});
     auto& first_leg_products = p.picked_products_[t->transfer_.legs_.from_];
-    first_leg_products.unpriced_ = t->transfer_.rules_.empty() &&
-                                   !first_leg_products.leg_product_.has_value();
+    first_leg_products.unpriced_ =
+        t->transfer_.rules_.empty() && first_leg_products.products_.empty();
   }
   if (sr::adjacent_find(currencies, sr::not_equal_to{}) == currencies.end()) {
     p.total_ = price{total, currencies.empty() ? string_idx_t::invalid()
@@ -649,6 +641,11 @@ fare_option to_fare_option(cover_t const& cover) {
     o.transfers_.push_back(t->transfer_);
     for (auto const& rules : t->leg_rules_) {
       o.leg_rules_.emplace_back(rules);
+    }
+    for (auto const l : t->transfer_.legs_) {
+      if (covered_by_transfer(t->transfer_, l)) {
+        o.covered_legs_.push_back(l);
+      }
     }
   }
   return o;

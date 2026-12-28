@@ -1290,21 +1290,16 @@ TEST(fares, unpriced_leg_does_not_decide_other_legs) {
 
 namespace {
 
-// GTFS fare_product_id of the picked leg or transfer product (`product`) per
-// effective fare leg (empty: no product picked).
-std::vector<std::string> picked_product_ids(
+// GTFS fare_product_ids of the products bought at each effective fare leg.
+std::vector<std::vector<std::string>> picked_product_ids(
     timetable const& tt,
     feed_fares const& s,
-    vector_map<effective_fare_leg_idx_t, picked_products> const& picked,
-    std::optional<picked_product> picked_products::* const product) {
+    vector_map<effective_fare_leg_idx_t, picked_products> const& picked) {
   auto const& f = tt.fares_[s.src_];
   return utl::to_vec(picked, [&](picked_products const& x) {
-    return (x.*product)
-        .transform([&](picked_product const& y) {
-          return std::string{
-              tt.strings_.get(f.fare_product_id_[y.product_idx_])};
-        })
-        .value_or("");
+    return utl::to_vec(x.products_, [&](picked_product const& y) {
+      return std::string{tt.strings_.get(f.fare_product_id_[y.product_idx_])};
+    });
   });
 }
 
@@ -1347,14 +1342,14 @@ TEST(fares, profile_picked_products_and_unpriced_legs) {
   ASSERT_FALSE(s.options_.empty());
   auto const& p = s.options_.front().profiles_.front();
   EXPECT_EQ(fare_profile{}, p);
-  EXPECT_EQ((std::vector<std::string>{"gratuit", "gratuit", ""}),
-            picked_product_ids(tt, s, p.picked_products_,
-                               &picked_products::leg_product_));
+  EXPECT_EQ(
+      (std::vector<std::vector<std::string>>{{"gratuit"}, {"gratuit"}, {}}),
+      picked_product_ids(tt, s, p.picked_products_));
   for (auto const l :
        {effective_fare_leg_idx_t{0U}, effective_fare_leg_idx_t{1U}}) {
-    ASSERT_TRUE(p.picked_products_[l].leg_product_.has_value());
+    ASSERT_EQ(1U, p.picked_products_[l].products_.size());
     EXPECT_EQ(fare_media_idx_t{1U},
-              p.picked_products_[l].leg_product_->product_->media_);
+              p.picked_products_[l].products_.front().product_->media_);
   }
   EXPECT_EQ(std::vector{effective_fare_leg_idx_t{2U}}, unpriced_legs(p));
 
@@ -1824,7 +1819,8 @@ TEST(fares, picked_products_sum_up_to_total) {
   // Clipper holders (fare media: clipper = 0). Picked products per leg: T1
   // BART (4.00); change into T2: interagency credit (-2.85) and Muni for T2
   // (2.85, A+AB+B pays B); change into T3: rule without transfer product, T3
-  // itself is covered (A+AB). The picked products add up to the total 4.00.
+  // itself is covered (A+AB), so T3 is the only covered leg. The picked
+  // products add up to the total 4.00.
   auto const tt =
       loader::load(mem_dir::read(fmt::format("{}{}", kBasicTimetable,
                                              kMixedTransferTypesFares)),
@@ -1834,21 +1830,21 @@ TEST(fares, picked_products_sum_up_to_total) {
   ASSERT_EQ(1U, results.size());
   auto const s = single_feed_fares(tt, nullptr, *results.begin());
   auto const p = picked_profile(s, fare_media_idx_t{0U});
-  EXPECT_EQ((std::vector<std::string>{"bart", "muni", ""}),
-            picked_product_ids(tt, s, p.picked_products_,
-                               &picked_products::leg_product_));
-  EXPECT_EQ((std::vector<std::string>{"", "credit", ""}),
-            picked_product_ids(tt, s, p.picked_products_,
-                               &picked_products::transfer_product_));
+  EXPECT_EQ(
+      (std::vector<std::vector<std::string>>{{"bart"}, {"credit", "muni"}, {}}),
+      picked_product_ids(tt, s, p.picked_products_));
+  EXPECT_EQ(std::vector{effective_fare_leg_idx_t{2U}},
+            s.options_.front().covered_legs_);
   ASSERT_TRUE(p.total_.has_value());
   EXPECT_EQ(4000, p.total_->amount_);
 }
 
 TEST(fares, picked_products_ab_transfer) {
   // Cover [T1,T2,T3] from ab_transfer_spans_consecutive_changes, for ticket
-  // holders (fare media: ticket = 0). One AB transfer over all three legs: no
-  // leg gets a leg product, the transfer product is picked once, for the first
-  // change (into T2), the change into T3 is covered by it. Total 2.00.
+  // holders (fare media: ticket = 0). One AB transfer over all three legs: all
+  // legs are covered, no leg gets a leg product. The AB transfer product is
+  // picked once and bought at the first leg (T1), where the traveler starts
+  // with it; the changes into T2 and T3 are covered by it. Total 2.00.
   auto const tt =
       loader::load(mem_dir::read(fmt::format("{}{}", kBasicTimetable,
                                              kRepeatedAbTransferFares)),
@@ -1858,12 +1854,12 @@ TEST(fares, picked_products_ab_transfer) {
   ASSERT_EQ(1U, results.size());
   auto const s = single_feed_fares(tt, nullptr, *results.begin());
   auto const p = picked_profile(s, fare_media_idx_t{0U});
-  EXPECT_EQ((std::vector<std::string>{"", "", ""}),
-            picked_product_ids(tt, s, p.picked_products_,
-                               &picked_products::leg_product_));
-  EXPECT_EQ((std::vector<std::string>{"", "transfer", ""}),
-            picked_product_ids(tt, s, p.picked_products_,
-                               &picked_products::transfer_product_));
+  EXPECT_EQ((std::vector<std::vector<std::string>>{{"transfer"}, {}, {}}),
+            picked_product_ids(tt, s, p.picked_products_));
+  EXPECT_EQ(
+      (std::vector{effective_fare_leg_idx_t{0U}, effective_fare_leg_idx_t{1U},
+                   effective_fare_leg_idx_t{2U}}),
+      s.options_.front().covered_legs_);
   ASSERT_TRUE(p.total_.has_value());
   EXPECT_EQ(2000, p.total_->amount_);
 }

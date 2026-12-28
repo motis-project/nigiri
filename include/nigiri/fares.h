@@ -192,16 +192,13 @@ struct fare_transfer {
   interval<effective_fare_leg_idx_t> legs_;
 };
 
-bool covered_by_transfer(fare_transfer const&, effective_fare_leg_idx_t);
-
 struct picked_product {
   fare_product_idx_t product_idx_;
   fares::fare_product const* product_;
 };
 
 struct picked_products {
-  std::optional<picked_product> leg_product_;
-  std::optional<picked_product> transfer_product_;
+  std::vector<picked_product> products_;
   bool unpriced_{false};
 };
 
@@ -220,6 +217,7 @@ struct fare_option {
   std::vector<fare_profile> profiles_;
   std::vector<fare_transfer> transfers_;
   leg_rules_t leg_rules_;
+  std::vector<effective_fare_leg_idx_t> covered_legs_;
 };
 
 struct feed_fares {
