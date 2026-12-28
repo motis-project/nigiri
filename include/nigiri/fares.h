@@ -194,6 +194,11 @@ struct fare_transfer {
 
 bool covered_by_transfer(fare_transfer const&, effective_fare_leg_idx_t);
 
+struct picked_product {
+  fare_product_idx_t product_idx_;
+  fares::fare_product const* product_;
+};
+
 struct fare_profile {
   bool operator==(fare_profile const& o) const {
     return rider_category_ == o.rider_category_ && media_ == o.media_;
@@ -202,8 +207,11 @@ struct fare_profile {
   rider_category_idx_t rider_category_{rider_category_idx_t::invalid()};
   fare_media_idx_t media_{fare_media_idx_t::invalid()};
   std::optional<price> total_{std::nullopt};
-  std::vector<fare_media_idx_t> used_media_{};
   std::vector<effective_fare_leg_idx_t> unpriced_legs_{};
+  vector_map<effective_fare_leg_idx_t, std::optional<picked_product>>
+      picked_leg_products_{};
+  vector_map<effective_fare_leg_idx_t, std::optional<picked_product>>
+      picked_transfer_products_{};
 };
 
 struct fare_option {
