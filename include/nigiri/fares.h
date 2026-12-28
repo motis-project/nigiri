@@ -212,18 +212,14 @@ struct fare_profile {
   fare_media_idx_t media_{fare_media_idx_t::invalid()};
   std::optional<price> total_{std::nullopt};
   vector_map<effective_fare_leg_idx_t, fare_leg_products> fare_leg_products_{};
-};
-
-struct fare_option {
-  std::vector<fare_profile> profiles_;
-  std::vector<fare_transfer> transfers_;
-  leg_rules_t leg_rules_;
+  std::vector<fare_transfer> transfers_{};
+  leg_rules_t leg_rules_{};
 };
 
 struct feed_fares {
   source_idx_t src_;
   vector_map<effective_fare_leg_idx_t, effective_fare_leg_t> legs_;
-  std::vector<fare_option> options_;
+  std::vector<fare_profile> profiles_;
 };
 
 std::vector<feed_fares> get_feed_fares(timetable const&,

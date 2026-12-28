@@ -360,11 +360,7 @@ bool is_applicable(fares const& f,
                    fare_profile const& pr,
                    fares::fare_product const& p) {
   auto const rider_ok = p.rider_category_ == rider_category_idx_t::invalid() ||
-                        (pr.rider_category_ == rider_category_idx_t::invalid()
-                             ? f.rider_categories_.size() == 1U ||
-                                   f.rider_categories_[p.rider_category_]
-                                       .is_default_fare_category_
-                             : p.rider_category_ == pr.rider_category_);
+                        p.rider_category_ == pr.rider_category_;
   auto const media_ok = p.media_ == fare_media_idx_t::invalid() ||
                         f.fare_media_[p.media_].type_ ==
                             fares::fare_media::fare_media_type::kNone ||
@@ -537,15 +533,35 @@ fare_candidates_t collect_candidates(fares const& f,
   return cands;
 }
 
+rider_category_idx_t get_default_rider_category(fares const& f) {
+  if (f.rider_categories_.size() == 1U) {
+    return rider_category_idx_t{0U};
+  }
+  for (auto c = rider_category_idx_t{0U}; c != f.rider_categories_.size();
+       ++c) {
+    if (f.rider_categories_[c].is_default_fare_category_) {
+      return c;
+    }
+  }
+  return rider_category_idx_t::invalid();
+}
+
 std::vector<fare_profile> collect_profiles(fares const& f,
                                            fare_candidates_t const& cands) {
-  auto profiles = std::vector<fare_profile>{{}};  // idx=0 = default
+  auto const default_rider_category = get_default_rider_category(f);
+  auto profiles = std::vector<fare_profile>{
+      {default_rider_category,
+       fare_media_idx_t::invalid()}};  // idx=0 = default
   auto const add_profiles = [&](fare_product_idx_t const p) {
     if (p == fare_product_idx_t::invalid()) {
       return;
     }
     for (auto const& x : f.fare_products_[p]) {
-      auto const pr = fare_profile{x.rider_category_, x.media_};
+      auto const pr =
+          fare_profile{x.rider_category_ == rider_category_idx_t::invalid()
+                           ? default_rider_category
+                           : x.rider_category_,
+                       x.media_};
       if (!contains(profiles, pr)) {
         profiles.push_back(pr);
       }
@@ -653,26 +669,21 @@ fare_profile price_profile(fares const& f,
           [](fare_product_ref const& x) { return x.product_->price_.amount_; });
     }
   }
-  if (sr::adjacent_find(currencies, sr::not_equal_to{}) == currencies.end()) {
-    p.total_ = price{total, currencies.empty() ? string_idx_t::invalid()
-                                               : currencies.front()};
-  }
-  return p;
-}
-
-fare_option to_fare_option(cover_t const& cover) {
-  auto o = fare_option{};
   for (auto const* t : cover) {
-    o.transfers_.push_back(t->transfer_);
+    p.transfers_.push_back(t->transfer_);
     for (auto const l : t->transfer_.legs_) {
       auto const& rules = t->leg_rules_[to_idx(l - t->transfer_.legs_.from_)];
-      o.leg_rules_.emplace_back(
+      p.leg_rules_.emplace_back(
           covered_by_transfer(t->transfer_, l)
               ? std::span<fares::fare_leg_rule const>{}
               : std::span<fares::fare_leg_rule const>{rules});
     }
   }
-  return o;
+  if (sr::adjacent_find(currencies, sr::not_equal_to{}) == currencies.end()) {
+    p.total_ = price{total, currencies.empty() ? string_idx_t::invalid()
+                                               : currencies.front()};
+  }
+  return p;
 }
 
 std::vector<feed_fares> get_feed_fares(timetable const& tt,
@@ -707,16 +718,8 @@ std::vector<feed_fares> get_feed_fares(timetable const& tt,
     }
     auto const cands = collect_candidates(f, s, leg_rules);
     auto const profiles = collect_profiles(f, cands);
-    auto covers = std::vector<cover_t>{};
     for (auto const& pr : profiles) {
-      auto const cover = cheapest_cover(f, pr, cands);
-      auto const k = static_cast<std::size_t>(
-          std::distance(begin(covers), utl::find(covers, cover)));
-      if (k == covers.size()) {
-        s.options_.push_back(to_fare_option(cover));
-        covers.emplace_back(cover);
-      }
-      s.options_[k].profiles_.push_back(price_profile(f, pr, cover));
+      s.profiles_.push_back(price_profile(f, pr, cheapest_cover(f, pr, cands)));
     }
   }
   return feeds;
