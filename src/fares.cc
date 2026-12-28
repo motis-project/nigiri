@@ -603,8 +603,7 @@ fare_profile price_profile(fares const& f,
   auto p = pr;
   auto const n_legs =
       cover.empty() ? 0U : to_idx(cover.back()->transfer_.legs_.to_);
-  p.picked_leg_products_.resize(n_legs);
-  p.picked_transfer_products_.resize(n_legs);
+  p.picked_products_.resize(n_legs);
   auto total = cost_t{0};
   auto transfer_total = cost_t{0};
   auto currencies = std::vector<string_idx_t>{};
@@ -617,12 +616,12 @@ fare_profile price_profile(fares const& f,
   auto const add_transfer_product =
       [&](effective_fare_leg_idx_t const l,
           std::optional<picked_product> const& x) {
-        p.picked_transfer_products_[l] = x;
+        p.picked_products_[l].transfer_product_ = x;
         add(x);
       };
   auto const add_leg_product = [&](effective_fare_leg_idx_t const l,
                                    std::optional<picked_product> const& x) {
-    p.picked_leg_products_[l] = x;
+    p.picked_products_[l].leg_product_ = x;
     add(x);
   };
   for (auto const* t : cover) {
@@ -633,11 +632,9 @@ fare_profile price_profile(fares const& f,
     for_each_cheapest_product(f, pr, media, *t, add_transfer_product,
                               add_leg_product);
     total += std::max(transfer_total, cost_t{0});
-    if (t->transfer_.rules_.empty() &&
-        !cheapest(f, pr, media, leg_products(t->leg_rules_.front()))
-             .has_value()) {
-      p.unpriced_legs_.push_back(t->transfer_.legs_.from_);
-    }
+    auto& first_leg_products = p.picked_products_[t->transfer_.legs_.from_];
+    first_leg_products.unpriced_ = t->transfer_.rules_.empty() &&
+                                   !first_leg_products.leg_product_.has_value();
   }
   if (sr::adjacent_find(currencies, sr::not_equal_to{}) == currencies.end()) {
     p.total_ = price{total, currencies.empty() ? string_idx_t::invalid()

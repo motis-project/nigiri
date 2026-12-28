@@ -1290,22 +1290,34 @@ TEST(fares, unpriced_leg_does_not_decide_other_legs) {
 
 namespace {
 
-// GTFS fare_product_id of the picked product per effective fare leg (empty:
-// no product picked).
+// GTFS fare_product_id of the picked leg or transfer product (`product`) per
+// effective fare leg (empty: no product picked).
 std::vector<std::string> picked_product_ids(
     timetable const& tt,
     feed_fares const& s,
-    vector_map<effective_fare_leg_idx_t, std::optional<picked_product>> const&
-        picked) {
+    vector_map<effective_fare_leg_idx_t, picked_products> const& picked,
+    std::optional<picked_product> picked_products::* const product) {
   auto const& f = tt.fares_[s.src_];
-  return utl::to_vec(picked, [&](std::optional<picked_product> const& x) {
-    return x
+  return utl::to_vec(picked, [&](picked_products const& x) {
+    return (x.*product)
         .transform([&](picked_product const& y) {
           return std::string{
               tt.strings_.get(f.fare_product_id_[y.product_idx_])};
         })
         .value_or("");
   });
+}
+
+// Effective fare legs marked as unpriced in the profile.
+std::vector<effective_fare_leg_idx_t> unpriced_legs(fare_profile const& p) {
+  auto legs = std::vector<effective_fare_leg_idx_t>{};
+  for (auto l = effective_fare_leg_idx_t{0U}; l != p.picked_products_.size();
+       ++l) {
+    if (p.picked_products_[l].unpriced_) {
+      legs.push_back(l);
+    }
+  }
+  return legs;
 }
 
 // Fare profile of the only journey from A to D for the fare media `media`
@@ -1336,17 +1348,18 @@ TEST(fares, profile_picked_products_and_unpriced_legs) {
   auto const& p = s.options_.front().profiles_.front();
   EXPECT_EQ(fare_profile{}, p);
   EXPECT_EQ((std::vector<std::string>{"gratuit", "gratuit", ""}),
-            picked_product_ids(tt, s, p.picked_leg_products_));
+            picked_product_ids(tt, s, p.picked_products_,
+                               &picked_products::leg_product_));
   for (auto const l :
        {effective_fare_leg_idx_t{0U}, effective_fare_leg_idx_t{1U}}) {
-    ASSERT_TRUE(p.picked_leg_products_[l].has_value());
+    ASSERT_TRUE(p.picked_products_[l].leg_product_.has_value());
     EXPECT_EQ(fare_media_idx_t{1U},
-              p.picked_leg_products_[l]->product_->media_);
+              p.picked_products_[l].leg_product_->product_->media_);
   }
-  EXPECT_EQ(std::vector{effective_fare_leg_idx_t{2U}}, p.unpriced_legs_);
+  EXPECT_EQ(std::vector{effective_fare_leg_idx_t{2U}}, unpriced_legs(p));
 
   // The unpriced leg is a key of the feed fares' legs: T3 from C to D.
-  auto const& t3 = s.legs_[p.unpriced_legs_.front()];
+  auto const& t3 = s.legs_[unpriced_legs(p).front()];
   ASSERT_EQ(1U, t3.size());
   EXPECT_EQ("C", tt.locations_.ids_[t3.front().from_].view());
   EXPECT_EQ("D", tt.locations_.ids_[t3.front().to_].view());
@@ -1369,7 +1382,7 @@ TEST(fares, leg_without_rule_is_unpriced) {
   auto const s = single_feed_fares(tt, nullptr, *results.begin());
   auto const& p = s.options_.front().profiles_.front();
   EXPECT_EQ(fare_profile{}, p);
-  EXPECT_EQ(std::vector{effective_fare_leg_idx_t{2U}}, p.unpriced_legs_);
+  EXPECT_EQ(std::vector{effective_fare_leg_idx_t{2U}}, unpriced_legs(p));
 }
 
 // T1 (network N1): single 2.00 for everyone. T2 (network N2): only a product
@@ -1822,9 +1835,11 @@ TEST(fares, picked_products_sum_up_to_total) {
   auto const s = single_feed_fares(tt, nullptr, *results.begin());
   auto const p = picked_profile(s, fare_media_idx_t{0U});
   EXPECT_EQ((std::vector<std::string>{"bart", "muni", ""}),
-            picked_product_ids(tt, s, p.picked_leg_products_));
+            picked_product_ids(tt, s, p.picked_products_,
+                               &picked_products::leg_product_));
   EXPECT_EQ((std::vector<std::string>{"", "credit", ""}),
-            picked_product_ids(tt, s, p.picked_transfer_products_));
+            picked_product_ids(tt, s, p.picked_products_,
+                               &picked_products::transfer_product_));
   ASSERT_TRUE(p.total_.has_value());
   EXPECT_EQ(4000, p.total_->amount_);
 }
@@ -1844,9 +1859,11 @@ TEST(fares, picked_products_ab_transfer) {
   auto const s = single_feed_fares(tt, nullptr, *results.begin());
   auto const p = picked_profile(s, fare_media_idx_t{0U});
   EXPECT_EQ((std::vector<std::string>{"", "", ""}),
-            picked_product_ids(tt, s, p.picked_leg_products_));
+            picked_product_ids(tt, s, p.picked_products_,
+                               &picked_products::leg_product_));
   EXPECT_EQ((std::vector<std::string>{"", "transfer", ""}),
-            picked_product_ids(tt, s, p.picked_transfer_products_));
+            picked_product_ids(tt, s, p.picked_products_,
+                               &picked_products::transfer_product_));
   ASSERT_TRUE(p.total_.has_value());
   EXPECT_EQ(2000, p.total_->amount_);
 }
