@@ -661,7 +661,6 @@ FARE LEG:
    0: D       D...............................................                               d: 30.03 02:05 [30.03 04:05]  [{name=Line 4, day=2022-03-30, id=T4, src=0}]
    1: E       E............................................... a: 30.03 02:30 [30.03 04:30]
 PRODUCTS
-Airport Card [priority=0]: 10 EUR, fare_media_name=Paper Card, fare_type=PAPER, ride_category=Adult
 
 
 FARE TRANSFER END
@@ -700,7 +699,6 @@ FARE LEG:
    0: D       D...............................................                               d: 30.03 08:05 [30.03 10:05]  [{name=Line 4, day=2022-03-30, id=T4, src=0}]
    1: E       E............................................... a: 30.03 08:30 [30.03 10:30]
 PRODUCTS
-Airport Card [priority=0]: 10 EUR, fare_media_name=Paper Card, fare_type=PAPER, ride_category=Adult
 
 
 FARE TRANSFER END
@@ -733,7 +731,6 @@ FARE LEG:
    0: D       D...............................................                               d: 30.03 01:05 [30.03 03:05]  [{name=Line 4, day=2022-03-30, id=T4, src=0}]
    1: E       E............................................... a: 30.03 01:30 [30.03 03:30]
 PRODUCTS
-Airport Card [priority=0]: 10 EUR, fare_media_name=Paper Card, fare_type=PAPER, ride_category=Adult
 
 
 FARE TRANSFER END
@@ -913,8 +910,9 @@ TEST(fares, transfer_thins_out_non_matching_products) {
       tt, nullptr, "A", "C", unixtime_t{sys_days{2022_y / March / 30} + 14h});
   ASSERT_EQ(1U, results.size());
 
-  // Default traveler: card transfer, the transfer legs only list the card
-  // products matching the transfer rule.
+  // Default traveler: card transfer (A+AB). The subway leg only lists the
+  // card product matching the transfer rule; the bus leg is covered by the
+  // transfer and lists no products.
   constexpr auto const kCardTransfer = R"(FARE TRANSFER START
 TRANSFER PRODUCT: 
 RULE: A+AB
@@ -929,7 +927,6 @@ FARE LEG:
    0: B       B...............................................                               d: 30.03 14:35 [30.03 10:35]  [{name=1, day=2022-03-30, id=T2, src=0}]
    1: C       C............................................... a: 30.03 15:00 [30.03 11:00]
 PRODUCTS
-Bus Card [priority=0]: 1.9 USD, fare_media_name=CharlieCard, fare_type=CARD, ride_category=??
 
 
 FARE TRANSFER END
@@ -1075,7 +1072,8 @@ Gratuit [priority=1]: 0 EUR, fare_media_name=No ticket needed, fare_type=NONE, r
 
     // All traveler profiles (default, paper ticket) share the default
     // traveler's cover: 1h transfer product (1.80) for the first two legs,
-    // cheapest product 1h (1.80, not 24h) for the third leg, total 3.60.
+    // cheapest product 1h (1.80, not 24h) for the third leg, total 3.60. The
+    // two legs of the AB transfer are covered and list no products.
     auto const options =
         single_feed_fares(tt, nullptr, *results.begin()).options_;
     ASSERT_EQ(1U, options.size());
@@ -1090,16 +1088,12 @@ FARE LEG:
    0: A       A...............................................                               d: 30.03 10:00 [30.03 12:00]  [{name=Line 1, day=2022-03-30, id=T1, src=0}]
    1: B       B............................................... a: 30.03 10:30 [30.03 12:30]
 PRODUCTS
-1h [priority=0]: 1.8 EUR, fare_media_name=Ticket, fare_type=PAPER, ride_category=??
-24h [priority=0]: 6.5 EUR, fare_media_name=Ticket, fare_type=PAPER, ride_category=??
 
 
 FARE LEG:
    0: B       B...............................................                               d: 30.03 10:35 [30.03 12:35]  [{name=Line 2, day=2022-03-30, id=T2, src=0}]
    1: C       C............................................... a: 30.03 11:00 [30.03 13:00]
 PRODUCTS
-1h [priority=0]: 1.8 EUR, fare_media_name=Ticket, fare_type=PAPER, ride_category=??
-24h [priority=0]: 6.5 EUR, fare_media_name=Ticket, fare_type=PAPER, ride_category=??
 
 
 FARE TRANSFER END
@@ -1290,17 +1284,33 @@ TEST(fares, unpriced_leg_does_not_decide_other_legs) {
 
 namespace {
 
-// GTFS fare_product_ids of the products bought at each effective fare leg.
+// GTFS fare_product_ids per effective fare leg of the bought products
+// (`list` = &picked_products::products_) or the alternatives
+// (&picked_products::alternatives_).
 std::vector<std::vector<std::string>> picked_product_ids(
     timetable const& tt,
     feed_fares const& s,
-    vector_map<effective_fare_leg_idx_t, picked_products> const& picked) {
+    vector_map<effective_fare_leg_idx_t, picked_products> const& picked,
+    std::vector<picked_product> picked_products::* const list) {
   auto const& f = tt.fares_[s.src_];
   return utl::to_vec(picked, [&](picked_products const& x) {
-    return utl::to_vec(x.products_, [&](picked_product const& y) {
+    return utl::to_vec(x.*list, [&](picked_product const& y) {
       return std::string{tt.strings_.get(f.fare_product_id_[y.product_idx_])};
     });
   });
+}
+
+// Effective fare legs of the option without leg rules: the legs covered by
+// their fare transfer, which list no leg products.
+std::vector<effective_fare_leg_idx_t> legs_without_leg_rules(
+    fare_option const& o) {
+  auto legs = std::vector<effective_fare_leg_idx_t>{};
+  for (auto l = effective_fare_leg_idx_t{0U}; l != o.leg_rules_.size(); ++l) {
+    if (o.leg_rules_[l].empty()) {
+      legs.push_back(l);
+    }
+  }
+  return legs;
 }
 
 // Effective fare legs marked as unpriced in the profile.
@@ -1344,7 +1354,8 @@ TEST(fares, profile_picked_products_and_unpriced_legs) {
   EXPECT_EQ(fare_profile{}, p);
   EXPECT_EQ(
       (std::vector<std::vector<std::string>>{{"gratuit"}, {"gratuit"}, {}}),
-      picked_product_ids(tt, s, p.picked_products_));
+      picked_product_ids(tt, s, p.picked_products_,
+                         &picked_products::products_));
   for (auto const l :
        {effective_fare_leg_idx_t{0U}, effective_fare_leg_idx_t{1U}}) {
     ASSERT_EQ(1U, p.picked_products_[l].products_.size());
@@ -1687,8 +1698,8 @@ TEST(fares, cheapest_rule_and_row_per_profile) {
 
   // One option, one transfer covering both legs, which keeps all three leg
   // rules as alternatives (all in leg group lg).
-  auto const options =
-      single_feed_fares(tt, nullptr, *results.begin()).options_;
+  auto const s = single_feed_fares(tt, nullptr, *results.begin());
+  auto const& options = s.options_;
   ASSERT_EQ(1U, options.size());
   auto const& o = options.front();
   ASSERT_EQ(1U, o.transfers_.size());
@@ -1709,6 +1720,23 @@ TEST(fares, cheapest_rule_and_row_per_profile) {
                                             {ticket, 2000, "EUR"},
                                             {app, 1300, "EUR"}}),
             profiles(tt, o));
+
+  // Alternatives for T1: every other product of its leg rules that the
+  // profile can buy on the transfer's fare media, sorted by price. Ticket:
+  // Flex (3.00), Day pass (6.00). App: Single (1.40); the Day pass has no app
+  // row. The default traveler's transfer is priced on the app (cheapest), so
+  // it gets the app's alternatives. T2 is covered by the transfer: no
+  // alternatives.
+  auto const alternatives = [&](fare_profile const& pr) {
+    auto const it = utl::find(o.profiles_, pr);
+    EXPECT_NE(end(o.profiles_), it);
+    return picked_product_ids(tt, s, it->picked_products_,
+                              &picked_products::alternatives_);
+  };
+  using ids_t = std::vector<std::vector<std::string>>;
+  EXPECT_EQ((ids_t{{"flex", "day"}, {}}), alternatives(ticket));
+  EXPECT_EQ((ids_t{{"single"}, {}}), alternatives(app));
+  EXPECT_EQ((ids_t{{"single"}, {}}), alternatives(fare_profile{}));
 }
 
 // MBTA-like: T1 and T3 are buses (1.70), T2 is the subway (2.40). Two
@@ -1832,9 +1860,10 @@ TEST(fares, picked_products_sum_up_to_total) {
   auto const p = picked_profile(s, fare_media_idx_t{0U});
   EXPECT_EQ(
       (std::vector<std::vector<std::string>>{{"bart"}, {"credit", "muni"}, {}}),
-      picked_product_ids(tt, s, p.picked_products_));
+      picked_product_ids(tt, s, p.picked_products_,
+                         &picked_products::products_));
   EXPECT_EQ(std::vector{effective_fare_leg_idx_t{2U}},
-            s.options_.front().covered_legs_);
+            legs_without_leg_rules(s.options_.front()));
   ASSERT_TRUE(p.total_.has_value());
   EXPECT_EQ(4000, p.total_->amount_);
 }
@@ -1855,11 +1884,12 @@ TEST(fares, picked_products_ab_transfer) {
   auto const s = single_feed_fares(tt, nullptr, *results.begin());
   auto const p = picked_profile(s, fare_media_idx_t{0U});
   EXPECT_EQ((std::vector<std::vector<std::string>>{{"transfer"}, {}, {}}),
-            picked_product_ids(tt, s, p.picked_products_));
+            picked_product_ids(tt, s, p.picked_products_,
+                               &picked_products::products_));
   EXPECT_EQ(
       (std::vector{effective_fare_leg_idx_t{0U}, effective_fare_leg_idx_t{1U},
                    effective_fare_leg_idx_t{2U}}),
-      s.options_.front().covered_legs_);
+      legs_without_leg_rules(s.options_.front()));
   ASSERT_TRUE(p.total_.has_value());
   EXPECT_EQ(2000, p.total_->amount_);
 }

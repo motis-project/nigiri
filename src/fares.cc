@@ -627,6 +627,30 @@ fare_profile price_profile(fares const& f,
     auto& first_leg_products = p.picked_products_[t->transfer_.legs_.from_];
     first_leg_products.unpriced_ =
         t->transfer_.rules_.empty() && first_leg_products.products_.empty();
+    for (auto const l : t->transfer_.legs_) {
+      if (covered_by_transfer(t->transfer_, l)) {
+        continue;
+      }
+      auto& picked_at_leg = p.picked_products_[l];
+      auto const& rules = t->leg_rules_[to_idx(l - t->transfer_.legs_.from_)];
+      for (auto const product : leg_products(rules)) {
+        auto const is_listed = [&](picked_product const& x) {
+          return x.product_idx_ == product;
+        };
+        if (product == fare_product_idx_t::invalid() ||
+            utl::any_of(picked_at_leg.products_, is_listed) ||
+            utl::any_of(picked_at_leg.alternatives_, is_listed)) {
+          continue;
+        }
+        if (auto const x = cheapest(f, pr, media, sv::single(product));
+            x.has_value()) {
+          picked_at_leg.alternatives_.push_back(*x);
+        }
+      }
+      sr::stable_sort(
+          picked_at_leg.alternatives_, {},
+          [](picked_product const& x) { return x.product_->price_.amount_; });
+    }
   }
   if (sr::adjacent_find(currencies, sr::not_equal_to{}) == currencies.end()) {
     p.total_ = price{total, currencies.empty() ? string_idx_t::invalid()
@@ -639,13 +663,12 @@ fare_option to_fare_option(cover_t const& cover) {
   auto o = fare_option{};
   for (auto const* t : cover) {
     o.transfers_.push_back(t->transfer_);
-    for (auto const& rules : t->leg_rules_) {
-      o.leg_rules_.emplace_back(rules);
-    }
     for (auto const l : t->transfer_.legs_) {
-      if (covered_by_transfer(t->transfer_, l)) {
-        o.covered_legs_.push_back(l);
-      }
+      auto const& rules = t->leg_rules_[to_idx(l - t->transfer_.legs_.from_)];
+      o.leg_rules_.emplace_back(
+          covered_by_transfer(t->transfer_, l)
+              ? std::span<fares::fare_leg_rule const>{}
+              : std::span<fares::fare_leg_rule const>{rules});
     }
   }
   return o;

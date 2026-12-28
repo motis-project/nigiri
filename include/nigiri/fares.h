@@ -199,6 +199,7 @@ struct picked_product {
 
 struct picked_products {
   std::vector<picked_product> products_;
+  std::vector<picked_product> alternatives_;
   bool unpriced_{false};
 };
 
@@ -217,7 +218,6 @@ struct fare_option {
   std::vector<fare_profile> profiles_;
   std::vector<fare_transfer> transfers_;
   leg_rules_t leg_rules_;
-  std::vector<effective_fare_leg_idx_t> covered_legs_;
 };
 
 struct feed_fares {
