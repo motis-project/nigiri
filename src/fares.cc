@@ -642,7 +642,8 @@ fare_profile price_profile(fares const& f,
             utl::any_of(picked_at_leg.alternatives_, is_listed)) {
           continue;
         }
-        if (auto const x = cheapest(f, pr, media, sv::single(product));
+        if (auto const x = cheapest(f, pr, fare_media_idx_t::invalid(),
+                                    sv::single(product));
             x.has_value()) {
           picked_at_leg.alternatives_.push_back(*x);
         }

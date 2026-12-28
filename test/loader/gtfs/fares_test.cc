@@ -1722,11 +1722,10 @@ TEST(fares, cheapest_rule_and_row_per_profile) {
             profiles(tt, o));
 
   // Alternatives for T1: every other product of its leg rules that the
-  // profile can buy on the transfer's fare media, sorted by price. Ticket:
-  // Flex (3.00), Day pass (6.00). App: Single (1.40); the Day pass has no app
-  // row. The default traveler's transfer is priced on the app (cheapest), so
-  // it gets the app's alternatives. T2 is covered by the transfer: no
-  // alternatives.
+  // profile can buy (cheapest record each), sorted by price. Ticket: Flex
+  // (3.00), Day pass (6.00). App: Single (1.40); the Day pass has no app row.
+  // Default traveler (any media): Single (app, 1.40), Day pass (ticket, 6.00).
+  // T2 is covered by the transfer: no alternatives.
   auto const alternatives = [&](fare_profile const& pr) {
     auto const it = utl::find(o.profiles_, pr);
     EXPECT_NE(end(o.profiles_), it);
@@ -1736,7 +1735,7 @@ TEST(fares, cheapest_rule_and_row_per_profile) {
   using ids_t = std::vector<std::vector<std::string>>;
   EXPECT_EQ((ids_t{{"flex", "day"}, {}}), alternatives(ticket));
   EXPECT_EQ((ids_t{{"single"}, {}}), alternatives(app));
-  EXPECT_EQ((ids_t{{"single"}, {}}), alternatives(fare_profile{}));
+  EXPECT_EQ((ids_t{{"single", "day"}, {}}), alternatives(fare_profile{}));
 }
 
 // MBTA-like: T1 and T3 are buses (1.70), T2 is the subway (2.40). Two
