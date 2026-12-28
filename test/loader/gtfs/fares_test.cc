@@ -1285,16 +1285,17 @@ TEST(fares, unpriced_leg_does_not_decide_other_legs) {
 namespace {
 
 // GTFS fare_product_ids per effective fare leg of the bought products
-// (`list` = &picked_products::products_) or the alternatives
-// (&picked_products::alternatives_).
-std::vector<std::vector<std::string>> picked_product_ids(
+// (`list` = &fare_leg_products::picked_) or the alternatives
+// (&fare_leg_products::alternatives_).
+std::vector<std::vector<std::string>> fare_leg_product_ids(
     timetable const& tt,
     feed_fares const& s,
-    vector_map<effective_fare_leg_idx_t, picked_products> const& picked,
-    std::vector<picked_product> picked_products::* const list) {
+    vector_map<effective_fare_leg_idx_t, fare_leg_products> const&
+        products_per_leg,
+    std::vector<fare_product_ref> fare_leg_products::* const list) {
   auto const& f = tt.fares_[s.src_];
-  return utl::to_vec(picked, [&](picked_products const& x) {
-    return utl::to_vec(x.*list, [&](picked_product const& y) {
+  return utl::to_vec(products_per_leg, [&](fare_leg_products const& x) {
+    return utl::to_vec(x.*list, [&](fare_product_ref const& y) {
       return std::string{tt.strings_.get(f.fare_product_id_[y.product_idx_])};
     });
   });
@@ -1316,9 +1317,9 @@ std::vector<effective_fare_leg_idx_t> legs_without_leg_rules(
 // Effective fare legs marked as unpriced in the profile.
 std::vector<effective_fare_leg_idx_t> unpriced_legs(fare_profile const& p) {
   auto legs = std::vector<effective_fare_leg_idx_t>{};
-  for (auto l = effective_fare_leg_idx_t{0U}; l != p.picked_products_.size();
+  for (auto l = effective_fare_leg_idx_t{0U}; l != p.fare_leg_products_.size();
        ++l) {
-    if (p.picked_products_[l].unpriced_) {
+    if (p.fare_leg_products_[l].unpriced_) {
       legs.push_back(l);
     }
   }
@@ -1354,13 +1355,13 @@ TEST(fares, profile_picked_products_and_unpriced_legs) {
   EXPECT_EQ(fare_profile{}, p);
   EXPECT_EQ(
       (std::vector<std::vector<std::string>>{{"gratuit"}, {"gratuit"}, {}}),
-      picked_product_ids(tt, s, p.picked_products_,
-                         &picked_products::products_));
+      fare_leg_product_ids(tt, s, p.fare_leg_products_,
+                           &fare_leg_products::picked_));
   for (auto const l :
        {effective_fare_leg_idx_t{0U}, effective_fare_leg_idx_t{1U}}) {
-    ASSERT_EQ(1U, p.picked_products_[l].products_.size());
+    ASSERT_EQ(1U, p.fare_leg_products_[l].picked_.size());
     EXPECT_EQ(fare_media_idx_t{1U},
-              p.picked_products_[l].products_.front().product_->media_);
+              p.fare_leg_products_[l].picked_.front().product_->media_);
   }
   EXPECT_EQ(std::vector{effective_fare_leg_idx_t{2U}}, unpriced_legs(p));
 
@@ -1729,8 +1730,8 @@ TEST(fares, cheapest_rule_and_row_per_profile) {
   auto const alternatives = [&](fare_profile const& pr) {
     auto const it = utl::find(o.profiles_, pr);
     EXPECT_NE(end(o.profiles_), it);
-    return picked_product_ids(tt, s, it->picked_products_,
-                              &picked_products::alternatives_);
+    return fare_leg_product_ids(tt, s, it->fare_leg_products_,
+                                &fare_leg_products::alternatives_);
   };
   using ids_t = std::vector<std::vector<std::string>>;
   EXPECT_EQ((ids_t{{"flex", "day"}, {}}), alternatives(ticket));
@@ -1859,8 +1860,8 @@ TEST(fares, picked_products_sum_up_to_total) {
   auto const p = picked_profile(s, fare_media_idx_t{0U});
   EXPECT_EQ(
       (std::vector<std::vector<std::string>>{{"bart"}, {"credit", "muni"}, {}}),
-      picked_product_ids(tt, s, p.picked_products_,
-                         &picked_products::products_));
+      fare_leg_product_ids(tt, s, p.fare_leg_products_,
+                           &fare_leg_products::picked_));
   EXPECT_EQ(std::vector{effective_fare_leg_idx_t{2U}},
             legs_without_leg_rules(s.options_.front()));
   ASSERT_TRUE(p.total_.has_value());
@@ -1883,8 +1884,8 @@ TEST(fares, picked_products_ab_transfer) {
   auto const s = single_feed_fares(tt, nullptr, *results.begin());
   auto const p = picked_profile(s, fare_media_idx_t{0U});
   EXPECT_EQ((std::vector<std::vector<std::string>>{{"transfer"}, {}, {}}),
-            picked_product_ids(tt, s, p.picked_products_,
-                               &picked_products::products_));
+            fare_leg_product_ids(tt, s, p.fare_leg_products_,
+                                 &fare_leg_products::picked_));
   EXPECT_EQ(
       (std::vector{effective_fare_leg_idx_t{0U}, effective_fare_leg_idx_t{1U},
                    effective_fare_leg_idx_t{2U}}),

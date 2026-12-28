@@ -192,14 +192,14 @@ struct fare_transfer {
   interval<effective_fare_leg_idx_t> legs_;
 };
 
-struct picked_product {
+struct fare_product_ref {
   fare_product_idx_t product_idx_;
   fares::fare_product const* product_;
 };
 
-struct picked_products {
-  std::vector<picked_product> products_;
-  std::vector<picked_product> alternatives_;
+struct fare_leg_products {
+  std::vector<fare_product_ref> picked_;
+  std::vector<fare_product_ref> alternatives_;
   bool unpriced_{false};
 };
 
@@ -211,7 +211,7 @@ struct fare_profile {
   rider_category_idx_t rider_category_{rider_category_idx_t::invalid()};
   fare_media_idx_t media_{fare_media_idx_t::invalid()};
   std::optional<price> total_{std::nullopt};
-  vector_map<effective_fare_leg_idx_t, picked_products> picked_products_{};
+  vector_map<effective_fare_leg_idx_t, fare_leg_products> fare_leg_products_{};
 };
 
 struct fare_option {

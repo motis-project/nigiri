@@ -378,11 +378,11 @@ auto leg_products(std::span<fares::fare_leg_rule const> rules) {
 }
 
 // min price over all product rows of the products (applicable for the profile)
-std::optional<picked_product> cheapest(fares const& f,
-                                       fare_profile const& pr,
-                                       fare_media_idx_t const media,
-                                       auto&& products) {
-  auto min = std::optional<picked_product>{};
+std::optional<fare_product_ref> cheapest(fares const& f,
+                                         fare_profile const& pr,
+                                         fare_media_idx_t const media,
+                                         auto&& products) {
+  auto min = std::optional<fare_product_ref>{};
   for (auto const p : products) {
     for (auto const& x : f.fare_products_[p]) {
       if (is_applicable(f, pr, x) &&
@@ -391,7 +391,7 @@ std::optional<picked_product> cheapest(fares const& f,
           (!min || x.price_.amount_ < min->product_->price_.amount_ ||
            (x.price_.amount_ == min->product_->price_.amount_ &&
             x.media_ == pr.media_ && min->product_->media_ != pr.media_))) {
-        min = picked_product{p, &x};
+        min = fare_product_ref{p, &x};
       }
     }
   }
@@ -452,7 +452,7 @@ std::optional<cost_t> price_of(fares const& f,
   auto sum = cost_t{0};
   auto missing = false;
   auto const add = [&](effective_fare_leg_idx_t,
-                       std::optional<picked_product> const& x) {
+                       std::optional<fare_product_ref> const& x) {
     if (x.has_value()) {
       sum += x->product_->price_.amount_;
     } else {
@@ -605,14 +605,14 @@ fare_profile price_profile(fares const& f,
   auto p = pr;
   auto const n_legs =
       cover.empty() ? 0U : to_idx(cover.back()->transfer_.legs_.to_);
-  p.picked_products_.resize(n_legs);
+  p.fare_leg_products_.resize(n_legs);
   auto total = cost_t{0};
   auto transfer_total = cost_t{0};
   auto currencies = std::vector<string_idx_t>{};
   auto const buy = [&](effective_fare_leg_idx_t const l,
-                       std::optional<picked_product> const& x) {
+                       std::optional<fare_product_ref> const& x) {
     if (x.has_value()) {
-      p.picked_products_[l].products_.push_back(*x);
+      p.fare_leg_products_[l].picked_.push_back(*x);
       transfer_total += x->product_->price_.amount_;
       currencies.push_back(x->product_->price_.currency_);
     }
@@ -624,33 +624,33 @@ fare_profile price_profile(fares const& f,
     transfer_total = cost_t{0};
     for_each_cheapest_product(f, pr, media, *t, buy);
     total += std::max(transfer_total, cost_t{0});
-    auto& first_leg_products = p.picked_products_[t->transfer_.legs_.from_];
+    auto& first_leg_products = p.fare_leg_products_[t->transfer_.legs_.from_];
     first_leg_products.unpriced_ =
-        t->transfer_.rules_.empty() && first_leg_products.products_.empty();
+        t->transfer_.rules_.empty() && first_leg_products.picked_.empty();
     for (auto const l : t->transfer_.legs_) {
       if (covered_by_transfer(t->transfer_, l)) {
         continue;
       }
-      auto& picked_at_leg = p.picked_products_[l];
+      auto& products_at_leg = p.fare_leg_products_[l];
       auto const& rules = t->leg_rules_[to_idx(l - t->transfer_.legs_.from_)];
       for (auto const product : leg_products(rules)) {
-        auto const is_listed = [&](picked_product const& x) {
+        auto const is_listed = [&](fare_product_ref const& x) {
           return x.product_idx_ == product;
         };
         if (product == fare_product_idx_t::invalid() ||
-            utl::any_of(picked_at_leg.products_, is_listed) ||
-            utl::any_of(picked_at_leg.alternatives_, is_listed)) {
+            utl::any_of(products_at_leg.picked_, is_listed) ||
+            utl::any_of(products_at_leg.alternatives_, is_listed)) {
           continue;
         }
         if (auto const x = cheapest(f, pr, fare_media_idx_t::invalid(),
                                     sv::single(product));
             x.has_value()) {
-          picked_at_leg.alternatives_.push_back(*x);
+          products_at_leg.alternatives_.push_back(*x);
         }
       }
       sr::stable_sort(
-          picked_at_leg.alternatives_, {},
-          [](picked_product const& x) { return x.product_->price_.amount_; });
+          products_at_leg.alternatives_, {},
+          [](fare_product_ref const& x) { return x.product_->price_.amount_; });
     }
   }
   if (sr::adjacent_find(currencies, sr::not_equal_to{}) == currencies.end()) {
