@@ -550,8 +550,8 @@ std::vector<profile_summary_t> profiles(timetable const& tt,
     return profile_summary_t{
         p, p.total_.transform([](price const& x) { return x.amount_; }),
         std::string{p.total_
-                        .transform([&](price const& x) {
-                          return tt.strings_.get(x.currency_);
+                        .and_then([&](price const& x) {
+                          return tt.strings_.try_get(x.currency_);
                         })
                         .value_or("")}};
   });
