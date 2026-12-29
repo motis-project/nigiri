@@ -142,10 +142,10 @@ hash_map<std::string, fare_product_idx_t> parse_products(
             });
 
         f.fare_products_[product_idx].push_back(fares::fare_product{
-            .amount_ = static_cast<cost_t>(std::llround(*r.amount_ * 1000.0)),
+            .price_ = {static_cast<cost_t>(std::llround(*r.amount_ * 1000.0)),
+                       tt.strings_.store(r.currency_->view())},
             .name_ = tt.strings_.store(r.fare_product_name_->view()),
             .media_ = *fare_media,
-            .currency_code_ = tt.strings_.store(r.currency_->view()),
             .rider_category_ = *rider_category});
       });
   return m;
@@ -561,6 +561,13 @@ void parse_fare_transfer_rules(
         if (!from_leg_group || !to_leg_group || !fare_product ||
             !filter_fare_product) {
           return;
+        }
+
+        if (*from_leg_group != leg_group_idx_t::invalid()) {
+          f.concrete_from_leg_groups_.emplace(*from_leg_group);
+        }
+        if (*to_leg_group != leg_group_idx_t::invalid()) {
+          f.concrete_to_leg_groups_.emplace(*to_leg_group);
         }
 
         f.fare_transfer_rules_.push_back(fares::fare_transfer_rule{
