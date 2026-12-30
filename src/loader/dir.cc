@@ -1,13 +1,19 @@
 #include "nigiri/loader/dir.h"
 
+#include <algorithm>
+#include <limits>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <variant>
 #include <vector>
 
 #include "fmt/ostream.h"
 
+#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
 #include "miniz.h"
+#define ZLIB_CONST
+#include "zlib.h"
 #include "zstd.h"
 
 #include "cista/mmap.h"
@@ -115,6 +121,38 @@ std::filesystem::path get_file_path(mz_zip_archive* ar,
                                     mz_uint32 const file_idx) {
   return get_stat(ar, file_idx).m_filename;
 }
+bool inflate_raw(std::span<std::uint8_t const> in,
+                 std::span<std::uint8_t> out) {
+  if (out.empty()) {
+    return true;
+  }
+
+  constexpr auto const kMaxChunk =
+      std::size_t{std::numeric_limits<uInt>::max()};
+
+  auto s = z_stream{};
+  if (inflateInit2_(&s, -MAX_WBITS, ZLIB_VERSION,
+                    static_cast<int>(sizeof(z_stream))) != Z_OK) {
+    return false;
+  }
+
+  s.next_in = in.data();
+  s.next_out = out.data();
+  auto r = Z_OK;
+  while (r == Z_OK) {
+    auto const in_left =
+        static_cast<std::size_t>(in.data() + in.size() - s.next_in);
+    auto const out_left =
+        static_cast<std::size_t>(out.data() + out.size() - s.next_out);
+    s.avail_in = static_cast<uInt>(std::min(in_left, kMaxChunk));
+    s.avail_out = static_cast<uInt>(std::min(out_left, kMaxChunk));
+    r = inflate(&s, Z_NO_FLUSH);
+  }
+  auto const is_complete =
+      r == Z_STREAM_END && s.next_out == out.data() + out.size();
+  inflateEnd(&s);
+  return is_complete;
+}
 struct zip_file_content final : public file::content {
   zip_file_content() = delete;
   zip_file_content(zip_file_content const&) = delete;
@@ -127,21 +165,27 @@ struct zip_file_content final : public file::content {
                    mz_uint32 const file_idx) {
     auto const file_stat = get_stat(ar, file_idx);
     buf_.resize(file_stat.m_uncomp_size);
-    if (file_stat.m_method == kZstdMethod) {
+    if (file_stat.m_method == kZstdMethod ||
+        file_stat.m_method == MZ_DEFLATED) {
       auto compressed = std::vector<std::uint8_t>(file_stat.m_comp_size);
       auto const r = mz_zip_reader_extract_to_mem(
           ar, file_idx, compressed.data(), compressed.size(),
           MZ_ZIP_FLAG_COMPRESSED_DATA);
       utl::verify(r == MZ_TRUE, "cannot extract file {} from zip: {}", p,
                   mz_zip_get_error_string(mz_zip_get_last_error(ar)));
-      auto const n = ZSTD_decompress(buf_.data(), buf_.size(),
-                                     compressed.data(), compressed.size());
-      utl::verify(!ZSTD_isError(n), "cannot decompress file {} from zip: {}", p,
-                  ZSTD_getErrorName(n));
-      utl::verify(n == buf_.size() &&
-                      mz_crc32(MZ_CRC32_INIT, buf_.data(), buf_.size()) ==
-                          file_stat.m_crc32,
-                  "cannot decompress file {} from zip: size/crc mismatch", p);
+      if (file_stat.m_method == kZstdMethod) {
+        auto const n = ZSTD_decompress(buf_.data(), buf_.size(),
+                                       compressed.data(), compressed.size());
+        utl::verify(!ZSTD_isError(n), "cannot decompress file {} from zip: {}",
+                    p, ZSTD_getErrorName(n));
+        utl::verify(n == buf_.size(),
+                    "cannot decompress file {} from zip: size mismatch", p);
+      } else {
+        utl::verify(inflate_raw(compressed, buf_),
+                    "cannot decompress file {} from zip", p);
+      }
+      utl::verify(crc32_z(0U, buf_.data(), buf_.size()) == file_stat.m_crc32,
+                  "cannot decompress file {} from zip: crc mismatch", p);
       return;
     }
     auto const r =
