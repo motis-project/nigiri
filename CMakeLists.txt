@@ -102,7 +102,6 @@ target_link_libraries(
   date
   miniz
   date-tz
-  wyhash
   unordered_dense
   gtfsrt
   oh

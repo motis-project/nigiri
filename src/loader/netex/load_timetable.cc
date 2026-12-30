@@ -12,8 +12,6 @@
 #include "cista/hash.h"
 #include "cista/mmap.h"
 
-#include "wyhash.h"
-
 #include "pugixml.hpp"
 
 #include "utl/concat.h"

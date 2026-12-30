@@ -12,8 +12,6 @@
 #include "cista/hash.h"
 #include "cista/mmap.h"
 
-#include "wyhash.h"
-
 #include "nigiri/loader/get_index.h"
 #include "nigiri/loader/gtfs/agency.h"
 #include "nigiri/loader/gtfs/calendar.h"

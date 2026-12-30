@@ -62,10 +62,6 @@
   url=git@github.com:motis-project/utl.git
   branch=master
   commit=d61ed1258dd43f4b81bf8608ef267b626a405f55
-[wyhash]
-  url=git@github.com:motis-project/wyhash.git
-  branch=master
-  commit=1e012b57fc2227a9e583a57e2eacb3da99816d99
 [yaml-cpp]
   url=git@github.com:triptix-tech/yaml-cpp.git
   branch=master
