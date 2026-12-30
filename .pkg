@@ -74,3 +74,7 @@
   url=git@github.com:motis-project/zstd.git
   branch=zstd-1.6.0
   commit=d13b627a8ad590d3d3623e7cf956d79f1f1886a9
+[zlib-ng]
+  url=git@github.com:motis-project/zlib-ng.git
+  branch=zlib-ng-2.3.3
+  commit=70bec578d89a20cd8e40999898bb14fd467de2a8
