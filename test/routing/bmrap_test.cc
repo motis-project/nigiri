@@ -1053,9 +1053,9 @@ TEST(bmrap, cancel_at_every_check) {
       auto n_checks = 0U;
       auto c = ctx::cancel_conditions{
           .should_cancel_ = [&]() { return n_checks++ == n; }};
-      ctx::this_cancel_conditions = &c;
+      ctx::set_cancel_conditions(&c);
       auto const reset =
-          utl::finally{[]() { ctx::this_cancel_conditions = nullptr; }};
+          utl::finally{[]() { ctx::set_cancel_conditions(nullptr); }};
       try {
         run();
         return false;
