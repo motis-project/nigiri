@@ -196,6 +196,7 @@ if (NIGIRI_CUDA)
   target_include_directories(nigiri-gpu PUBLIC include ${CUDAToolkit_INCLUDE_DIRS})
   target_link_libraries(nigiri-gpu PRIVATE cista ctx fmt date unordered_dense geo utl)
   target_link_libraries(nigiri-gpu PUBLIC CUDA::cudart)
+  target_link_libraries(nigiri-gpu INTERFACE nigiri)
 
   target_compile_definitions(nigiri-gpu PUBLIC NIGIRI_CUDA)
   target_compile_definitions(nigiri PUBLIC NIGIRI_CUDA)
