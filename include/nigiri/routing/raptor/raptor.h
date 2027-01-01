@@ -7,6 +7,8 @@
 #include <span>
 #include <vector>
 
+#include "utl/verify.h"
+
 #include "ctx/cancel.h"
 
 #include "nigiri/common/delta_t.h"
@@ -86,7 +88,7 @@ struct raptor {
         n_locations_{Rt ? rtt->n_locations() : tt_.n_locations()},
         n_routes_{tt.n_routes()},
         n_rt_transports_{Rt ? rtt->n_rt_transports() : 0U},
-        state_{state.resize(n_locations_, n_routes_, n_rt_transports_)},
+        state_{state.resize(n_locations_, n_routes_, n_rt_transports_, Vias)},
         tmp_{state_.get_tmp<Vias>()},
         best_{state_.get_best<Vias>()},
         round_times_{state.get_round_times<Vias>()},
@@ -101,9 +103,6 @@ struct raptor {
     dest_.set(tt, rtt, q, SearchDir, with_lb && kUseLowerBounds);
     assert(Vias == via_stops_.size());
 
-    if constexpr (SearchMode == search_mode::kOneToAll) {
-      state_.one_to_all_arrivals_.resize(kMaxTransfers + 2U, n_locations_);
-    }
     reset_arrivals();
 
     if (is_intermodal_dest()) {
@@ -127,6 +126,8 @@ struct raptor {
   bounds_view fill_bounds(std::size_t const n_rows, unsigned const slot = 0U) {
     auto& s = state_;
     auto const n = static_cast<std::size_t>(s.n_locations_);
+    utl::verify(s.bounds_storage_[slot].size() >= n * (Vias + 1U) * kNRounds,
+                "fill_bounds: slot {} not allocated", slot);
 
     auto const src = std::as_const(s).template get_round_times<Vias>();
     auto* const data = s.bounds_storage_[slot].data();
@@ -208,7 +209,7 @@ struct raptor {
     utl::fill(time_at_dest_, kInvalid);
     round_times_.reset(kInvalidArray);
     if constexpr (SearchMode == search_mode::kOneToAll) {
-      utl::fill(state_.one_to_all_arrivals_.entries_, kInvalid);
+      state_.get_one_to_all_arrivals().reset(kInvalid);
     }
   }
 
@@ -509,6 +510,7 @@ private:
   }
 
   void update_one_to_all_arrivals(unsigned const k) {
+    auto arrivals = state_.get_one_to_all_arrivals();
     for (auto i = 0U; i != n_locations_; ++i) {
       auto const l = location_idx_t{i};
 
@@ -516,13 +518,13 @@ private:
       auto const base = Rt ? rtt_->base(l) : tt_.base(l);
 
       // Take best over all transport arrivals.
-      auto& by_transport = state_.one_to_all_arrivals_[k][to_idx(base)];
+      auto& by_transport = arrivals[k][to_idx(base)];
       by_transport = get_best(by_transport, tmp_[i][Vias]);
 
       // Take best over all walk arrivals.
       // (also contains unqualified transfer rule sides)
       if (base == l) {
-        auto& at_stop = state_.one_to_all_arrivals_[k][i];
+        auto& at_stop = arrivals[k][i];
         at_stop = get_best(at_stop, round_times_[k][i][Vias]);
       }
     }

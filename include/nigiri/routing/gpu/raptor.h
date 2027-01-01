@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "nigiri/common/delta_t.h"
+#include "nigiri/constants.h"
 #include "nigiri/routing/clasz_mask.h"
 #include "nigiri/routing/filter_mask.h"
 #include "nigiri/routing/journey.h"
@@ -26,7 +27,7 @@
 namespace nigiri::routing::gpu {
 
 struct gpu_limits {
-  std::uint32_t rt_locations_{8192U};
+  std::uint32_t rt_locations_{kRtLocationCapacity};
   std::uint32_t rt_transports_{1U << 21U};
   std::optional<std::uint32_t> mc_et_tasks_{};
   std::optional<std::uint32_t> mc_boardings_{};
