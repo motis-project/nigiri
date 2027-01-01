@@ -8,7 +8,7 @@
 #include <variant>
 #include <vector>
 
-#include "fmt/ostream.h"
+#include "fmt/std.h"
 
 #define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
 #include "miniz.h"
@@ -21,9 +21,6 @@
 #include "utl/parser/cstr.h"
 #include "utl/to_vec.h"
 #include "utl/verify.h"
-
-template <>
-struct fmt::formatter<std::filesystem::path> : ostream_formatter {};
 
 namespace nigiri::loader {
 
