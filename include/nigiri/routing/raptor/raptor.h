@@ -103,9 +103,6 @@ struct raptor {
     dest_.set(tt, rtt, q, SearchDir, with_lb && kUseLowerBounds);
     assert(Vias == via_stops_.size());
 
-    if constexpr (SearchMode == search_mode::kOneToAll) {
-      state_.one_to_all_arrivals_.resize(kMaxTransfers + 2U, n_locations_);
-    }
     reset_arrivals();
 
     if (is_intermodal_dest()) {
@@ -212,7 +209,7 @@ struct raptor {
     utl::fill(time_at_dest_, kInvalid);
     round_times_.reset(kInvalidArray);
     if constexpr (SearchMode == search_mode::kOneToAll) {
-      utl::fill(state_.one_to_all_arrivals_.entries_, kInvalid);
+      state_.get_one_to_all_arrivals().reset(kInvalid);
     }
   }
 
@@ -513,6 +510,7 @@ private:
   }
 
   void update_one_to_all_arrivals(unsigned const k) {
+    auto arrivals = state_.get_one_to_all_arrivals();
     for (auto i = 0U; i != n_locations_; ++i) {
       auto const l = location_idx_t{i};
 
@@ -520,13 +518,13 @@ private:
       auto const base = Rt ? rtt_->base(l) : tt_.base(l);
 
       // Take best over all transport arrivals.
-      auto& by_transport = state_.one_to_all_arrivals_[k][to_idx(base)];
+      auto& by_transport = arrivals[k][to_idx(base)];
       by_transport = get_best(by_transport, tmp_[i][Vias]);
 
       // Take best over all walk arrivals.
       // (also contains unqualified transfer rule sides)
       if (base == l) {
-        auto& at_stop = state_.one_to_all_arrivals_[k][i];
+        auto& at_stop = arrivals[k][i];
         at_stop = get_best(at_stop, round_times_[k][i][Vias]);
       }
     }

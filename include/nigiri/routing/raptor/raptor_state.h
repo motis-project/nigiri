@@ -7,7 +7,6 @@
 #include "date/date.h"
 
 #include "cista/containers/bitvec.h"
-#include "cista/containers/flat_matrix.h"
 
 #include "nigiri/common/delta_t.h"
 #include "nigiri/common/flat_matrix_view.h"
@@ -88,6 +87,18 @@ struct raptor_state {
             n_locations_};
   }
 
+  flat_matrix_view<delta_t> get_one_to_all_arrivals() {
+    return {{bounds_storage_[0].data(), n_locations_ * kNRounds},
+            kNRounds,
+            n_locations_};
+  }
+
+  flat_matrix_view<delta_t const> get_one_to_all_arrivals() const {
+    return {{bounds_storage_[0].data(), n_locations_ * kNRounds},
+            kNRounds,
+            n_locations_};
+  }
+
   bool skip_optimize_footpaths_{false};
 
   std::array<destinations, 2U> dest_;
@@ -98,7 +109,6 @@ struct raptor_state {
   std::vector<delta_t> best_storage_;
   std::vector<delta_t> round_times_storage_;
   std::array<std::vector<delta_t>, 2U> bounds_storage_;
-  cista::raw::flat_matrix<delta_t> one_to_all_arrivals_;
   bitvec station_mark_;
   bitvec prev_station_mark_;
   bitvec route_mark_;

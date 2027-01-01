@@ -884,7 +884,8 @@ TEST(
           .start_ = to_offsets("A"),
           .max_travel_time_ = 4_hours,  // Exact limit
       };
-      auto state = nigiri::routing::one_to_all<kSearchDir>(tt, nullptr, q);
+      auto state = routing::raptor_state{};
+      routing::one_to_all<kSearchDir>(tt, nullptr, state, q);
 
       ASSERT_TRUE(is_reachable(state, to_location_idx("I"),
                                kUnreachable));  // 122 minutes
@@ -905,7 +906,8 @@ TEST(
           .start_ = to_offsets("A"),
           .max_travel_time_ = 4_hours + 4_minutes,  // Exact limit - 1 minute
       };
-      auto state = nigiri::routing::one_to_all<kSearchDir>(tt, &rtt, q);
+      auto state = routing::raptor_state{};
+      routing::one_to_all<kSearchDir>(tt, &rtt, state, q);
 
       ASSERT_TRUE(is_reachable(state, to_location_idx("I"),
                                kUnreachable));  // 122 + 5 minutes
@@ -957,7 +959,8 @@ TEST(
         .start_ = to_offsets("D"),
         .max_travel_time_ = 3_hours,
     };
-    auto state = nigiri::routing::one_to_all<kSearchDir>(tt, &rtt, q);
+    auto state = routing::raptor_state{};
+    routing::one_to_all<kSearchDir>(tt, &rtt, state, q);
 
     ASSERT_TRUE(
         is_reachable(state, to_location_idx("B"), kUnreachable));  // 62 minutes
@@ -980,7 +983,8 @@ TEST(
         .start_time_ = start_time,
         .start_ = {{to_location_idx("F"), 10_minutes, 0U}},
     };
-    auto state = nigiri::routing::one_to_all<kSearchDir>(tt, &rtt, q);
+    auto state = routing::raptor_state{};
+    routing::one_to_all<kSearchDir>(tt, &rtt, state, q);
 
     // F -> S leaves 11:15
     EXPECT_TRUE(is_reachable(state, to_location_idx("S"), kUnreachable));
@@ -1004,7 +1008,8 @@ TEST(
         .start_ = {{to_location_idx("S"), 10_minutes, 0U}},
         .max_travel_time_ = 110_minutes,  // Exact limit for backward search
     };
-    auto state = nigiri::routing::one_to_all<kSearchDir>(tt, &rtt, q);
+    auto state = routing::raptor_state{};
+    routing::one_to_all<kSearchDir>(tt, &rtt, state, q);
 
     // F -> S arrives 12:15
     EXPECT_TRUE(is_reachable(state, to_location_idx("F"), kUnreachable));

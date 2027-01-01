@@ -287,9 +287,12 @@ inline one_to_all_result one_to_all(timetable const& tt,
                                     std::string_view const hhmm) {
   auto const q = routing::query{.start_time_ = at(hhmm),
                                 .start_ = {{lidx(tt, from), 0_minutes, 0U}}};
-  auto state = dir == direction::kForward
-                   ? routing::one_to_all<direction::kForward>(tt, rtt, q)
-                   : routing::one_to_all<direction::kBackward>(tt, rtt, q);
+  auto state = routing::raptor_state{};
+  if (dir == direction::kForward) {
+    routing::one_to_all<direction::kForward>(tt, rtt, state, q);
+  } else {
+    routing::one_to_all<direction::kBackward>(tt, rtt, state, q);
+  }
   auto const fastest = routing::get_fastest_one_to_all_offsets(
       tt, state, dir, lidx(tt, to), at(hhmm), q.max_transfers_);
   return {fastest, std::move(state)};
