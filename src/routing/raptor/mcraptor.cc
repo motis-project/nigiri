@@ -805,8 +805,6 @@ void mcraptor<SearchDir, Criteria>::copy_guide_labels() {
   }
   g.stops_.clear();
   g.labels_.clear();
-  g.begin_.resize(state_.bag_.bags_.size());
-  g.n_.resize(state_.bag_.bags_.size(), 0U);
   state_.bag_.touched_.for_each_set_bit([&](auto const i) {
     auto const l = static_cast<std::uint32_t>(i);
     auto const bag = state_.bag_.span(l);

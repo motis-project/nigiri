@@ -30,6 +30,10 @@ raptor_state& raptor_state::resize(unsigned const n_locations,
   prev_station_mark_.resize(n_locations);
   route_mark_.resize(n_routes);
   rt_transport_mark_.resize(n_rt_transports);
+  for (auto& d : dest_) {
+    d.dist_to_dest_.reserve(n_locations);
+    d.lb_.reserve(n_locations);
+  }
   return *this;
 }
 
@@ -38,6 +42,10 @@ raptor_state& raptor_state::resize_mc(unsigned const n_locations,
                                       unsigned const n_rt_transports) {
   mc_.resize(n_locations, n_routes, n_rt_transports);
   grow(bounds_storage_[1], std::size_t{n_locations} * kNRounds);
+  for (auto& g : mc_.guide_) {
+    grow(g.begin_, n_locations);
+    grow(g.n_, n_locations);
+  }
   return *this;
 }
 
