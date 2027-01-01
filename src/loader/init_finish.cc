@@ -5,8 +5,6 @@
 
 #include "utl/enumerate.h"
 
-#include "geo/box.h"
-
 #include "nigiri/loader/apply_transfer_rules.h"
 #include "nigiri/loader/build_footpaths.h"
 #include "nigiri/loader/build_lb_graph.h"
@@ -46,14 +44,9 @@ void register_special_stations(timetable& tt, import_context& ctx) {
 }
 
 void build_location_tree(timetable& tt) {
-  for (auto l = location_idx_t{0U}; l != tt.n_locations(); ++l) {
-    if (tt.locations_.is_virt(l)) {
-      continue;
-    }
-    auto box = geo::box{};
-    box.extend(tt.locations_.coordinates_[l]);
-    tt.locations_.rtree_.insert(box.min_.lnglat_float(),
-                                box.max_.lnglat_float(), l);
+  for (auto l = location_idx_t{kNSpecialStations}; l != tt.n_locations(); ++l) {
+    auto const pos = tt.locations_.coordinates_[l].lnglat_float();
+    tt.locations_.rtree_.insert(pos, pos, l);
   }
 }
 
@@ -293,6 +286,7 @@ void finalize(timetable& tt,
                      opt.merge_dupes_intra_src_, opt.merge_dupes_inter_src_,
                      opt.merge_identical_, opt.merge_stats_dir_, opt.src_tags_);
   }
+  build_location_tree(tt);
   auto walks = build_footpaths(tt, ctx, opt);
   apply_transfer_rules(tt, ctx, shapes, walks);
   {
@@ -319,7 +313,6 @@ void finalize(timetable& tt,
     ctx.children_ = {};
   }
   rebuild_route_traffic_days(tt, ctx);
-  build_location_tree(tt);
   assign_stops_to_flex_areas(tt);
   assign_importance(tt);
   correct_color_contrast(tt);
