@@ -7,6 +7,8 @@
 #include <span>
 #include <vector>
 
+#include "utl/verify.h"
+
 #include "ctx/cancel.h"
 
 #include "nigiri/common/delta_t.h"
@@ -86,7 +88,7 @@ struct raptor {
         n_locations_{Rt ? rtt->n_locations() : tt_.n_locations()},
         n_routes_{tt.n_routes()},
         n_rt_transports_{Rt ? rtt->n_rt_transports() : 0U},
-        state_{state.resize(n_locations_, n_routes_, n_rt_transports_)},
+        state_{state.resize(n_locations_, n_routes_, n_rt_transports_, Vias)},
         tmp_{state_.get_tmp<Vias>()},
         best_{state_.get_best<Vias>()},
         round_times_{state.get_round_times<Vias>()},
@@ -127,6 +129,8 @@ struct raptor {
   bounds_view fill_bounds(std::size_t const n_rows, unsigned const slot = 0U) {
     auto& s = state_;
     auto const n = static_cast<std::size_t>(s.n_locations_);
+    utl::verify(s.bounds_storage_[slot].size() >= n * (Vias + 1U) * kNRounds,
+                "fill_bounds: slot {} not allocated", slot);
 
     auto const src = std::as_const(s).template get_round_times<Vias>();
     auto* const data = s.bounds_storage_[slot].data();

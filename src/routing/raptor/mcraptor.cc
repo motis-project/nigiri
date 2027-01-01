@@ -33,9 +33,11 @@ mcraptor<SearchDir, Criteria>::mcraptor(timetable const& tt,
                                         bool const fill_dest)
     : tt_{tt},
       rtt_{rtt},
-      state_{state.mc_.resize(n_search_locations(tt, rtt),
-                              tt.n_routes(),
-                              rtt != nullptr ? rtt->n_rt_transports() : 0U)},
+      state_{state
+                 .resize_mc(n_search_locations(tt, rtt),
+                            tt.n_routes(),
+                            rtt != nullptr ? rtt->n_rt_transports() : 0U)
+                 .mc_},
       dest_{state.dest_[kFwd ? 0U : 1U]},
       start_{.offsets_ = &q.start_,
              .mode_ = q.start_match_mode_,
