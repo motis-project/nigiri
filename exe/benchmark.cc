@@ -22,7 +22,8 @@
 
 #include "date/date.h"
 
-#include "yaml-cpp/yaml.h"
+#include "glaze/glaze.hpp"
+#include "glaze/yaml.hpp"
 
 #include "cista/reflection/comparable.h"
 
@@ -257,6 +258,29 @@ struct result_set {
   std::vector<std::optional<double>> latencies_{};
 };
 
+struct rt_dump_config {
+  struct feed {
+    std::string url_;
+    std::string protocol_{"gtfsrt"};
+  };
+  struct dataset {
+    std::string path_;
+    std::vector<feed> rt_;
+  };
+  struct timetable {
+    std::map<std::string, dataset> datasets_;
+  };
+  timetable timetable_;
+};
+
+template <typename T>
+  requires(glz::type_name<T>.starts_with("rt_dump_config"))
+struct glz::meta<T> {
+  static constexpr auto rename_key(std::string_view const k) {
+    return k.substr(0, k.size() - 1);
+  }
+};
+
 rt_timetable load_rt_dump(timetable const& tt,
                           std::filesystem::path const& dump,
                           std::filesystem::path const& config,
@@ -281,28 +305,26 @@ rt_timetable load_rt_dump(timetable const& tt,
         src);
   }
 
-  auto datasets = std::map<std::string, YAML::Node>{};
-  for (auto const& d :
-       YAML::LoadFile(config.generic_string())["timetable"]["datasets"]) {
-    datasets.emplace(d.first.as<std::string>(), d.second);
-  }
+  auto const yaml = utl::read_file(config.generic_string().c_str());
+  utl::verify(yaml.has_value(), "could not read {}", config.generic_string());
+  auto c = rt_dump_config{};
+  auto const ec =
+      glz::read<glz::yaml::yaml_opts{.error_on_unknown_keys = false}>(c, *yaml);
+  utl::verify(!ec, "config: {}", glz::format_error(ec, *yaml));
 
   utl::verify(tt.external_interval().contains(now),
               "--rt_now {} outside the timetable {}", now,
               tt.external_interval());
   auto rtt = rt::create_rt_timetable(tt, date::floor<date::days>(now));
   auto n_feeds = 0U;
-  for (auto const& [tag, d] : datasets) {
+  for (auto const& [tag, d] : c.timetable_.datasets_) {
     auto const src =
-        src_of.find(std::filesystem::path{d["path"].as<std::string>()}
-                        .filename()
-                        .generic_string());
-    for (auto const& ep : d["rt"]) {
-      if (src == end(src_of) ||
-          ep["protocol"].as<std::string>("gtfsrt") != "gtfsrt") {
+        src_of.find(std::filesystem::path{d.path_}.filename().generic_string());
+    for (auto const& ep : d.rt_) {
+      if (src == end(src_of) || ep.protocol_ != "gtfsrt") {
         continue;
       }
-      auto url = ep["url"].as<std::string>();
+      auto url = ep.url_;
       std::ranges::replace_if(
           url,
           [](char const c) {

@@ -62,10 +62,10 @@
   url=git@github.com:motis-project/utl.git
   branch=master
   commit=d61ed1258dd43f4b81bf8608ef267b626a405f55
-[yaml-cpp]
-  url=git@github.com:triptix-tech/yaml-cpp.git
-  branch=master
-  commit=39f737443b05e4135e697cb91c2b7b18095acd53
+[glaze]
+  url=git@github.com:motis-project/glaze.git
+  branch=main
+  commit=0bb872bee293e0a4524bd155c7bb36178a72c3bd
 [icu]
   url=git@github.com:motis-project/icu.git
   branch=main
