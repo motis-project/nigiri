@@ -605,7 +605,9 @@ std::vector<rt_stop> get_changed_events(timetable const& tt,
   return changed;
 }
 
-void resolve_conflicts(timetable const& tt, rt_timetable& rtt) {
+void resolve_conflicts(timetable const& tt,
+                       rt_timetable& rtt,
+                       std::uint32_t const max_rt_locations) {
   auto const& tr = tt.transfer_rules_;
   if (tr.rules_.empty()) {
     return;
@@ -701,6 +703,11 @@ void resolve_conflicts(timetable const& tt, rt_timetable& rtt) {
 
     // Check if stop events can join an existing virt.
     if (utl::any_of(get_virts(tt, rtt, base), join)) {
+      continue;
+    }
+
+    if (rtt.n_rt_locations() >= max_rt_locations) {
+      ++n_unresolved;
       continue;
     }
 

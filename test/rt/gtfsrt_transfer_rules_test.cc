@@ -1561,6 +1561,32 @@ TEST(gtfsrt_transfer_rules, second_update_keeps_footpaths_of_first) {
   EXPECT_EQ(at("10:59"), arrival(search(tt, rtt, kAtoC, "10:00")));  // F -> H
 }
 
+// F -> G takes 15 min, the scheduled 10 min are not enough. F moves to S3,
+// where the rule needs a real-time location.
+//   no room for one: F stays at S3 itself with the default 2 min to G. The
+//   rule is ignored, but the search works and sees the new platform.
+//   room again: resolving once more creates it, the rule holds.
+TEST(gtfsrt_transfer_rules, real_time_location_limit_reached) {
+  auto const tt = load_network("S,S,2,120,,,,\nS,S,2,900,,,F,G");
+  auto rtt = rt::create_rt_timetable(tt, kDay);
+  EXPECT_EQ(gl_from_f(), arrival(tt, &rtt, kAtoB));
+
+  rt::gtfsrt_update_msg(
+      tt, rtt, source_idx_t{0}, "",
+      test::to_msg(move_f("S3"), kDay + std::chrono::hours{8}, "20190501"));
+  rt::resolve_conflicts(tt, rtt, 0U);
+  rtt.update_lbs(tt);
+  EXPECT_EQ(0U, rtt.n_rt_locations());
+  EXPECT_EQ("S3", stop_id_at(tt, rtt, "F", 1U));
+  EXPECT_EQ(g_from_f(), arrival(tt, &rtt, kAtoB));
+
+  rt::resolve_conflicts(tt, rtt);
+  rtt.update_lbs(tt);
+  EXPECT_LT(0U, rtt.n_rt_locations());
+  EXPECT_EQ("S3", stop_id_at(tt, rtt, "F", 1U));
+  EXPECT_EQ(gl_from_f(), arrival(tt, &rtt, kAtoB));
+}
+
 // B1 and B2 are one vehicle (block BL): B1 A2 10:00 -> S1 10:30, B2 S1 10:30
 // -> C 11:00. The rule B2 -> F2 (10 min) names an arrival of B2 at S1 that B2
 // does not have: the vehicle's arrival at S1 is B1's (B2's stop range starts
