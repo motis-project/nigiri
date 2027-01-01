@@ -1,6 +1,7 @@
 #pragma once
 
 #include <compare>
+#include <bit>
 
 #include "cista/cuda_check.h"
 
@@ -82,7 +83,7 @@ struct stop {
   }
 
   location_idx_t::value_t value() const {
-    return *reinterpret_cast<location_idx_t::value_t const*>(this);
+    return std::bit_cast<location_idx_t::value_t>(*this);
   }
 
   friend auto operator<=>(stop const&, stop const&) = default;

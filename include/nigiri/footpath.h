@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <algorithm>
+#include <bit>
 #include <limits>
 
 #include "fmt/ostream.h"
@@ -54,7 +55,7 @@ struct footpath {
   }
 
   location_idx_t::value_t value() const {
-    return *reinterpret_cast<location_idx_t::value_t const*>(this);
+    return std::bit_cast<location_idx_t::value_t>(*this);
   }
 
   friend std::ostream& operator<<(std::ostream& out, footpath const& fp) {

@@ -3,6 +3,7 @@
 #include <cassert>
 #include <chrono>
 #include <cinttypes>
+#include <bit>
 #include <variant>
 
 #include "fmt/ostream.h"
@@ -629,9 +630,7 @@ struct delta {
     assert(minutes_offset.count() < 1320);
   }
 
-  std::uint16_t value() const {
-    return *reinterpret_cast<std::uint16_t const*>(this);
-  }
+  std::uint16_t value() const { return std::bit_cast<std::uint16_t>(*this); }
 
   constexpr std::int16_t days() const { return days_; }
   constexpr std::int16_t mam() const { return mam_; }
