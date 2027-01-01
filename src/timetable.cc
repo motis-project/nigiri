@@ -264,7 +264,11 @@ day_list timetable::days(bitfield const& bf) const {
 }
 
 cista::wrapped<timetable> timetable::read(std::filesystem::path const& p) {
-  return cista::read<timetable>(p);
+  auto mmap = cista::mmap{p.generic_string().c_str(),
+                          cista::mmap::protection::COPY_ON_WRITE};
+  auto const ptr = cista::deserialize<timetable, cista::kDefaultMode>(mmap);
+  auto mem = cista::memory_holder{cista::buf{std::move(mmap)}};
+  return cista::wrapped{std::move(mem), ptr};
 }
 
 void timetable::write(std::filesystem::path const& p) const {
