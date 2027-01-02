@@ -273,12 +273,29 @@ struct rt_dump_config {
   timetable timetable_;
 };
 
-template <typename T>
-  requires(glz::type_name<T>.starts_with("rt_dump_config"))
-struct glz::meta<T> {
-  static constexpr auto rename_key(std::string_view const k) {
-    return k.substr(0, k.size() - 1);
-  }
+template <>
+struct glz::meta<rt_dump_config::feed> {
+  using T = rt_dump_config::feed;
+  static constexpr auto value =
+      object("url", &T::url_, "protocol", &T::protocol_);
+};
+
+template <>
+struct glz::meta<rt_dump_config::dataset> {
+  using T = rt_dump_config::dataset;
+  static constexpr auto value = object("path", &T::path_, "rt", &T::rt_);
+};
+
+template <>
+struct glz::meta<rt_dump_config::timetable> {
+  using T = rt_dump_config::timetable;
+  static constexpr auto value = object("datasets", &T::datasets_);
+};
+
+template <>
+struct glz::meta<rt_dump_config> {
+  using T = rt_dump_config;
+  static constexpr auto value = object("timetable", &T::timetable_);
 };
 
 rt_timetable load_rt_dump(timetable const& tt,
