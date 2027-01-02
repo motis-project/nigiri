@@ -20,6 +20,7 @@
 #include "geo/latlng.h"
 #include "geo/point_rtree.h"
 
+#include "nigiri/loader/enrich_metadata.h"
 #include "nigiri/loader/import_context.h"
 #include "nigiri/loader/rule_merge.h"
 #include "nigiri/loader/virt/rewrite_routes.h"
@@ -309,6 +310,7 @@ bool merge_route_pair(timetable& tt,
                       vector_map<transport_idx_t, bitfield_idx_t> const& before,
                       copied_rules_t& copied_rules,
                       repointed_trips_t& moved_trips,
+                      metadata_enricher& enricher,
                       merge_stats& stats) {
   auto const budget = static_cast<int>(2U * (n_stops - 1U)) * threshold.count();
   auto const a_range = tt.route_transport_ranges_[a_route];
@@ -346,6 +348,7 @@ bool merge_route_pair(timetable& tt,
       }
 
       count_overlap(tt, a_t, b_t, stats);
+      enricher.add_duplicate(a_t, b_t);
       has_duplicates = true;
 
       // Merging itself has to respect what is left.
@@ -589,6 +592,7 @@ void merge_duplicates(timetable& tt,
   auto same_stops = same_stops_t{};
   auto copied_rules = copied_rules_t{};
   auto moved_trips = repointed_trips_t{};
+  auto enricher = metadata_enricher{.tt_ = tt};
   auto const merge_root_pair = [&](location_idx_t const a_root,
                                    location_idx_t const b_root) {
     auto const b_routes = routes_of(b_root);
@@ -626,7 +630,7 @@ void merge_duplicates(timetable& tt,
             clasz_threshold[static_cast<unsigned>(tt.route_clasz_[b_route])]);
         if (merge_route_pair(tt, ctx, a_route, b_route, a.n_stops_, threshold,
                              traffic_days_before, copied_rules, moved_trips,
-                             stats)) {
+                             enricher, stats)) {
           add_same_stops(tt, same_stops, a_route, b_route);
         }
       }
@@ -653,6 +657,8 @@ void merge_duplicates(timetable& tt,
   log(log_lvl::info, "loader.merge_duplicates",
       "{} -> {} transfer rules (copies at the same stops)", n_rules,
       tt.transfer_rules_.rules_.size());
+
+  enricher.apply();
 
   if (identical) {
     log(log_lvl::info, "loader.merge_identical",
