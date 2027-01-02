@@ -81,13 +81,13 @@ route_id,agency_id,route_short_name,route_long_name,route_type,route_color,route
 
 // What the de-DELFI script of Transitous does for regional trains:
 // "RB61" + "82139" -> "RB61 (82139)"
-constexpr auto const kDisplayNameScript = R"(
+constexpr auto const kDisplayNameScript = R"__(
 function process_trip(trip)
   if trip:get_short_name() ~= "" then
     trip:set_display_name(trip:get_route():get_short_name() .. " (" .. trip:get_short_name() .. ")")
   end
 end
-)";
+)__";
 
 // Source 0 = DELFI, source 1 = HVV: with the same days, HVV survives.
 timetable load_enriched(mem_dir const& delfi, mem_dir const& hvv) {
